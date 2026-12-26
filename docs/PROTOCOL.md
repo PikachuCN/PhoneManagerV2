@@ -236,7 +236,7 @@ curl -x "socks5h://bizuser__dev-SJ-2026-0001:secret123@proxy.example.com:1080" h
 ```json
 {
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME": "com.mcms.phonemanager.agent/.enterprise.EnterpriseAdminReceiver",
-  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://pm.example.com/api/v1/agent/apk-download/latest",
+  "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": "https://pm.example.com/api/v1/agent/apk-download/1",
   "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM": "<URL-safe Base64 SHA-256 of release cert>",
   "android.app.extra.PROVISIONING_WIFI_SSID": "Corp-Provisioning-WiFi",
   "android.app.extra.PROVISIONING_WIFI_PASSWORD": "********",

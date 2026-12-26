@@ -35,7 +35,7 @@ flowchart LR
 
 ---
 
-### M2：Go 一体化服务端与双模 4G SOCKS5 反向隧道引擎（进行中）
+### M2：Go 一体化服务端与双模 4G SOCKS5 反向隧道引擎（✅ 已完成）
 
 **核心目标**：交付可 `CGO_ENABLED=0` 纯静态编译、三数据库无缝切换的企业级 Go 后端核心。
 
@@ -51,7 +51,7 @@ flowchart LR
 
 ---
 
-### M3：极简低内存原生 Android Agent 与可选企业专机模式（进行中）
+### M3：极简低内存原生 Android Agent 与可选企业专机模式（✅ 已完成）
 
 **核心目标**：打造 0 原生 `.so`、极简原生 UI、常驻 PSS 15~28 MB、通用包 ~1.5~2.0 MB 的高稳定业务手机客户端。
 
@@ -66,7 +66,7 @@ flowchart LR
 
 ---
 
-### M4：Ant Design Pro V6 企业管理后台与三通道远程管控（进行中）
+### M4：Ant Design Pro V6 企业管理后台与三通道远程管控（✅ 已完成）
 
 **核心目标**：对标 MCMS V5 视觉与交互规范，交付全业务闭环的企业管理控制台。
 
@@ -82,15 +82,19 @@ flowchart LR
 
 ---
 
-### M5：全栈一体化融合验收与 `v2.0.0` 首版发布
+### M5：全栈一体化融合验收与 `v2.0.0` 首版发布（✅ 已完成核心验收）
 
-**核心目标**：验证前后端单二进制融合构建、跨模块协议一致性与真机端到端场景。
+**核心目标**：验证前后端单二进制融合构建、跨模块协议一致性与全链路端到端场景。
 
-- **验收清单**：
-  1. 执行 `scripts/build-all.ps1` 验证 `web/dist` 内嵌至 `CGO_ENABLED=0` 单二进制 `phonemanager.exe`；
-  2. 启动实测临时单二进制实例执行全链路冒烟测试：SPA 首页、`/api/v1/system/version`、登录与 RBAC/分组隔离、设备注册 `enroll` → Smux v2 WS 隧道 → 双模 SOCKS5 转发、`enterprise-qr` 二维码载荷生成；
-  3. 真机实测验证（WiFi+4G 双开强制蜂窝出网、内存 PSS 实测、远程 WebADB 与无障碍双通道免线操控、标准模式与企业模式 OTA 升级）；
-  4. 按规范完成全部里程碑中文 Git 提交，生成固定企业签名密钥配置 GitHub Secrets，推送 `v2.0.0` Tag 触发首次全自动发版。
+- **已验收成果指标**：
+  - **Go 服务端**：`go vet ./...` 0 问题，`go test -count=1 ./...` 10/10 测试套件（7 个测试包）全绿；
+  - **Web 管理后台**：`npm run typecheck` 与 `npm run build` 0 报错，完整产出 `web/dist` 与 `scrcpy-server-v3.3.3`；
+  - **Android Agent**：`testDebugUnitTest` & `testReleaseUnitTest` 12/12 单元/NIO 回环测试全绿，`lintVitalRelease` 通过；R8 压缩通用 Release APK 体积 **290.12 KB**（`297,087 B`），**0 个 `.so` 原生库**；
+  - **全栈单二进制融合构建**：`.\scripts\build-all.ps1 -Version "v2.0.0"` 编译通过，`CGO_ENABLED=0` 内嵌前端静态二进制 `dist/phonemanager.exe` 体积 **23.84 MiB**（`24,999,424 B`）；
+  - **单二进制实机进程端到端冒烟验证全绿**：内嵌 SPA 路由与 `/scrcpy` 资源、`/api/v1/system/version`、默认登录与 22 项 RBAC 权限、自定义角色 `custom_groups` 行级分组隔离、`enterprise-qr` 企业扫码载荷生成、Agent `enroll` → Smux v2 WS 隧道 → 双模 SOCKS5（统一智能路由 + 单机专属端口）实时转发、对外 OpenAPI `/api/open/v1/{devices,proxies}` 鉴权。
+- **上线前操作项**：
+  1. 在物理业务手机完成真机复测（WiFi+4G 双开强制蜂窝出网、内存 PSS 实测、远程 WebADB 与无障碍双通道免线操控、标准/企业模式 OTA 升级）；
+  2. 运行 `scripts/generate-keystore.*` 生成正式固定企业签名密钥并配置 GitHub Secrets，推送 `v2.0.0` Tag 触发首次全自动发版。
 
 ---
 

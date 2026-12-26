@@ -4,11 +4,12 @@
 *.db-shm
 *.sqlite
 *.sqlite3
-data/
-dist/
-backups/
-uploads/
-logs/
+/data/
+/dist/
+/backups/
+/uploads/
+/logs/
+server/data/
 *.log
 
 # Environment & local secrets
@@ -39,6 +40,8 @@ web/node_modules/
 web/dist/
 web/.umi/
 web/.umi-production/
+web/src/.umi/
+web/src/.umi-production/
 web/.cache/
 web/npm-debug.log*
 web/yarn-debug.log*
