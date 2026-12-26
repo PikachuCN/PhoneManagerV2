@@ -1,0 +1,302 @@
+import {
+  CopyOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  KeyOutlined,
+  PlusOutlined,
+  SyncOutlined,
+} from '@ant-design/icons';
+import {
+  ModalForm,
+  PageContainer,
+  ProFormCheckbox,
+  ProFormSwitch,
+  ProFormText,
+  ProFormTextArea,
+  ProTable,
+} from '@ant-design/pro-components';
+import type { ActionType, ProColumns } from '@ant-design/pro-components';
+import { Alert, Button, Modal, Popconfirm, Space, Tabs, Tag, Typography, message } from 'antd';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  createOpenApiKey,
+  deleteOpenApiKey,
+  getOpenApiKeyById,
+  listOpenApiKeys,
+  listOpenApiLogs,
+  listOpenApiPermissions,
+  refreshOpenApiKeySecret,
+  updateOpenApiKey,
+} from '@/services/integration';
+import { copyText, formatTime } from '@/utils/format';
+
+const DEFAULT_OPENAPI_PERMS: API.OpenApiPermissionDef[] = [
+  { code: 'openapi:device:list', name: '查询设备列表', module: '设备接口', description: '分页查询托管设备状态' },
+  { code: 'openapi:device:detail', name: '查询设备详情', module: '设备接口', description: '按 ID/UUID/资产编号查单台详情' },
+  { code: 'openapi:proxy:list', name: '查询可用代理池', module: '代理接口', description: '查询在线蜂窝就绪代理节点' },
+];
+
+const OpenApiPage: React.FC = () => {
+  const keyActionRef = useRef<ActionType>();
+  const [permDefs, setPermDefs] = useState<API.OpenApiPermissionDef[]>(DEFAULT_OPENAPI_PERMS);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<API.OpenApiKey | null>(null);
+  const [revealPair, setRevealPair] = useState<{ accessKey: string; secretKey: string } | null>(null);
+
+  useEffect(() => {
+    listOpenApiPermissions()
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) setPermDefs(list);
+      })
+      .catch(() => {});
+  }, []);
+
+  const openEdit = async (record: API.OpenApiKey) => {
+    let fresh = record;
+    try {
+      fresh = await getOpenApiKeyById(record.id);
+    } catch {}
+    setEditing(fresh);
+    setModalOpen(true);
+  };
+
+  const keyColumns: ProColumns<API.OpenApiKey>[] = [
+    { title: '应用名称', dataIndex: 'name', width: 160 },
+    {
+      title: 'AccessKey ID',
+      dataIndex: 'accessKeyId',
+      width: 245,
+      render: (_, r) => (
+        <Space size={4}>
+          <Typography.Text code>{r.accessKeyId}</Typography.Text>
+          <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => copyText(r.accessKeyId)} />
+        </Space>
+      ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'enabled',
+      width: 85,
+      render: (_, r) => (r.enabled ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
+    },
+    {
+      title: '授权范围',
+      dataIndex: 'permissionList',
+      render: (_, r) => (
+        <Space size={4} wrap>
+          {(r.permissionList || []).map((p) => (
+            <Tag key={p} color="blue">
+              {p}
+            </Tag>
+          ))}
+        </Space>
+      ),
+    },
+    { title: '调用次数', dataIndex: 'callCount', width: 90 },
+    { title: '最近来源 IP', dataIndex: 'lastUsedIp', width: 130, render: (v) => v || '-' },
+    { title: '最近调用', dataIndex: 'lastUsedAt', width: 160, render: (_, r) => formatTime(r.lastUsedAt) },
+    {
+      title: '操作',
+      valueType: 'option',
+      width: 205,
+      render: (_, r) => [
+        <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
+          编辑
+        </Button>,
+        <Popconfirm
+          key="rotate"
+          title="轮换后旧 SecretKey 立即失效，是否继续？"
+          onConfirm={async () => {
+            const rotated = await refreshOpenApiKeySecret(r.id);
+            setRevealPair(rotated);
+            keyActionRef.current?.reload();
+          }}
+        >
+          <Button type="link" size="small" icon={<SyncOutlined />}>
+            重置密钥
+          </Button>
+        </Popconfirm>,
+        <Popconfirm
+          key="del"
+          title="确认删除该 OpenAPI 访问密钥？"
+          onConfirm={async () => {
+            await deleteOpenApiKey(r.id);
+            message.success('已删除');
+            keyActionRef.current?.reload();
+          }}
+        >
+          <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+            删除
+          </Button>
+        </Popconfirm>,
+      ],
+    },
+  ];
+
+  const logColumns: ProColumns<API.OpenApiLog>[] = [
+    { title: '时间', dataIndex: 'createdAt', width: 170, render: (_, r) => formatTime(r.createdAt) },
+    { title: 'AccessKey', dataIndex: 'accessKeyId', width: 210, render: (v) => <span className="pm-mono">{String(v)}</span> },
+    { title: '方法', dataIndex: 'method', width: 80, render: (v) => <Tag color="blue">{String(v)}</Tag> },
+    { title: '接口路径', dataIndex: 'endpoint', render: (v) => <span className="pm-mono">{String(v)}</span> },
+    {
+      title: '状态码',
+      dataIndex: 'statusCode',
+      width: 90,
+      render: (_, r) => <Tag color={r.statusCode < 400 ? 'green' : 'red'}>{r.statusCode}</Tag>,
+    },
+    { title: '来源 IP', dataIndex: 'clientIp', width: 130 },
+    { title: '耗时 (ms)', dataIndex: 'durationMs', width: 95 },
+  ];
+
+  return (
+    <PageContainer
+      title="OpenAPI 对外开放密钥管理"
+      subTitle="供 MCMS V5 及内部业务系统通过 X-Access-Key / X-Secret-Key 请求头访问 /api/open/v1/{devices,proxies}"
+    >
+      <Tabs
+        type="card"
+        items={[
+          {
+            key: 'keys',
+            label: 'AccessKey 凭据管理',
+            children: (
+              <ProTable<API.OpenApiKey>
+                actionRef={keyActionRef}
+                rowKey="id"
+                search={false}
+                toolBarRender={() => [
+                  <Button
+                    key="add"
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    onClick={() => {
+                      setEditing(null);
+                      setModalOpen(true);
+                    }}
+                  >
+                    颁发新 AccessKey
+                  </Button>,
+                ]}
+                request={async () => {
+                  const list = await listOpenApiKeys();
+                  return { data: Array.isArray(list) ? list : [], success: true };
+                }}
+                columns={keyColumns}
+                pagination={false}
+              />
+            ),
+          },
+          {
+            key: 'logs',
+            label: 'OpenAPI 调用审计日志',
+            children: (
+              <ProTable<API.OpenApiLog>
+                rowKey="id"
+                search={false}
+                request={async (params) => {
+                  const res = await listOpenApiLogs({ page: params.current || 1, pageSize: params.pageSize || 20 });
+                  const items = Array.isArray(res) ? res : res?.list || [];
+                  const total = Array.isArray(res) ? res.length : res?.total ?? items.length;
+                  return { data: items, total, success: true };
+                }}
+                columns={logColumns}
+                pagination={{ defaultPageSize: 20 }}
+              />
+            ),
+          },
+        ]}
+      />
+
+      <ModalForm
+        title={editing ? `编辑 OpenAPI 密钥 — ${editing.name}` : '颁发新的 OpenAPI AccessKey'}
+        open={modalOpen}
+        onOpenChange={setModalOpen}
+        initialValues={
+          editing
+            ? {
+                name: editing.name,
+                permissions: editing.permissionList || [],
+                enabled: editing.enabled,
+                remark: editing.remark,
+              }
+            : { enabled: true, permissions: permDefs.map((p) => p.code) }
+        }
+        width={600}
+        modalProps={{ destroyOnClose: true }}
+        onFinish={async (values) => {
+          if (editing) {
+            await updateOpenApiKey(editing.id, values as any);
+            message.success('密钥配置已更新');
+          } else {
+            const created = await createOpenApiKey(values as any);
+            setRevealPair({ accessKey: created.accessKey, secretKey: created.secretKey });
+          }
+          setModalOpen(false);
+          keyActionRef.current?.reload();
+          return true;
+        }}
+      >
+        <ProFormText name="name" label="调用方应用名称" rules={[{ required: true }]} placeholder="如：MCMS V5 资产系统" />
+        <ProFormCheckbox.Group
+          name="permissions"
+          label="OpenAPI 接口权限"
+          options={permDefs.map((p) => ({
+            label: `${p.name} (${p.code})`,
+            value: p.code,
+          }))}
+          rules={[{ required: true, message: '至少勾选一项权限' }]}
+        />
+        <ProFormSwitch name="enabled" label="立即启用" />
+        <ProFormTextArea name="remark" label="备注说明" />
+      </ModalForm>
+
+      <Modal
+        title={
+          <Space>
+            <KeyOutlined style={{ color: '#1677ff' }} />
+            <span>请立即保存您的 SecretKey（仅展示这一次）</span>
+          </Space>
+        }
+        open={!!revealPair}
+        onOk={() => setRevealPair(null)}
+        onCancel={() => setRevealPair(null)}
+        cancelButtonProps={{ style: { display: 'none' } }}
+        okText="我已妥善保存"
+        destroyOnClose
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="出于安全规范，服务端仅保存 SecretKey 哈希，关闭本窗口后将无法再次查看明文。"
+        />
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <div>
+            <div style={{ fontSize: 12, color: '#64748b' }}>X-Access-Key</div>
+            <Space>
+              <Typography.Text code>{revealPair?.accessKey}</Typography.Text>
+              <Button size="small" onClick={() => revealPair?.accessKey && copyText(revealPair.accessKey)}>
+                复制
+              </Button>
+            </Space>
+          </div>
+          <div>
+            <div style={{ fontSize: 12, color: '#64748b' }}>X-Secret-Key</div>
+            <Space>
+              <Typography.Text code>{revealPair?.secretKey}</Typography.Text>
+              <Button
+                size="small"
+                type="primary"
+                onClick={() => revealPair?.secretKey && copyText(revealPair.secretKey)}
+              >
+                复制 SecretKey
+              </Button>
+            </Space>
+          </div>
+        </Space>
+      </Modal>
+    </PageContainer>
+  );
+};
+
+export default OpenApiPage;

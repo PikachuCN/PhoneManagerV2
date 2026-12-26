@@ -1,0 +1,225 @@
+import type { Adb } from '@yume-chan/adb';
+import { ReadableStream } from '@yume-chan/stream-extra';
+import { getToken } from '@/services/api';
+import { syncDeviceFromUsb } from '@/services/device';
+import { AGENT_PACKAGE, collectDeviceInfo, execAdbShell } from './deviceInfoCollector';
+import type { UsbDeviceInfo } from './parsers';
+
+export const ENTERPRISE_ADMIN_COMPONENT = `${AGENT_PACKAGE}/.enterprise.EnterpriseAdminReceiver`;
+export const ACCESSIBILITY_COMPONENT = `${AGENT_PACKAGE}/.accessibility.AgentAccessibilityService`;
+export const PROVISION_ACTION = `${AGENT_PACKAGE}.ACTION_PROVISION`;
+
+export interface ProvisionOptions {
+  serverUrl: string;
+  enrollmentToken: string;
+  groupId?: number;
+  deviceName?: string;
+  installAgentApk: boolean;
+  apkDownloadUrl?: string;
+  localApkFile?: File | null;
+  enableEnterpriseMode: boolean;
+  grantPermissions: boolean;
+  enableAccessibility: boolean;
+  enableTcpip5555: boolean;
+}
+
+export interface ProvisionStepLog {
+  step: string;
+  status: 'running' | 'success' | 'warning' | 'error';
+  detail: string;
+}
+
+function shellEscape(val: string): string {
+  return `'${val.replace(/'/g, `'\\''`)}'`;
+}
+
+export async function runUsbProvisionWorkflow(
+  adb: Adb,
+  options: ProvisionOptions,
+  onLog: (entry: ProvisionStepLog) => void,
+): Promise<{ deviceInfo: UsbDeviceInfo; syncedDevice?: API.Device }> {
+  // 1. 采集硬件信息
+  onLog({ step: '采集硬件指纹', status: 'running', detail: '正在读取 IMEI1/2、MEID、SN 与系统信息...' });
+  let info = await collectDeviceInfo(adb);
+  onLog({
+    step: '采集硬件指纹',
+    status: 'success',
+    detail: `机型: ${info.brand || ''} ${info.model || '-'} · SN: ${info.serialNumber || '-'} · IMEI1: ${info.imei || '未读到'}`,
+  });
+
+  // 2. 推送安装 Agent APK
+  if (options.installAgentApk) {
+    onLog({ step: '推送安装 Agent APK', status: 'running', detail: '正在准备 PhoneManager Agent v2 安装包...' });
+    let apkBytes: Uint8Array | null = null;
+    if (options.localApkFile) {
+      apkBytes = new Uint8Array(await options.localApkFile.arrayBuffer());
+    } else if (options.apkDownloadUrl) {
+      const headers: Record<string, string> = {};
+      const token = getToken();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const resp = await fetch(options.apkDownloadUrl, { headers });
+      if (!resp.ok) {
+        throw new Error(`下载最新 Agent APK 失败 (HTTP ${resp.status})，请先在 OTA 版本中心上传或同步 APK，或手动选择本地 APK`);
+      }
+      apkBytes = new Uint8Array(await resp.arrayBuffer());
+    } else {
+      throw new Error('未找到可用的 Agent APK，请先在 OTA 版本中心发布版本或选择本地 APK 文件');
+    }
+
+    const remotePath = `/data/local/tmp/pm_agent_${Date.now()}.apk`;
+    const sync = await adb.sync();
+    try {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(apkBytes!);
+          controller.close();
+        },
+      });
+      await sync.write({ filename: remotePath, file: stream as any });
+    } finally {
+      await sync.dispose();
+    }
+
+    try {
+      const installOut = await execAdbShell(adb, `pm install -r -g "${remotePath}"`);
+      if (!installOut.toLowerCase().includes('success')) {
+        // 某些 ROM 不支持 -g，回退纯 -r
+        const retry = await execAdbShell(adb, `pm install -r "${remotePath}"`);
+        if (!retry.toLowerCase().includes('success')) {
+          throw new Error(`Agent APK 安装失败: ${installOut || retry}`);
+        }
+      }
+    } finally {
+      await execAdbShell(adb, `rm -f "${remotePath}"`);
+    }
+    onLog({
+      step: '推送安装 Agent APK',
+      status: 'success',
+      detail: `已安装 (${(apkBytes.byteLength / 1024 / 1024).toFixed(2)} MB)`,
+    });
+  }
+
+  // 3. 可选：激活企业模式 (Device Owner)
+  if (options.enableEnterpriseMode) {
+    onLog({
+      step: '激活企业模式 (Device Owner)',
+      status: 'running',
+      detail: `执行 dpm set-device-owner ${ENTERPRISE_ADMIN_COMPONENT}`,
+    });
+    const dpmOut = await execAdbShell(adb, `dpm set-device-owner ${ENTERPRISE_ADMIN_COMPONENT}`);
+    if (dpmOut.toLowerCase().includes('success') || dpmOut.toLowerCase().includes('active')) {
+      onLog({ step: '激活企业模式 (Device Owner)', status: 'success', detail: dpmOut.trim() });
+    } else {
+      onLog({
+        step: '激活企业模式 (Device Owner)',
+        status: 'warning',
+        detail: `未能激活 Device Owner（若手机已登录账号或存在多用户请先移除账号）：${dpmOut.trim() || '无输出'}`,
+      });
+    }
+  }
+
+  // 4. 授予运行时权限 & 电池白名单 & 无障碍服务
+  if (options.grantPermissions) {
+    onLog({ step: '预授权限与省电白名单', status: 'running', detail: '正在授予电话/定位/通知权限与后台保活白名单...' });
+    const perms = [
+      'android.permission.READ_PHONE_STATE',
+      'android.permission.ACCESS_FINE_LOCATION',
+      'android.permission.ACCESS_COARSE_LOCATION',
+      'android.permission.ACCESS_BACKGROUND_LOCATION',
+      'android.permission.POST_NOTIFICATIONS',
+    ];
+    for (const p of perms) {
+      await execAdbShell(adb, `pm grant ${AGENT_PACKAGE} ${p}`);
+    }
+    await execAdbShell(adb, `dumpsys deviceidle whitelist +${AGENT_PACKAGE}`);
+    await execAdbShell(adb, `appops set ${AGENT_PACKAGE} RUN_IN_BACKGROUND allow`);
+    await execAdbShell(adb, `appops set ${AGENT_PACKAGE} RUN_ANY_IN_BACKGROUND allow`);
+    onLog({ step: '预授权限与省电白名单', status: 'success', detail: '运行时权限与 Doze 白名单配置完成' });
+  }
+
+  if (options.enableAccessibility) {
+    onLog({ step: '开启无障碍管控服务', status: 'running', detail: `写入 enabled_accessibility_services` });
+    const existing = (await execAdbShell(adb, 'settings get secure enabled_accessibility_services')).trim();
+    const list =
+      existing && existing !== 'null'
+        ? existing
+            .split(':')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    if (!list.includes(ACCESSIBILITY_COMPONENT)) {
+      list.push(ACCESSIBILITY_COMPONENT);
+    }
+    await execAdbShell(
+      adb,
+      `settings put secure enabled_accessibility_services ${shellEscape(list.join(':'))}`,
+    );
+    await execAdbShell(adb, 'settings put secure accessibility_enabled 1');
+    onLog({ step: '开启无障碍管控服务', status: 'success', detail: ACCESSIBILITY_COMPONENT });
+  }
+
+  // 5. 向 Agent 静默注入服务端地址与注册口令并拉起
+  onLog({ step: '注入后台地址与注册口令', status: 'running', detail: `发送广播 ${PROVISION_ACTION}` });
+  await execAdbShell(
+    adb,
+    `am broadcast -a ${PROVISION_ACTION} -p ${AGENT_PACKAGE} --es serverUrl ${shellEscape(options.serverUrl)} --es enrollmentToken ${shellEscape(options.enrollmentToken)} --include-stopped-packages`,
+  );
+  await execAdbShell(adb, `monkey -p ${AGENT_PACKAGE} -c android.intent.category.LAUNCHER 1`);
+  // 等待 Agent 完成首次启动并暴露 UUID
+  await new Promise((r) => window.setTimeout(r, 1500));
+  info = await collectDeviceInfo(adb);
+  onLog({
+    step: '注入后台地址与注册口令',
+    status: 'success',
+    detail: `已下发配置并启动 Agent${info.deviceUUID ? ` (UUID: ${info.deviceUUID})` : ''}`,
+  });
+
+  // 6. 开启无线 ADB (tcpip 5555) 以支持后续远程 WebADB / Scrcpy
+  if (options.enableTcpip5555) {
+    onLog({ step: '开启远程 WebADB (tcpip 5555)', status: 'running', detail: '正在切换 adbd 监听端口 5555...' });
+    try {
+      const sock = await adb.createSocket('tcpip:5555');
+      await sock.close();
+      onLog({ step: '开启远程 WebADB (tcpip 5555)', status: 'success', detail: '已发送 tcpip:5555（重启手机前远程 WebADB 均可直连）' });
+    } catch (e: any) {
+      onLog({
+        step: '开启远程 WebADB (tcpip 5555)',
+        status: 'warning',
+        detail: `tcpip:5555 返回异常（可能已开启或需重连）：${e?.message || e}`,
+      });
+    }
+  }
+
+  // 7. 同步硬件指纹入库后端
+  onLog({ step: '同步设备档案入库', status: 'running', detail: '调用 POST /api/v1/devices/sync-from-usb' });
+  const syncedDevice = await syncDeviceFromUsb({
+    deviceUuid: info.deviceUUID,
+    name: options.deviceName || `${info.brand || ''} ${info.model || ''}`.trim() || undefined,
+    groupId: options.groupId,
+    brand: info.brand,
+    manufacturer: info.manufacturer,
+    model: info.model,
+    cpuModel: info.cpuInfo,
+    androidVersion: info.androidVersion,
+    sdkInt: info.sdkVersion ? Number(info.sdkVersion) : undefined,
+    cpuAbi: info.cpuAbi,
+    serialNumber: info.serialNumber,
+    screenResolution: info.resolution,
+    imei: info.imei,
+    imei2: info.imei2,
+    meid: info.meid,
+    phoneNumber: info.phoneNumber,
+    totalRamMb: info.ramTotal,
+    totalStorageGb: info.storageTotal ? Math.round(info.storageTotal / 1024) : undefined,
+    isEnterpriseMode: options.enableEnterpriseMode || info.isEnterpriseMode,
+    accessibilityEnabled: options.enableAccessibility,
+    adbdPort: options.enableTcpip5555 ? 5555 : undefined,
+  });
+  onLog({
+    step: '同步设备档案入库',
+    status: 'success',
+    detail: `入库成功！设备 ID: #${syncedDevice?.id ?? '-'}`,
+  });
+
+  return { deviceInfo: info, syncedDevice };
+}

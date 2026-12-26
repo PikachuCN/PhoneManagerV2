@@ -1,0 +1,663 @@
+import {
+  BellOutlined,
+  DeleteOutlined,
+  DesktopOutlined,
+  EditOutlined,
+  EnvironmentOutlined,
+  EyeOutlined,
+  GlobalOutlined,
+  MergeCellsOutlined,
+  SafetyCertificateOutlined,
+  SwapOutlined,
+  UsbOutlined,
+} from '@ant-design/icons';
+import {
+  ModalForm,
+  PageContainer,
+  ProFormDigit,
+  ProFormSelect,
+  ProFormText,
+  ProFormTextArea,
+  ProTable,
+} from '@ant-design/pro-components';
+import type { ActionType, ProColumns } from '@ant-design/pro-components';
+import { history, useAccess } from '@umijs/max';
+import {
+  Alert,
+  Badge,
+  Button,
+  Dropdown,
+  Input,
+  Modal,
+  Radio,
+  Select,
+  Space,
+  Tag,
+  Tooltip,
+  Typography,
+  message,
+} from 'antd';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  deleteDevice,
+  getDeviceById,
+  listDevices,
+  listDuplicateDevices,
+  mergeDeviceFrom,
+  reactivateDevice,
+  sendBatchDeviceCommand,
+  updateDevice,
+} from '@/services/device';
+import { listDeviceGroups } from '@/services/deviceGroup';
+import { assignProxyPorts } from '@/services/proxy';
+import { formatRelativeTime, MCMS_STATUS_MAP } from '@/utils/format';
+
+const DeviceListPage: React.FC = () => {
+  const access = useAccess();
+  const actionRef = useRef<ActionType>();
+  const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
+  const [duplicates, setDuplicates] = useState<API.DuplicateGroup[]>([]);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
+
+  const [editOpen, setEditOpen] = useState(false);
+  const [editingDevice, setEditingDevice] = useState<API.Device | null>(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [merging, setMerging] = useState(false);
+
+  const [deleteTarget, setDeleteTarget] = useState<API.Device | null>(null);
+  const [deleteMode, setDeleteMode] = useState<'disable' | 'permanent'>('disable');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  const [batchGroupOpen, setBatchGroupOpen] = useState(false);
+  const [targetGroupId, setTargetGroupId] = useState<number | undefined>();
+
+  const loadMeta = async () => {
+    try {
+      const [gList, dupList] = await Promise.all([
+        listDeviceGroups().catch(() => []),
+        listDuplicateDevices().catch(() => []),
+      ]);
+      setGroups(Array.isArray(gList) ? gList : []);
+      setDuplicates(Array.isArray(dupList) ? dupList : []);
+    } catch {}
+  };
+
+  useEffect(() => {
+    loadMeta();
+  }, []);
+
+  const openEditModal = async (record: API.Device) => {
+    const fresh = await getDeviceById(record.id);
+    setEditingDevice(fresh);
+    setEditOpen(true);
+  };
+
+  const handleBatchCommand = async (cmd: string, label: string) => {
+    if (selectedRowKeys.length === 0) return;
+    await sendBatchDeviceCommand(selectedRowKeys, cmd);
+    message.success(`已向 ${selectedRowKeys.length} 台设备下发「${label}」指令`);
+    setSelectedRowKeys([]);
+  };
+
+  const handleBatchAssignGroup = async () => {
+    if (!targetGroupId || selectedRowKeys.length === 0) {
+      message.warning('请选择目标分组');
+      return;
+    }
+    await sendBatchDeviceCommand(selectedRowKeys, 'assign_group', undefined, targetGroupId);
+    message.success(`已将 ${selectedRowKeys.length} 台设备分配至新分组`);
+    setBatchGroupOpen(false);
+    setTargetGroupId(undefined);
+    setSelectedRowKeys([]);
+    actionRef.current?.reload();
+  };
+
+  const handleBatchAssignProxy = async () => {
+    if (selectedRowKeys.length === 0) return;
+    await assignProxyPorts({ deviceIds: selectedRowKeys, enabled: true });
+    message.success(`已为 ${selectedRowKeys.length} 台设备批量分配专属 SOCKS5 代理端口`);
+    setSelectedRowKeys([]);
+    actionRef.current?.reload();
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    if (deleteMode === 'permanent' && deleteConfirmText.trim() !== 'DELETE') {
+      message.error('永久删除必须完整输入 DELETE 进行确认');
+      return;
+    }
+    setDeleting(true);
+    try {
+      await deleteDevice(deleteTarget.id, deleteMode === 'permanent');
+      message.success(deleteMode === 'permanent' ? '设备及关联数据已永久删除' : '设备已停用');
+      setDeleteTarget(null);
+      setDeleteMode('disable');
+      setDeleteConfirmText('');
+      actionRef.current?.reload();
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleMerge = async (winnerId: number, loserId: number) => {
+    setMerging(true);
+    try {
+      await mergeDeviceFrom(winnerId, loserId);
+      message.success('重复设备合并成功');
+      await loadMeta();
+      actionRef.current?.reload();
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const groupValueEnum = groups.reduce<Record<string, { text: string }>>((acc, g) => {
+    acc[String(g.id)] = { text: g.name };
+    return acc;
+  }, {});
+
+  const columns: ProColumns<API.Device>[] = [
+    {
+      title: '关键词',
+      dataIndex: 'keyword',
+      hideInTable: true,
+      fieldProps: { placeholder: '名称 / UUID / IMEI / SN / 资产编号 / 保管人' },
+    },
+    {
+      title: '设备名称 / 标识',
+      dataIndex: 'name',
+      width: 230,
+      fixed: 'left',
+      search: false,
+      render: (_, r) => (
+        <div>
+          <Space size={6}>
+            <Badge status={r.isOnline ? 'success' : 'default'} />
+            <a style={{ fontWeight: 600 }} onClick={() => history.push(`/devices/${r.id}`)}>
+              {r.name || r.marketName || r.model || `设备 #${r.id}`}
+            </a>
+            {r.isEnterpriseMode && (
+              <Tooltip title="企业专机模式 (Device Owner)">
+                <Tag color="purple" icon={<SafetyCertificateOutlined />} style={{ marginInlineEnd: 0 }}>
+                  DO
+                </Tag>
+              </Tooltip>
+            )}
+          </Space>
+          <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
+            {r.marketName || `${r.brand || ''} ${r.model || ''}`.trim() || '-'}
+            {(r.mcmsAssetCode || r.assetCode) && (
+              <Tag color="geekblue" style={{ marginLeft: 6, fontSize: 11 }}>
+                {r.mcmsAssetCode || r.assetCode}
+              </Tag>
+            )}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 90,
+      valueType: 'select',
+      valueEnum: {
+        active: { text: '在役', status: 'Success' },
+        disabled: { text: '已停用', status: 'Default' },
+        all: { text: '全部' },
+      },
+      render: (_, r) =>
+        r.status < 0 ? <Tag color="default">已停用</Tag> : <Tag color="green">在役</Tag>,
+    },
+    {
+      title: '在线态',
+      dataIndex: 'online',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: { true: { text: '在线' }, false: { text: '离线' } },
+    },
+    {
+      title: '企业模式',
+      dataIndex: 'enterpriseMode',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: { true: { text: '企业专机 (DO)' }, false: { text: '标准模式' } },
+    },
+    {
+      title: '分组',
+      dataIndex: 'groupId',
+      width: 120,
+      valueType: 'select',
+      valueEnum: groupValueEnum,
+      render: (_, r) => (r.groupName ? <Tag color="blue">{r.groupName}</Tag> : <Tag>未分组</Tag>),
+    },
+    {
+      title: '网络与 4G 代理',
+      dataIndex: 'publicIp',
+      width: 195,
+      search: false,
+      render: (_, r) => (
+        <div style={{ fontSize: 12 }}>
+          <Space size={4}>
+            {r.cellularReady ? (
+              <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                4G就绪
+              </Tag>
+            ) : (
+              <Tag style={{ marginInlineEnd: 0 }}>无蜂窝</Tag>
+            )}
+            {r.proxyPort ? (
+              <Tag color={r.proxyPortEnabled ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
+                :{r.proxyPort}
+              </Tag>
+            ) : null}
+          </Space>
+          <div style={{ color: '#475569', marginTop: 2 }} className="pm-mono">
+            {r.publicIp || '-'}
+          </div>
+          {r.publicIpLocation && (
+            <div style={{ color: '#94a3b8', fontSize: 11 }}>{r.publicIpLocation}</div>
+          )}
+        </div>
+      ),
+    },
+    {
+      title: '电量 / 内存 / Agent',
+      width: 165,
+      search: false,
+      render: (_, r) => (
+        <div style={{ fontSize: 12 }}>
+          <div>
+            电量: <b>{r.batteryLevel != null ? `${r.batteryLevel}%` : '-'}</b>
+            {r.isCharging ? ' ⚡' : ''}
+          </div>
+          <div style={{ color: '#64748b' }}>
+            v{r.agentVersionName || '-'}
+            {r.memoryUsedMb ? ` · ${r.memoryUsedMb}MB` : ''}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: 'MCMS 资产台账',
+      dataIndex: 'mcmsStatus',
+      width: 145,
+      valueType: 'select',
+      valueEnum: {
+        unbound: { text: '未关联台账' },
+        in_use: { text: '在用领用' },
+        in_stock: { text: '在库闲置' },
+        repairing: { text: '维修中' },
+        lost: { text: '已遗失' },
+      },
+      render: (_, r) => {
+        if (!r.mcmsAssetCode) return <Typography.Text type="secondary">未关联</Typography.Text>;
+        const st = MCMS_STATUS_MAP[r.mcmsAssetStatus || ''] || {
+          text: r.mcmsAssetStatus || '-',
+          color: 'default',
+        };
+        return (
+          <div style={{ fontSize: 12 }}>
+            <Tag color={st.color}>{st.text}</Tag>
+            <div style={{ color: '#64748b' }}>{r.mcmsCustodianName || '无保管人'}</div>
+          </div>
+        );
+      },
+    },
+    {
+      title: '远程通道',
+      width: 125,
+      search: false,
+      render: (_, r) => (
+        <Space size={4} wrap>
+          <Tag color={r.adbdListening ? 'blue' : 'default'}>ADB:{r.adbdPort || 5555}</Tag>
+          {r.accessibilityEnabled && <Tag color="green">无障碍</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: '最近心跳',
+      dataIndex: 'lastHeartbeatAt',
+      width: 120,
+      search: false,
+      render: (_, r) => (
+        <Tooltip title={r.lastHeartbeatAt || '-'}>
+          <span style={{ fontSize: 12, color: '#64748b' }}>{formatRelativeTime(r.lastHeartbeatAt)}</span>
+        </Tooltip>
+      ),
+    },
+    {
+      title: '操作',
+      valueType: 'option',
+      width: 190,
+      fixed: 'right',
+      render: (_, r) => [
+        <Button
+          key="detail"
+          type="link"
+          size="small"
+          icon={<EyeOutlined />}
+          onClick={() => history.push(`/devices/${r.id}`)}
+        >
+          详情
+        </Button>,
+        access.canRemoteControl && (
+          <Button
+            key="remote"
+            type="link"
+            size="small"
+            icon={<DesktopOutlined />}
+            onClick={() => history.push(`/devices/${r.id}/remote`)}
+          >
+            远控
+          </Button>
+        ),
+        <Dropdown
+          key="more"
+          menu={{
+            items: [
+              {
+                key: 'edit',
+                label: '编辑信息',
+                icon: <EditOutlined />,
+                disabled: !access.canEditDevice,
+                onClick: () => openEditModal(r),
+              },
+              ...(r.status < 0
+                ? [
+                    {
+                      key: 'reactivate',
+                      label: '重新启用设备',
+                      onClick: async () => {
+                        await reactivateDevice(r.id);
+                        message.success('设备已重新启用');
+                        actionRef.current?.reload();
+                      },
+                    },
+                  ]
+                : []),
+              {
+                key: 'delete',
+                label: '停用 / 删除',
+                icon: <DeleteOutlined />,
+                danger: true,
+                disabled: !access.canDeleteDevice,
+                onClick: () => {
+                  setDeleteTarget(r);
+                  setDeleteMode('disable');
+                  setDeleteConfirmText('');
+                },
+              },
+            ],
+          }}
+        >
+          <Button type="link" size="small">
+            更多
+          </Button>
+        </Dropdown>,
+      ],
+    },
+  ];
+
+  return (
+    <PageContainer title="业务手机列表">
+      {duplicates.length > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`检测到 ${duplicates.length} 组疑似重复设备（IMEI 或序列号相同）`}
+          description="建议合并重复记录以保留最新在线通道及历史流量数据。"
+          action={
+            <Button
+              size="small"
+              type="primary"
+              icon={<MergeCellsOutlined />}
+              onClick={() => setMergeOpen(true)}
+            >
+              查看并合并
+            </Button>
+          }
+        />
+      )}
+
+      <ProTable<API.Device>
+        actionRef={actionRef}
+        rowKey="id"
+        size="middle"
+        scroll={{ x: 1360 }}
+        search={{ labelWidth: 'auto', defaultCollapsed: false }}
+        rowSelection={{
+          selectedRowKeys,
+          onChange: (keys) => setSelectedRowKeys(keys as number[]),
+        }}
+        tableAlertRender={({ selectedRowKeys: keys, onCleanSelected }) => (
+          <Space size={12}>
+            <span>
+              已选择 <b>{keys.length}</b> 台设备
+            </span>
+            <a onClick={onCleanSelected}>取消选择</a>
+          </Space>
+        )}
+        tableAlertOptionRender={() => (
+          <Space size={8} wrap>
+            <Button size="small" icon={<BellOutlined />} onClick={() => handleBatchCommand('ring', '响铃找机')}>
+              批量响铃
+            </Button>
+            <Button
+              size="small"
+              icon={<EnvironmentOutlined />}
+              onClick={() => handleBatchCommand('locate', '精确定位')}
+            >
+              精确定位
+            </Button>
+            <Button
+              size="small"
+              icon={<GlobalOutlined />}
+              onClick={() => handleBatchCommand('refresh_ip', '刷新公网IP')}
+            >
+              刷新公网IP
+            </Button>
+            {access.canEditDevice && (
+              <Button size="small" icon={<SwapOutlined />} onClick={() => setBatchGroupOpen(true)}>
+                分配分组
+              </Button>
+            )}
+            {access.canManageProxy && (
+              <Button size="small" type="primary" onClick={handleBatchAssignProxy}>
+                批量开专属代理端口
+              </Button>
+            )}
+          </Space>
+        )}
+        toolBarRender={() => [
+          access.canProvision && (
+            <Button
+              key="provision"
+              type="primary"
+              icon={<UsbOutlined />}
+              onClick={() => history.push('/devices/provision')}
+            >
+              USB / 二维码新机配机
+            </Button>
+          ),
+        ]}
+        request={async (params) => {
+          const { current, pageSize, ...rest } = params;
+          const res = await listDevices({
+            page: current || 1,
+            pageSize: pageSize || 20,
+            ...rest,
+          });
+          const items = Array.isArray(res) ? res : res?.list || [];
+          const total = Array.isArray(res) ? res.length : res?.total ?? items.length;
+          return { data: items, total, success: true };
+        }}
+        columns={columns}
+        pagination={{ defaultPageSize: 20, showSizeChanger: true }}
+      />
+
+      <ModalForm
+        title={`编辑设备信息${editingDevice ? ` (#${editingDevice.id})` : ''}`}
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        initialValues={editingDevice || undefined}
+        grid
+        rowProps={{ gutter: 16 }}
+        width={680}
+        modalProps={{ destroyOnClose: true }}
+        onFinish={async (values) => {
+          if (!editingDevice) return false;
+          await updateDevice(editingDevice.id, values);
+          message.success('设备信息已保存');
+          setEditOpen(false);
+          actionRef.current?.reload();
+          return true;
+        }}
+      >
+        <ProFormText name="name" label="设备名称" colProps={{ span: 12 }} rules={[{ required: true }]} />
+        <ProFormSelect
+          name="groupId"
+          label="所属分组"
+          colProps={{ span: 12 }}
+          options={groups.map((g) => ({ label: g.name, value: g.id }))}
+        />
+        <ProFormText name="assetCode" label="资产编号" colProps={{ span: 12 }} />
+        <ProFormText name="phoneNumber" label="手机号码" colProps={{ span: 12 }} />
+        <ProFormSelect
+          name="agentChannel"
+          label="OTA 升级通道"
+          colProps={{ span: 8 }}
+          options={[
+            { label: 'stable (正式版)', value: 'stable' },
+            { label: 'beta (灰度版)', value: 'beta' },
+            { label: 'manual (仅手动)', value: 'manual' },
+          ]}
+        />
+        <ProFormDigit name="adbdPort" label="本机 ADB 端口" colProps={{ span: 8 }} min={1} max={65535} />
+        <ProFormDigit name="monthlyQuotaMb" label="月流量告警阈值 (MB)" colProps={{ span: 8 }} min={0} />
+        <ProFormText name="tags" label="标签（逗号分隔）" colProps={{ span: 24 }} />
+        <ProFormTextArea name="remark" label="备注说明" colProps={{ span: 24 }} />
+      </ModalForm>
+
+      <Modal
+        title={`批量分配分组（已选 ${selectedRowKeys.length} 台设备）`}
+        open={batchGroupOpen}
+        onCancel={() => setBatchGroupOpen(false)}
+        onOk={handleBatchAssignGroup}
+        destroyOnClose
+      >
+        <Select
+          style={{ width: '100%', marginTop: 8 }}
+          placeholder="选择目标设备分组"
+          value={targetGroupId}
+          onChange={setTargetGroupId}
+          options={groups.map((g) => ({ label: g.name, value: g.id }))}
+        />
+      </Modal>
+
+      <Modal
+        title={`停用或永久删除设备：${deleteTarget?.name || ''}`}
+        open={!!deleteTarget}
+        onCancel={() => setDeleteTarget(null)}
+        onOk={handleConfirmDelete}
+        confirmLoading={deleting}
+        okButtonProps={{ danger: deleteMode === 'permanent' }}
+        okText={deleteMode === 'permanent' ? '确认永久删除' : '确认停用'}
+        destroyOnClose
+      >
+        <Radio.Group
+          value={deleteMode}
+          onChange={(e) => setDeleteMode(e.target.value)}
+          style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}
+        >
+          <Radio value="disable">
+            <b>仅停用（推荐）</b> — 保留设备档案、历史流量与日志，随时可重新启用
+          </Radio>
+          <Radio value="permanent">
+            <span style={{ color: '#ef4444', fontWeight: 600 }}>永久删除（不可恢复）</span> —
+            彻底删除设备记录、代理端口映射及全部关联历史数据
+          </Radio>
+        </Radio.Group>
+
+        {deleteMode === 'permanent' && (
+          <div style={{ marginTop: 16 }}>
+            <Alert
+              type="error"
+              showIcon
+              style={{ marginBottom: 10 }}
+              message="高危操作确认：请在下方输入框键入 DELETE 以执行永久删除"
+            />
+            <Input
+              placeholder="请输入 DELETE"
+              value={deleteConfirmText}
+              onChange={(e) => setDeleteConfirmText(e.target.value)}
+            />
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        title="重复设备合并管理"
+        open={mergeOpen}
+        onCancel={() => setMergeOpen(false)}
+        footer={null}
+        width={760}
+        destroyOnClose
+      >
+        {duplicates.map((grp, idx) => (
+          <Alert
+            key={idx}
+            type="info"
+            style={{ marginBottom: 12 }}
+            message={`匹配维度: ${grp.matchType} = ${grp.matchKey}`}
+            description={
+              <div style={{ marginTop: 8 }}>
+                {grp.devices.map((dev) => (
+                  <div
+                    key={dev.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '6px 0',
+                      borderBottom: '1px dashed #e2e8f0',
+                    }}
+                  >
+                    <Space>
+                      <Badge status={dev.isOnline ? 'success' : 'default'} />
+                      <b>
+                        #{dev.id} {dev.name}
+                      </b>
+                      <span className="pm-mono" style={{ fontSize: 12, color: '#64748b' }}>
+                        {dev.deviceUuid}
+                      </span>
+                      <span style={{ fontSize: 12, color: '#94a3b8' }}>
+                        心跳: {formatRelativeTime(dev.lastHeartbeatAt)}
+                      </span>
+                    </Space>
+                    {grp.devices.length >= 2 && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={merging}
+                        onClick={() => {
+                          const loser = grp.devices.find((d) => d.id !== dev.id);
+                          if (loser) handleMerge(dev.id, loser.id);
+                        }}
+                      >
+                        保留此台并合并其余
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            }
+          />
+        ))}
+      </Modal>
+    </PageContainer>
+  );
+};
+
+export default DeviceListPage;

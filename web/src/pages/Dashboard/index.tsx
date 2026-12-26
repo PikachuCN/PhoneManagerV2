@@ -1,0 +1,353 @@
+import {
+  AlertOutlined,
+  CloudServerOutlined,
+  DatabaseOutlined,
+  GlobalOutlined,
+  MobileOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+  WifiOutlined,
+} from '@ant-design/icons';
+import { PageContainer, ProCard } from '@ant-design/pro-components';
+import { history } from '@umijs/max';
+import {
+  Badge,
+  Button,
+  Col,
+  Empty,
+  List,
+  Progress,
+  Row,
+  Space,
+  Statistic,
+  Tag,
+  Typography,
+} from 'antd';
+import React, { useEffect, useState } from 'react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { getDashboardOverview } from '@/services/dashboard';
+import { formatBytes, formatRelativeTime, MCMS_STATUS_MAP } from '@/utils/format';
+
+const PIE_COLORS = ['#1677ff', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#06b6d4', '#ec4899'];
+
+const DashboardPage: React.FC = () => {
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<API.DashboardOverview | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const res = await getDashboardOverview();
+      setData(res);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const total = data?.totalDevices ?? 0;
+  const online = data?.onlineDevices ?? 0;
+  const onlineRate = total > 0 ? Math.round((online / total) * 100) : 0;
+  const cellularReady = data?.cellularReady ?? 0;
+  const enterprise = data?.enterpriseDevices ?? 0;
+  const mcmsBound = data?.mcmsBoundDevices ?? 0;
+  const mcmsUnbound = Math.max(0, total - mcmsBound);
+  const mcmsRate = total > 0 ? Math.round((mcmsBound / total) * 100) : 0;
+
+  const trafficChartData = (data?.trafficTrend || []).map((d) => ({
+    date: d.date?.slice(5) || d.date,
+    proxyMB: Number(((d.proxyBytes || 0) / 1024 / 1024).toFixed(2)),
+    systemMB: Number(((d.systemBytes || 0) / 1024 / 1024).toFixed(2)),
+  }));
+
+  const versionData = data?.versionDistribution || [];
+  const mcmsDist = data?.mcmsDistribution || [];
+
+  return (
+    <PageContainer
+      title="运营总览大盘"
+      subTitle="实时掌握全网业务手机在线率、4G SOCKS5 代理流量、MCMS 资产状态与异常告警"
+      extra={[
+        <Button key="refresh" icon={<ReloadOutlined />} loading={loading} onClick={load}>
+          刷新大盘
+        </Button>,
+        <Button key="provision" type="primary" onClick={() => history.push('/devices/provision')}>
+          新机入库配机
+        </Button>,
+      ]}
+    >
+      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+        <Col xs={24} sm={12} md={8} xl={4}>
+          <ProCard className="pm-stat-card" bordered>
+            <Statistic
+              title="纳管总设备"
+              value={total}
+              prefix={<MobileOutlined style={{ color: '#1677ff' }} />}
+              suffix={<Typography.Text type="secondary" style={{ fontSize: 12 }}>台</Typography.Text>}
+            />
+            <div style={{ marginTop: 8, fontSize: 12, color: '#64748b' }}>
+              当前离线: {data?.offlineDevices ?? Math.max(0, total - online)} 台
+            </div>
+          </ProCard>
+        </Col>
+        <Col xs={24} sm={12} md={8} xl={4}>
+          <ProCard className="pm-stat-card" bordered>
+            <Statistic
+              title="当前在线"
+              value={online}
+              valueStyle={{ color: '#16a34a' }}
+              prefix={<WifiOutlined />}
+              suffix={<Tag color="green" style={{ marginLeft: 4 }}>{onlineRate}%</Tag>}
+            />
+            <Progress percent={onlineRate} size="small" showInfo={false} strokeColor="#16a34a" style={{ marginTop: 8 }} />
+          </ProCard>
+        </Col>
+        <Col xs={24} sm={12} md={8} xl={4}>
+          <ProCard className="pm-stat-card" bordered>
+            <Statistic
+              title="4G/5G 代理就绪"
+              value={cellularReady}
+              valueStyle={{ color: '#0284c7' }}
+              prefix={<GlobalOutlined />}
+              suffix={<Typography.Text type="secondary" style={{ fontSize: 12 }}>路</Typography.Text>}
+            />
+            <div style={{ marginTop: 8, fontSize: 12, color: '#64748b' }}>
+              活跃专属端口: {data?.activeProxyPorts ?? 0} 个
+            </div>
+          </ProCard>
+        </Col>
+        <Col xs={24} sm={12} md={8} xl={4}>
+          <ProCard className="pm-stat-card" bordered>
+            <Statistic
+              title="企业专机 (DO)"
+              value={enterprise}
+              valueStyle={{ color: '#7c3aed' }}
+              prefix={<SafetyCertificateOutlined />}
+              suffix={<Typography.Text type="secondary" style={{ fontSize: 12 }}>台</Typography.Text>}
+            />
+            <div style={{ marginTop: 8, fontSize: 12, color: '#64748b' }}>
+              防卸载与真静默 OTA
+            </div>
+          </ProCard>
+        </Col>
+        <Col xs={24} sm={12} md={8} xl={4}>
+          <ProCard className="pm-stat-card" bordered>
+            <Statistic
+              title="今日代理流量"
+              value={formatBytes(data?.todayProxyBytes ?? 0)}
+              prefix={<CloudServerOutlined style={{ color: '#0ea5e9' }} />}
+            />
+            <div style={{ marginTop: 8, fontSize: 12, color: '#64748b' }}>
+              强制 4G/5G 蜂窝出网
+            </div>
+          </ProCard>
+        </Col>
+        <Col xs={24} sm={12} md={8} xl={4}>
+          <ProCard
+            className="pm-stat-card"
+            bordered
+            hoverable
+            onClick={() => history.push('/system/alerts')}
+          >
+            <Statistic
+              title="未确认告警"
+              value={data?.unacknowledgedAlert ?? 0}
+              valueStyle={{ color: (data?.unacknowledgedAlert ?? 0) > 0 ? '#ef4444' : '#0f172a' }}
+              prefix={<AlertOutlined />}
+            />
+            <div style={{ marginTop: 8, fontSize: 12, color: '#64748b' }}>
+              点击进入告警规则与历史
+            </div>
+          </ProCard>
+        </Col>
+      </Row>
+
+      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
+        <Col xs={24} lg={16}>
+          <ProCard
+            title="近 30 天全网流量拆分趋势（MB）"
+            subTitle="代理业务流量（4G/5G 出口）vs 系统管控开销（APK升级/日志）"
+            bordered
+            loading={loading}
+          >
+            {trafficChartData.length > 0 ? (
+              <div style={{ width: '100%', height: 300 }}>
+                <ResponsiveContainer>
+                  <AreaChart data={trafficChartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="proxyGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#1677ff" stopOpacity={0.35} />
+                        <stop offset="95%" stopColor="#1677ff" stopOpacity={0.02} />
+                      </linearGradient>
+                      <linearGradient id="sysGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
+                        <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="date" tick={{ fontSize: 12 }} />
+                    <YAxis tick={{ fontSize: 12 }} />
+                    <Tooltip />
+                    <Legend />
+                    <Area
+                      type="monotone"
+                      dataKey="proxyMB"
+                      name="代理业务流量 (MB)"
+                      stroke="#1677ff"
+                      fill="url(#proxyGrad)"
+                      strokeWidth={2}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="systemMB"
+                      name="系统开销流量 (MB)"
+                      stroke="#10b981"
+                      fill="url(#sysGrad)"
+                      strokeWidth={2}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <Empty description="暂无近 30 天流量记录" style={{ padding: '48px 0' }} />
+            )}
+          </ProCard>
+        </Col>
+
+        <Col xs={24} lg={8}>
+          <ProCard
+            title="Agent 客户端版本分布"
+            bordered
+            loading={loading}
+            extra={<a onClick={() => history.push('/ota/releases')}>OTA 升级管理</a>}
+          >
+            {versionData.length > 0 ? (
+              <div style={{ width: '100%', height: 300 }}>
+                <ResponsiveContainer>
+                  <PieChart>
+                    <Pie
+                      data={versionData}
+                      dataKey="count"
+                      nameKey="version"
+                      cx="50%"
+                      cy="46%"
+                      innerRadius={56}
+                      outerRadius={92}
+                      paddingAngle={3}
+                      label={(entry: any) => `${entry.version || '未知'}: ${entry.count}`}
+                    >
+                      {versionData.map((_, idx) => (
+                        <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip />
+                    <Legend />
+                  </PieChart>
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <Empty description="暂无已上线 Agent 版本数据" style={{ padding: '48px 0' }} />
+            )}
+          </ProCard>
+        </Col>
+      </Row>
+
+      <Row gutter={[16, 16]}>
+        <Col xs={24} lg={10}>
+          <ProCard
+            title={
+              <Space>
+                <DatabaseOutlined style={{ color: '#1677ff' }} />
+                <span>MCMS V5 资产台账关联概览</span>
+              </Space>
+            }
+            bordered
+            loading={loading}
+            extra={<a onClick={() => history.push('/integration/mcms')}>同步设置</a>}
+          >
+            <Row gutter={16} style={{ marginBottom: 16 }}>
+              <Col span={12}>
+                <Statistic title="已绑定资产台账" value={mcmsBound} suffix="台" valueStyle={{ color: '#1677ff' }} />
+              </Col>
+              <Col span={12}>
+                <Statistic title="未关联设备" value={mcmsUnbound} suffix="台" valueStyle={{ color: '#f59e0b' }} />
+              </Col>
+            </Row>
+            <Progress percent={mcmsRate} status="active" format={(p) => `台账匹配率 ${p}%`} />
+            <div style={{ marginTop: 16 }}>
+              <Space wrap>
+                {mcmsDist.map((item) => {
+                  const meta = MCMS_STATUS_MAP[item.status] || {
+                    text: item.status === 'unbound' ? '未关联' : item.status || '未知',
+                    color: 'default',
+                  };
+                  return (
+                    <Tag key={item.status} color={meta.color} style={{ padding: '4px 10px' }}>
+                      {meta.text}: <b>{item.count}</b>
+                    </Tag>
+                  );
+                })}
+              </Space>
+            </div>
+          </ProCard>
+        </Col>
+
+        <Col xs={24} lg={14}>
+          <ProCard
+            title="最近告警动态"
+            bordered
+            loading={loading}
+            extra={<a onClick={() => history.push('/system/alerts')}>查看全部</a>}
+          >
+            <List
+              size="small"
+              dataSource={data?.recentAlerts || []}
+              locale={{ emptyText: '运行平稳，近期无告警记录' }}
+              renderItem={(item) => (
+                <List.Item
+                  extra={
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      {formatRelativeTime(item.createdAt)}
+                    </Typography.Text>
+                  }
+                >
+                  <List.Item.Meta
+                    title={
+                      <Space size={6}>
+                        <Badge status={item.level === 'critical' ? 'error' : 'warning'} />
+                        <Tag>{item.ruleType}</Tag>
+                        {item.deviceName && (
+                          <a onClick={() => item.deviceId && history.push(`/devices/${item.deviceId}`)}>
+                            {item.deviceName}
+                          </a>
+                        )}
+                      </Space>
+                    }
+                    description={item.message}
+                  />
+                </List.Item>
+              )}
+            />
+          </ProCard>
+        </Col>
+      </Row>
+    </PageContainer>
+  );
+};
+
+export default DashboardPage;

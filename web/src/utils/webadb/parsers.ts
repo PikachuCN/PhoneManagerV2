@@ -1,0 +1,181 @@
+/**
+ * ADB 输出解析器（适配 PhoneManager v2 Agent: com.mcms.phonemanager.agent）
+ */
+
+export interface UsbDeviceInfo {
+  deviceUUID?: string;
+  agentPackage?: string;
+  agentVersion?: string;
+  agentEnrolled?: boolean;
+  isEnterpriseMode?: boolean;
+
+  model?: string;
+  brand?: string;
+  manufacturer?: string;
+  androidVersion?: string;
+  sdkVersion?: string;
+  serialNumber?: string;
+  cpuAbi?: string;
+  cpuInfo?: string;
+
+  imei?: string;
+  imei2?: string;
+  meid?: string;
+  phoneNumber?: string;
+  carrier?: string;
+  simState?: string;
+
+  batteryLevel?: number;
+  batteryVoltage?: number;
+  batteryTemperature?: number;
+  batteryTechnology?: string;
+  batteryStatus?: string;
+  batteryHealth?: string;
+
+  storageTotal?: number;
+  storageUsed?: number;
+  storageFree?: number;
+  ramTotal?: number;
+  ramFree?: number;
+
+  wifiSSID?: string;
+  wifiBSSID?: string;
+  wifiIP?: string;
+  wifiMac?: string;
+  wifiRSSI?: number;
+
+  resolution?: string;
+  density?: number;
+}
+
+/**
+ * 解析 content://com.mcms.phonemanager.agent.provisioning/device 输出
+ * 列: uuid, package, version, enrolled, enterpriseMode
+ */
+export function parseAgentProvisioning(output: string): Partial<UsbDeviceInfo> {
+  const info: Partial<UsbDeviceInfo> = {};
+  if (!output || output.toLowerCase().includes('no result found')) return info;
+  const uuidMatch = output.match(/uuid=([^,\s]+)/);
+  const pkgMatch = output.match(/package=([^,\s]+)/);
+  const verMatch = output.match(/version=([^,\s]+)/);
+  const enrolledMatch = output.match(/enrolled=([^,\s]+)/);
+  const enterpriseMatch = output.match(/enterpriseMode=([^,\s]+)/);
+
+  if (uuidMatch && uuidMatch[1] !== 'NULL') info.deviceUUID = uuidMatch[1].trim();
+  if (pkgMatch && pkgMatch[1] !== 'NULL') info.agentPackage = pkgMatch[1].trim();
+  if (verMatch && verMatch[1] !== 'NULL') info.agentVersion = verMatch[1].trim();
+  if (enrolledMatch) info.agentEnrolled = enrolledMatch[1].trim() === 'true' || enrolledMatch[1].trim() === '1';
+  if (enterpriseMatch) info.isEnterpriseMode = enterpriseMatch[1].trim() === 'true' || enterpriseMatch[1].trim() === '1';
+  return info;
+}
+
+export function parseBattery(output: string): Partial<UsbDeviceInfo> {
+  const info: Partial<UsbDeviceInfo> = {};
+  const level = output.match(/level:\s*(\d+)/);
+  const scale = output.match(/scale:\s*(\d+)/);
+  const voltage = output.match(/voltage:\s*(\d+)/);
+  const temp = output.match(/temperature:\s*(\d+)/);
+  const tech = output.match(/technology:\s*(.+)/);
+  const status = output.match(/status:\s*(\d+)/);
+  const health = output.match(/health:\s*(\d+)/);
+
+  if (level && scale) info.batteryLevel = Math.round((Number(level[1]) * 100) / Number(scale[1]));
+  else if (level) info.batteryLevel = Number(level[1]);
+  if (voltage) info.batteryVoltage = Number(voltage[1]);
+  if (temp) info.batteryTemperature = Number(temp[1]) / 10;
+  if (tech) info.batteryTechnology = tech[1].trim();
+
+  const statusMap: Record<string, string> = {
+    '1': '未知',
+    '2': '充电中',
+    '3': '放电中',
+    '4': '未充电',
+    '5': '已充满',
+  };
+  const healthMap: Record<string, string> = {
+    '1': '未知',
+    '2': '良好',
+    '3': '过热',
+    '4': '损坏',
+    '5': '过电压',
+    '6': '未知故障',
+    '7': '低温',
+  };
+  if (status) info.batteryStatus = statusMap[status[1]] || '未知';
+  if (health) info.batteryHealth = healthMap[health[1]] || '未知';
+  return info;
+}
+
+export function parseDf(output: string): Partial<UsbDeviceInfo> {
+  const info: Partial<UsbDeviceInfo> = {};
+  const lines = output.trim().split('\n');
+  for (const line of lines) {
+    if (line.includes('/data')) {
+      const parts = line.split(/\s+/);
+      if (parts.length >= 4) {
+        info.storageTotal = Math.round(Number(parts[1]) / 1024);
+        info.storageUsed = Math.round(Number(parts[2]) / 1024);
+        info.storageFree = Math.round(Number(parts[3]) / 1024);
+      }
+      break;
+    }
+  }
+  return info;
+}
+
+export function parseMeminfo(output: string): Partial<UsbDeviceInfo> {
+  const info: Partial<UsbDeviceInfo> = {};
+  const totalMatch = output.match(/Total RAM:\s*([\d,]+)K/);
+  const freeMatch = output.match(/Free RAM:\s*([\d,]+)K/);
+  if (totalMatch) info.ramTotal = Math.round(Number(totalMatch[1].replace(/,/g, '')) / 1024);
+  if (freeMatch) info.ramFree = Math.round(Number(freeMatch[1].replace(/,/g, '')) / 1024);
+  return info;
+}
+
+export function parseWifi(output: string): Partial<UsbDeviceInfo> {
+  const info: Partial<UsbDeviceInfo> = {};
+  const ssidMatch = output.match(/SSID:\s*"?([^"\n,]+)"?/);
+  const bssidMatch = output.match(/BSSID:\s*([0-9a-fA-F:]+)/);
+  const macMatch = output.match(/MAC:\s*([0-9a-fA-F:]+)/);
+  const rssiMatch = output.match(/RSSI:\s*(-?\d+)/);
+  const ipMatch = output.match(/ip_address:\s*([\d.]+)/) || output.match(/Link address:\s*([\d.]+)/);
+  if (ssidMatch) info.wifiSSID = ssidMatch[1].trim();
+  if (bssidMatch) info.wifiBSSID = bssidMatch[1];
+  if (macMatch) info.wifiMac = macMatch[1];
+  if (rssiMatch) info.wifiRSSI = Number(rssiMatch[1]);
+  if (ipMatch) info.wifiIP = ipMatch[1];
+  return info;
+}
+
+export function parseIphonesubinfo(output: string): Partial<UsbDeviceInfo> {
+  const info: Partial<UsbDeviceInfo> = {};
+  const imeiMatch = output.match(/(?:Device ID|IMEI|Device Identifier)\s*[=:]?\s*(\d{14,16})/i);
+  const meidMatch = output.match(/MEID\s*[=:]?\s*([0-9A-F]{14})/i);
+  const phoneMatch = output.match(/Line1Number\s*[=:]?\s*(\+?\d+)/i);
+  if (imeiMatch) info.imei = imeiMatch[1];
+  if (meidMatch) info.meid = meidMatch[1];
+  if (phoneMatch) info.phoneNumber = phoneMatch[1];
+  return info;
+}
+
+export function parseWmSize(output: string): Partial<UsbDeviceInfo> {
+  const info: Partial<UsbDeviceInfo> = {};
+  const match = output.match(/(?:Physical|Override)\s+size:\s*(\d+x\d+)/i);
+  if (match) info.resolution = match[1];
+  return info;
+}
+
+export function parseWmDensity(output: string): Partial<UsbDeviceInfo> {
+  const info: Partial<UsbDeviceInfo> = {};
+  const match = output.match(/(?:Physical|Override)\s+density:\s*(\d+)/i);
+  if (match) info.density = Number(match[1]);
+  return info;
+}
+
+export function parseCpuInfo(output: string): string {
+  const hw = output.match(/Hardware\s*:\s*(.+)/);
+  if (hw) return hw[1].trim();
+  const mn = output.match(/model name\s*:\s*(.+)/);
+  if (mn) return mn[1].trim();
+  return output.trim().split('\n')[0] || '';
+}

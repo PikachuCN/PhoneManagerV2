@@ -1,0 +1,645 @@
+declare namespace API {
+  export interface Response<T = any> {
+    code: number;
+    message: string;
+    data: T;
+  }
+
+  export interface PageData<T = any> {
+    list: T[];
+    total: number;
+    page?: number;
+    pageSize?: number;
+  }
+
+  export interface VersionInfo {
+    name?: string;
+    version: string;
+    commit?: string;
+    buildTime?: string;
+    goVersion?: string;
+    dbDriver?: string;
+    uptimeSec?: number;
+  }
+
+  export interface SysRole {
+    id: number;
+    code: string;
+    name: string;
+    description?: string;
+    dataScope: 'all' | 'custom_groups';
+    isSystem?: boolean;
+    status?: number;
+    permissionCodes?: string[];
+    groupIds?: number[];
+    createdAt?: string;
+    updatedAt?: string;
+  }
+
+  export interface CurrentUser {
+    id: number;
+    username: string;
+    displayName?: string;
+    email?: string;
+    phone?: string;
+    status: number; // 1=active, 0=disabled
+    isSuperAdmin?: boolean;
+    roleIds?: number[];
+    roles?: SysRole[];
+    permissions?: string[];
+    dataScope?: 'all' | 'custom_groups';
+    groupIds?: number[];
+    lastLoginAt?: string;
+    lastLoginIp?: string;
+    remark?: string;
+    createdAt?: string;
+  }
+
+  export interface LoginResult {
+    token: string;
+    expiresAt?: string;
+    user: CurrentUser;
+  }
+
+  export interface PasskeyItem {
+    id: number;
+    userId?: number;
+    name: string;
+    credentialId: string;
+    signCount?: number;
+    createdAt: string;
+    lastUsedAt?: string;
+  }
+
+  export interface DeviceGroup {
+    id: number;
+    code: string;
+    name: string;
+    description?: string;
+    color?: string;
+    sortOrder?: number;
+    deviceCount?: number;
+    createdAt?: string;
+    updatedAt?: string;
+  }
+
+  export interface EnterprisePolicy {
+    uninstallBlocked?: boolean;
+    disallowFactoryReset?: boolean;
+    disallowInstallUnknownSources?: boolean;
+    disallowAppsControl?: boolean;
+    stayOnWhilePluggedIn?: boolean;
+    autoGrantPermissions?: boolean;
+    [key: string]: any;
+  }
+
+  export interface Device {
+    id: number;
+    deviceUuid: string;
+    name: string;
+    assetCode?: string;
+    groupId?: number;
+    groupName?: string;
+    status: number; // 1=active, 0=init, -1=disabled
+    isPermanentlyDeleted?: boolean;
+    isOnline: boolean;
+    tunnelConnectedAt?: string;
+
+    // 硬件与 OS
+    manufacturer?: string;
+    brand?: string;
+    model?: string;
+    marketName?: string;
+    cpuModel?: string;
+    cpuMarketName?: string;
+    cpuAbi?: string;
+    androidVersion?: string;
+    sdkInt?: number;
+    totalRamMb?: number;
+    totalStorageGb?: number;
+    screenResolution?: string;
+
+    // 硬件指纹
+    imei?: string;
+    imei2?: string;
+    meid?: string;
+    serialNumber?: string;
+    macAddress?: string;
+
+    // SIM 与网络
+    phoneNumber?: string;
+    carrier?: string;
+    simOperator?: string;
+    simState?: string;
+    simSlotCount?: number;
+    networkType?: string;
+    cellularReady?: boolean;
+    wifiSsid?: string;
+    localIp?: string;
+    publicIp?: string;
+    publicIpLocation?: string;
+    publicIpIsp?: string;
+    publicIpRiskScore?: number;
+    publicIpRiskLevel?: string;
+    publicIpCheckedAt?: string;
+
+    // 定位
+    latitude?: number;
+    longitude?: number;
+    locationAddress?: string;
+    locationUpdatedAt?: string;
+
+    // 遥测
+    batteryLevel?: number;
+    isCharging?: boolean;
+    batteryTemp?: number;
+    memoryUsedMb?: number;
+    memoryTotalMb?: number;
+    storageUsedGb?: number;
+    signalStrength?: number;
+    proxyRunning?: boolean;
+
+    // 远控与合规
+    adbdListening?: boolean;
+    adbdPort?: number;
+    accessibilityEnabled?: boolean;
+    vpnActive?: boolean | null;
+    adbEnabled?: boolean | null;
+    devOptionsEnabled?: boolean | null;
+    screenLockSecure?: boolean | null;
+    rootLikely?: boolean | null;
+    isEnterpriseMode?: boolean;
+    enterprisePolicy?: EnterprisePolicy | string;
+
+    // Agent 与 OTA
+    agentVersionCode?: number;
+    agentVersionName?: string;
+    agentChannel?: string;
+    heartbeatIntervalMs?: number;
+    appListHash?: string;
+    appCount?: number;
+    monthlyQuotaMb?: number;
+    tags?: string;
+    remark?: string;
+
+    // 代理端口
+    proxyPort?: number;
+    proxyPortEnabled?: boolean;
+
+    // MCMS V5 资产台账
+    mcmsPhoneId?: number;
+    mcmsAssetCode?: string;
+    mcmsCustodianName?: string;
+    mcmsLocation?: string;
+    mcmsAssetStatus?: string;
+    mcmsSyncedAt?: string;
+
+    lastHeartbeatAt?: string;
+    lastOnlineAt?: string;
+    createdAt?: string;
+    updatedAt?: string;
+  }
+
+  export interface DuplicateGroup {
+    matchType: string;
+    matchKey: string;
+    devices: Device[];
+  }
+
+  export interface DeviceStatusSnapshot {
+    id: number;
+    deviceId: number;
+    batteryLevel: number;
+    isCharging?: boolean;
+    batteryTemp?: number;
+    memoryUsedMb?: number;
+    memoryTotalMb?: number;
+    storageUsedGb?: number;
+    networkType?: string;
+    cellularReady?: boolean;
+    signalStrength?: number;
+    proxyRunning?: boolean;
+    activeStreams?: number;
+    reportTime: string;
+  }
+
+  export interface DeviceTrafficDaily {
+    id?: number;
+    deviceId?: number;
+    date: string;
+    mobileTxBytes: number;
+    mobileRxBytes: number;
+    wifiTxBytes: number;
+    wifiRxBytes: number;
+    proxyTxBytes: number;
+    proxyRxBytes: number;
+    apkDownloadBytes: number;
+    logUploadBytes: number;
+  }
+
+  export interface DeviceTrafficResponse {
+    daily: DeviceTrafficDaily[];
+    summary: {
+      proxyBytes: number;
+      systemBytes: number;
+      mobileBytes: number;
+      wifiBytes: number;
+    };
+  }
+
+  export interface DeviceApp {
+    id?: number;
+    packageName: string;
+    appName: string;
+    versionName?: string;
+    versionCode?: number;
+    isSystem?: boolean;
+    installerPackage?: string;
+    firstInstallTime?: number;
+    lastUpdateTime?: number;
+  }
+
+  export interface DeviceAppEvent {
+    id: number;
+    deviceId: number;
+    packageName: string;
+    appName?: string;
+    eventType: 'installed' | 'uninstalled' | 'upgraded' | 'downgraded' | string;
+    oldVersionName?: string;
+    newVersionName?: string;
+    eventTime: string;
+  }
+
+  export interface DeviceLog {
+    id: number;
+    deviceId: number;
+    level: 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | string;
+    tag?: string;
+    message: string;
+    logTime: string;
+    receivedAt?: string;
+  }
+
+  export interface EnrollmentToken {
+    id: number;
+    name: string;
+    token: string;
+    groupId?: number;
+    groupName?: string;
+    maxUses: number;
+    usedCount: number;
+    expiresAt?: string;
+    enabled: boolean;
+    remark?: string;
+    createdAt: string;
+  }
+
+  export interface EnterpriseQrResult {
+    qrJson: string;
+    payload: Record<string, any>;
+    componentName?: string;
+    downloadUrl?: string;
+    signatureChecksum?: string;
+    serverUrl?: string;
+    enrollmentToken?: string;
+  }
+
+  export interface ProxyOverview {
+    enabled: boolean;
+    unifiedAddr: string;
+    publicHost?: string;
+    portPoolMin: number;
+    portPoolMax: number;
+    onlineDevices: number;
+    cellularReadyDevices: number;
+    dedicatedPortsTotal: number;
+    dedicatedPortsActive: number;
+    enabledPortsCount: number;
+    activeAccounts: number;
+    activeConns: number;
+    totalTxBytes: number;
+    totalRxBytes: number;
+  }
+
+  export interface ProxyAccount {
+    id: number;
+    username: string;
+    password?: string;
+    enabled: boolean;
+    ipWhitelist?: string;
+    groupIds?: string | number[];
+    networkPolicy?: string;
+    maxConcurrency?: number;
+    dailyTrafficQuotaMb?: number;
+    totalTxBytes?: number;
+    totalRxBytes?: number;
+    activeConns?: number;
+    expiresAt?: string;
+    remark?: string;
+    createdAt?: string;
+    updatedAt?: string;
+  }
+
+  export interface DeviceProxyPort {
+    id: number;
+    deviceId: number;
+    port: number;
+    enabled: boolean;
+    authRequired: boolean;
+    username?: string;
+    password?: string;
+    ipWhitelist?: string;
+    networkPolicy?: string;
+    totalTxBytes?: number;
+    totalRxBytes?: number;
+    lastExitIp?: string;
+    lastExitLocation?: string;
+    lastExitIsp?: string;
+    lastLatencyMs?: number;
+    lastTestedAt?: string;
+    deviceName?: string;
+    deviceUuid?: string;
+    assetCode?: string;
+    groupId?: number;
+    groupName?: string;
+    isOnline?: boolean;
+    cellularReady?: boolean;
+    listening?: boolean;
+    activeConns?: number;
+  }
+
+  export interface ProxyTestResult {
+    success: boolean;
+    deviceId?: number;
+    exitIp?: string;
+    isp?: string;
+    location?: string;
+    latencyMs?: number;
+    probeUrl?: string;
+    error?: string;
+  }
+
+  export interface ApkRelease {
+    id: number;
+    packageName: string;
+    versionCode: number;
+    versionName: string;
+    channel: 'stable' | 'beta' | string;
+    abi?: string;
+    fileName?: string;
+    isActive: boolean;
+    isAgentPackage?: boolean;
+    fileSize: number;
+    sha256: string;
+    signatureChecksum?: string;
+    minSdk?: number;
+    source?: 'upload' | 'github' | string;
+    sourceUrl?: string;
+    releaseNotes?: string;
+    createdAt: string;
+  }
+
+  export interface OtaTask {
+    id: number;
+    deviceId: number;
+    deviceName?: string;
+    deviceUuid?: string;
+    releaseId: number;
+    packageName?: string;
+    targetVersionName?: string;
+    targetVersionCode?: number;
+    installMode: 'confirm' | 'silent' | string;
+    allowMetered?: boolean;
+    installApproved?: boolean;
+    phase: string;
+    status: number;
+    progress?: number;
+    errorMessage?: string;
+    createdAt: string;
+    updatedAt?: string;
+  }
+
+  export interface OtaDashboard {
+    totalDevices: number;
+    outdatedDevices: number;
+    activeReleases: ApkRelease[];
+    versionDistribution: { version: string; count: number }[];
+    pendingTasks: number;
+    downloadedTasks: number;
+    failedTasks: number;
+  }
+
+  export interface RemoteConfigItem {
+    id: number;
+    groupId: number;
+    cfgKey: string;
+    value: string;
+    valueType?: string;
+    description?: string;
+    updatedAt?: string;
+  }
+
+  export interface RemoteConfigCatalogItem {
+    key: string;
+    valueType: string;
+    defaultValue: string;
+    wiredSince: string;
+    description: string;
+  }
+
+  export interface WallpaperItem {
+    id: number;
+    name: string;
+    fileName?: string;
+    url: string;
+    fileSize?: number;
+    sha256?: string;
+    mimeType?: string;
+    createdBy?: string;
+    createdAt: string;
+  }
+
+  export interface McmsConfig {
+    enabled: boolean;
+    baseUrl: string;
+    accessKey: string;
+    secretKey?: string;
+    syncIntervalMinutes: number;
+    pushBackHardware: boolean;
+    autoBindAssetCode: boolean;
+  }
+
+  export interface McmsSyncLog {
+    id: number;
+    triggerType: string;
+    totalRemote: number;
+    matchedCount: number;
+    updatedCount: number;
+    pushedBackCount: number;
+    unmatchedCount: number;
+    status: string;
+    summary?: string;
+    details?: string;
+    durationMs?: number;
+    createdAt: string;
+  }
+
+  export interface OpenApiPermissionDef {
+    code: string;
+    name: string;
+    module: string;
+    description: string;
+  }
+
+  export interface OpenApiKey {
+    id: number;
+    name: string;
+    accessKeyId: string;
+    permissions?: string;
+    permissionList?: string[];
+    enabled: boolean;
+    expiresAt?: string;
+    callCount?: number;
+    lastUsedAt?: string;
+    lastUsedIp?: string;
+    createdBy?: string;
+    remark?: string;
+    createdAt: string;
+  }
+
+  export interface OpenApiLog {
+    id: number;
+    accessKeyId: string;
+    keyName?: string;
+    method: string;
+    endpoint: string;
+    statusCode: number;
+    clientIp?: string;
+    durationMs?: number;
+    errorMsg?: string;
+    createdAt: string;
+  }
+
+  export interface PermissionItem {
+    id?: number;
+    code: string;
+    name: string;
+    module: string;
+    type?: string;
+    parentCode?: string;
+    sortOrder?: number;
+    description?: string;
+  }
+
+  export interface AlertRule {
+    id: number;
+    name: string;
+    ruleType: string;
+    groupId?: number;
+    groupName?: string;
+    threshold?: number;
+    cooldownMinutes?: number;
+    channel: 'wecom' | 'dingtalk' | 'webhook' | 'none' | string;
+    webhookUrl: string;
+    webhookSecret?: string;
+    enabled: boolean;
+    description?: string;
+    createdAt?: string;
+  }
+
+  export interface AlertHistory {
+    id: number;
+    ruleId?: number;
+    ruleName?: string;
+    ruleType: string;
+    deviceId?: number;
+    deviceName?: string;
+    groupId?: number;
+    level?: string;
+    message: string;
+    notifyStatus?: string;
+    notifyError?: string;
+    acknowledged?: boolean;
+    acknowledgedBy?: string;
+    acknowledgedAt?: string;
+    createdAt: string;
+  }
+
+  export interface MarketNameItem {
+    id: number;
+    modelKey: string;
+    marketName: string;
+    cpuMarketName?: string;
+    brand?: string;
+    createdAt?: string;
+  }
+
+  export interface BackupItem {
+    fileName: string;
+    size: number;
+    driver?: string;
+    format?: string;
+    createdAt: string;
+  }
+
+  export interface AuditLog {
+    id: number;
+    userId?: number;
+    username: string;
+    action: string;
+    resource?: string;
+    resourceId?: string;
+    method?: string;
+    path?: string;
+    clientIp?: string;
+    statusCode?: number;
+    detail?: string;
+    durationMs?: number;
+    createdAt: string;
+  }
+
+  export interface ServerInfo {
+    version: string;
+    commit?: string;
+    buildTime?: string;
+    goVersion: string;
+    os: string;
+    arch: string;
+    numCpu: number;
+    goroutines: number;
+    memAllocMB: number;
+    memSysMB: number;
+    numGC?: number;
+    dbDriver: string;
+    uptimeSec: number;
+    startedAt?: string;
+    onlineTunnels: number;
+    totalSmuxStreams: number;
+    socks5UnifiedAddr?: string;
+    socks5ActivePorts: number;
+    socks5ActiveConns: number;
+    socks5TotalTxBytes?: number;
+    socks5TotalRxBytes?: number;
+  }
+
+  export interface DashboardOverview {
+    totalDevices: number;
+    onlineDevices: number;
+    offlineDevices: number;
+    cellularReady: number;
+    enterpriseDevices: number;
+    mcmsBoundDevices: number;
+    todayProxyBytes: number;
+    unacknowledgedAlert: number;
+    activeProxyPorts: number;
+    trafficTrend: {
+      date: string;
+      proxyBytes: number;
+      systemBytes: number;
+      mobileBytes: number;
+    }[];
+    versionDistribution: { version: string; count: number }[];
+    mcmsDistribution: { status: string; count: number }[];
+    recentAlerts: AlertHistory[];
+  }
+}
