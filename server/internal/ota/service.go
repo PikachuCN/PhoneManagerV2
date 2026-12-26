@@ -1,6 +1,8 @@
 package ota
 
 import (
+	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -9,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/phonemanager/phonemanager-server/internal/auth"
@@ -19,26 +22,67 @@ import (
 
 const AgentPackageName = "com.mcms.phonemanager.agent"
 
-// Service orchestrates APK release storage, GitHub sync, OTA upgrade pushing,
-// install approval, and phase reconciliation.
+// LocalBuildRunnerHook allows unit tests to override the local Gradle build step cleanly.
+type LocalBuildRunnerHook func(ctx context.Context, task *model.AgentBuildTask, cfg *SourceBuildConfig, logFn func(string)) (apkPath string, sigChecksum string, err error)
+
+// Service orchestrates APK release storage, GitHub sync, Agent source auto-building,
+// managed enterprise keystore, OTA upgrade pushing, install approval, and phase reconciliation.
 type Service struct {
 	db             *gorm.DB
 	hub            *tunnel.Hub
 	apkDir         string
+	dataDir        string
+	externalURL    string
 	defaultRepo    string
 	defaultToken   string
 	defaultAPIBase string
+
+	buildMu       sync.Mutex
+	runningTaskID uint
+	activeBuilds  map[uint]*activeBuildHandle
+
+	// Testability hooks (zero-valued in production)
+	localBuildHook    LocalBuildRunnerHook
+	cloudPollInterval time.Duration
 }
 
 func NewService(db *gorm.DB, hub *tunnel.Hub, apkDir string) *Service {
 	_ = os.MkdirAll(apkDir, 0o755)
+	dataDir := filepath.Dir(apkDir)
+	if dataDir == "" || dataDir == "." {
+		dataDir = "./data"
+	}
 	return &Service{
 		db:             db,
 		hub:            hub,
 		apkDir:         apkDir,
+		dataDir:        dataDir,
 		defaultRepo:    DefaultGitHubRepo,
 		defaultAPIBase: DefaultGitHubAPIBase,
+		activeBuilds:   make(map[uint]*activeBuildHandle),
 	}
+}
+
+// SetDataDir sets the root server data directory (used for keystore/ and agent-src/).
+func (s *Service) SetDataDir(dir string) {
+	if strings.TrimSpace(dir) != "" {
+		s.dataDir = strings.TrimSpace(dir)
+	}
+}
+
+// SetExternalURL stores the server's external base URL for background auto-OTA download links.
+func (s *Service) SetExternalURL(u string) {
+	s.externalURL = strings.TrimRight(strings.TrimSpace(u), "/")
+}
+
+// SetLocalBuildHook injects a custom local build runner for automated unit tests.
+func (s *Service) SetLocalBuildHook(hook LocalBuildRunnerHook) {
+	s.localBuildHook = hook
+}
+
+// SetCloudPollInterval overrides the GitHub Actions poll cadence (useful for fast unit tests).
+func (s *Service) SetCloudPollInterval(d time.Duration) {
+	s.cloudPollInterval = d
 }
 
 // SetGitHubDefaults configures fallback GitHub repository credentials from server config.yaml / PM_GITHUB_*.
@@ -135,6 +179,225 @@ func (s *Service) SaveUploadedAPK(fileName string, r io.Reader, channel, fallbac
 		return nil, err
 	}
 	return rel, nil
+}
+
+// VerifyAPKNoNativeLibs enforces PhoneManager v2's zero-.so hard rule for built Android Agent APKs.
+func VerifyAPKNoNativeLibs(apkPath string) error {
+	zr, err := zip.OpenReader(apkPath)
+	if err != nil {
+		return fmt.Errorf("打开 APK ZIP 校验失败: %w", err)
+	}
+	defer zr.Close()
+
+	var soFiles []string
+	for _, f := range zr.File {
+		if strings.HasSuffix(strings.ToLower(f.Name), ".so") {
+			soFiles = append(soFiles, f.Name)
+		}
+	}
+	if len(soFiles) > 0 {
+		return fmt.Errorf("检测到违禁原生 .so 库 (%s)，违反 Agent 零原生库红线", strings.Join(soFiles, ", "))
+	}
+	return nil
+}
+
+// BuiltAPKMeta describes source-build provenance attached when saving a compiled APK into ApkRelease.
+type BuiltAPKMeta struct {
+	Channel           string
+	FileName          string
+	SignatureChecksum string
+	ReleaseNotes      string
+	SourceCommit      string
+	SourceBranch      string
+	SourceURL         string
+	BuildTaskID       uint
+	Operator          string
+}
+
+// SaveBuiltAPK validates a freshly compiled APK (manifest + SHA256 + 0 .so), copies it into apkDir,
+// and creates an ApkRelease record with Source="source_build".
+func (s *Service) SaveBuiltAPK(srcAPKPath string, meta BuiltAPKMeta) (*model.ApkRelease, error) {
+	if err := VerifyAPKNoNativeLibs(srcAPKPath); err != nil {
+		return nil, err
+	}
+	parsed, err := ParseAPKFile(srcAPKPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析编译产出 APK Manifest 失败: %w", err)
+	}
+
+	channel := strings.TrimSpace(meta.Channel)
+	if channel != "stable" && channel != "beta" {
+		channel = "beta"
+	}
+	fileName := strings.TrimSpace(meta.FileName)
+	if fileName == "" {
+		fileName = fmt.Sprintf("PhoneManager-Agent-v%s-release.apk", parsed.VersionName)
+	}
+
+	finalName := fmt.Sprintf("%s-v%s-%d-%s.apk", parsed.PackageName, parsed.VersionName, parsed.VersionCode, parsed.Sha256[:8])
+	finalPath := filepath.Join(s.apkDir, sanitizeFileName(finalName))
+	if err := copyFileAtomic(srcAPKPath, finalPath); err != nil {
+		return nil, fmt.Errorf("归档编译 APK 失败: %w", err)
+	}
+
+	rel := &model.ApkRelease{
+		PackageName:       parsed.PackageName,
+		VersionCode:       parsed.VersionCode,
+		VersionName:       parsed.VersionName,
+		Channel:           channel,
+		Abi:               parsed.Abi,
+		FileName:          fileName,
+		FilePath:          finalPath,
+		FileSize:          parsed.FileSize,
+		Sha256:            parsed.Sha256,
+		MinSdk:            parsed.MinSdk,
+		SignatureChecksum: strings.TrimSpace(meta.SignatureChecksum),
+		ReleaseNotes:      meta.ReleaseNotes,
+		Source:            "source_build",
+		SourceURL:         meta.SourceURL,
+		SourceCommit:      meta.SourceCommit,
+		SourceBranch:      meta.SourceBranch,
+		BuildTaskID:       meta.BuildTaskID,
+		IsActive:          false,
+		IsAgentPackage:    parsed.PackageName == AgentPackageName,
+		CreatedBy:         meta.Operator,
+	}
+	if err := s.db.Create(rel).Error; err != nil {
+		_ = os.Remove(finalPath)
+		return nil, err
+	}
+	return rel, nil
+}
+
+// PromoteResult summarizes a Beta-to-Stable release promotion.
+type PromoteResult struct {
+	Release               *model.ApkRelease `json:"release"`
+	SourceReleaseID       uint              `json:"sourceReleaseId"`
+	TargetChannel         string            `json:"targetChannel"`
+	AutoUpgradeCreated    int               `json:"autoUpgradeCreated"`
+	AutoUpgradeDispatched int               `json:"autoUpgradeDispatched"`
+}
+
+// PromoteRelease promotes a verified beta (or other channel) Agent ApkRelease into targetChannel (default "stable"),
+// copying its APK binary to an independent file so deleting either row remains safe, activates it, and
+// optionally triggers TriggerAutoUpgradeForRelease.
+func (s *Service) PromoteRelease(releaseID uint, targetChannel, operator, baseURL string, triggerAutoUpgrade bool) (*PromoteResult, error) {
+	targetChannel = strings.TrimSpace(targetChannel)
+	if targetChannel == "" {
+		targetChannel = "stable"
+	}
+	if targetChannel != "stable" && targetChannel != "beta" {
+		return nil, fmt.Errorf("不支持的目标通道: %s", targetChannel)
+	}
+
+	var src model.ApkRelease
+	if err := s.db.First(&src, releaseID).Error; err != nil {
+		return nil, errors.New("源 APK 版本不存在")
+	}
+	if !src.IsAgentPackage {
+		return nil, errors.New("仅支持将 Android Agent 版本晋升至目标通道")
+	}
+	if _, err := os.Stat(src.FilePath); err != nil {
+		return nil, errors.New("源 APK 磁盘文件不存在，无法晋升")
+	}
+
+	var promoted *model.ApkRelease
+	if src.Channel == targetChannel {
+		act, err := s.ActivateRelease(src.ID)
+		if err != nil {
+			return nil, err
+		}
+		promoted = act
+	} else {
+		destName := fmt.Sprintf("promoted-%s-%s-v%s-%d-%s.apk", targetChannel, src.PackageName, src.VersionName, src.VersionCode, auth.RandomHex(4))
+		destPath := filepath.Join(s.apkDir, sanitizeFileName(destName))
+		if err := copyFileAtomic(src.FilePath, destPath); err != nil {
+			return nil, fmt.Errorf("复制 APK 文件失败: %w", err)
+		}
+
+		notes := fmt.Sprintf("[由 %s 通道 #%d 晋升至 %s]", src.Channel, src.ID, targetChannel)
+		if strings.TrimSpace(src.ReleaseNotes) != "" {
+			notes = notes + "\n" + src.ReleaseNotes
+		}
+		if strings.TrimSpace(operator) == "" {
+			operator = "admin"
+		}
+		row := model.ApkRelease{
+			PackageName:       src.PackageName,
+			VersionCode:       src.VersionCode,
+			VersionName:       src.VersionName,
+			Channel:           targetChannel,
+			Abi:               src.Abi,
+			FileName:          src.FileName,
+			FilePath:          destPath,
+			FileSize:          src.FileSize,
+			Sha256:            src.Sha256,
+			MinSdk:            src.MinSdk,
+			SignatureChecksum: src.SignatureChecksum,
+			ReleaseNotes:      notes,
+			Source:            src.Source,
+			SourceURL:         src.SourceURL,
+			SourceCommit:      src.SourceCommit,
+			SourceBranch:      src.SourceBranch,
+			BuildTaskID:       src.BuildTaskID,
+			IsActive:          false,
+			IsAgentPackage:    true,
+			CreatedBy:         operator,
+		}
+		if err := s.db.Create(&row).Error; err != nil {
+			_ = os.Remove(destPath)
+			return nil, fmt.Errorf("创建晋升版本记录失败: %w", err)
+		}
+		act, err := s.ActivateRelease(row.ID)
+		if err != nil {
+			return nil, err
+		}
+		promoted = act
+	}
+
+	res := &PromoteResult{
+		Release:         promoted,
+		SourceReleaseID: src.ID,
+		TargetChannel:   targetChannel,
+	}
+	if triggerAutoUpgrade {
+		created, dispatched := s.TriggerAutoUpgradeForRelease(promoted, baseURL)
+		res.AutoUpgradeCreated = created
+		res.AutoUpgradeDispatched = dispatched
+	}
+	return res, nil
+}
+
+func copyFileAtomic(srcPath, destPath string) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	tmpPath := fmt.Sprintf("%s.%d.tmp", destPath, time.Now().UnixNano())
+	out, err := os.Create(tmpPath)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return atomicReplaceFile(tmpPath, destPath)
 }
 
 // ActivateRelease marks a release active for its (packageName, channel, abi) tuple without auto-pushing downloads.

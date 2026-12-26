@@ -75,6 +75,8 @@ func main() {
 	accHub.SetSnapshotStore(snapshotStore)
 
 	otaSvc := ota.NewService(st.DB, hub, filepath.Join(cfg.Server.DataDir, "apks"))
+	otaSvc.SetDataDir(cfg.Server.DataDir)
+	otaSvc.SetExternalURL(cfg.Server.ExternalURL)
 	otaSvc.SetGitHubDefaults(cfg.GitHub.Repo, cfg.GitHub.Token, cfg.GitHub.APIBase)
 
 	mcmsSvc := mcms.NewSyncService(st.DB)

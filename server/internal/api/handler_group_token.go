@@ -405,6 +405,11 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 	if sigChecksum == "" && hasRel {
 		sigChecksum = rel.SignatureChecksum
 	}
+	if sigChecksum == "" {
+		if ksInfo := s.otaSvc.GetKeystoreInfo(); ksInfo.Configured && ksInfo.SignatureChecksum != "" {
+			sigChecksum = ksInfo.SignatureChecksum
+		}
+	}
 
 	skipEnc := true
 	if req.SkipEncryption != nil {

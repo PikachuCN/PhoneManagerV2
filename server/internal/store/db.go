@@ -164,6 +164,7 @@ func AllModels() []any {
 		&model.ProxyAccessLog{},
 
 		&model.ApkRelease{},
+		&model.AgentBuildTask{},
 		&model.OtaTask{},
 		&model.WallpaperAsset{},
 		&model.WallpaperTask{},

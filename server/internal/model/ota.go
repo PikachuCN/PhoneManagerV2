@@ -17,13 +17,46 @@ type ApkRelease struct {
 	MinSdk            int       `json:"minSdk"`
 	SignatureChecksum string    `gorm:"size:128" json:"signatureChecksum"`
 	ReleaseNotes      string    `gorm:"type:text" json:"releaseNotes"`
-	Source            string    `gorm:"size:32;default:'upload'" json:"source"` // upload | github
+	Source            string    `gorm:"size:32;default:'upload'" json:"source"` // upload | github | source_build
 	SourceURL         string    `gorm:"size:500" json:"sourceUrl"`
+	SourceCommit      string    `gorm:"size:64;index" json:"sourceCommit"`
+	SourceBranch      string    `gorm:"size:64" json:"sourceBranch"`
+	BuildTaskID       uint      `gorm:"index" json:"buildTaskId"`
 	IsActive          bool      `gorm:"default:false;index" json:"isActive"`
 	IsAgentPackage    bool      `gorm:"default:true;index" json:"isAgentPackage"`
 	CreatedBy         string    `gorm:"size:64" json:"createdBy"`
 	CreatedAt         time.Time `json:"createdAt"`
 	UpdatedAt         time.Time `json:"updatedAt"`
+}
+
+// AgentBuildTask records an Android Agent source-sync and compilation pipeline run.
+type AgentBuildTask struct {
+	ID               uint       `gorm:"primaryKey" json:"id"`
+	TriggerType      string     `gorm:"size:32;index" json:"triggerType"` // manual | scheduled | webhook
+	TriggerBy        string     `gorm:"size:64" json:"triggerBy"`
+	Engine           string     `gorm:"size:32" json:"engine"` // local | github_actions
+	Repo             string     `gorm:"size:191" json:"repo"`
+	Branch           string     `gorm:"size:64" json:"branch"`
+	CommitSHA        string     `gorm:"size:64;index" json:"commitSha"`
+	CommitMessage    string     `gorm:"size:255" json:"commitMessage"`
+	TargetChannel    string     `gorm:"size:32" json:"targetChannel"` // beta | stable
+	VersionCode      int        `json:"versionCode"`
+	VersionName      string     `gorm:"size:64" json:"versionName"`
+	EmbedServerURL   string     `gorm:"size:255" json:"embedServerUrl"`
+	Status           string     `gorm:"size:32;index" json:"status"` // pending|syncing|building|importing|success|failed|cancelled
+	StageMessage     string     `gorm:"size:255" json:"stageMessage"`
+	ReleaseID        uint       `gorm:"index" json:"releaseId"`
+	AutoActivated    bool       `json:"autoActivated"`
+	AutoUpgradeCount int        `json:"autoUpgradeCount"`
+	CloudRunID       int64      `json:"cloudRunId"`
+	CloudRunURL      string     `gorm:"size:500" json:"cloudRunUrl"`
+	DurationMs       int64      `json:"durationMs"`
+	LogText          string     `gorm:"type:text" json:"logText,omitempty"`
+	ErrorMessage     string     `gorm:"size:500" json:"errorMessage"`
+	StartedAt        *time.Time `json:"startedAt"`
+	FinishedAt       *time.Time `json:"finishedAt"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
 }
 
 // OtaTask tracks per-device APK upgrade or third-party app installation tasks.

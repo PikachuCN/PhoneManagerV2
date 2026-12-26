@@ -142,6 +142,7 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/auth/login", s.handleLogin)
 	v1.POST("/auth/passkeys/login/begin", s.handlePasskeyLoginBegin)
 	v1.POST("/auth/passkeys/login/finish", s.handlePasskeyLoginFinish)
+	v1.POST("/webhooks/agent-source-build", s.handleWebhookAgentSourceBuild)
 
 	// ---- Agent Endpoints (Enrollment + Device Secret Auth + Smux v2 WS Tunnel) ----
 	agent := v1.Group("/agent")
@@ -267,11 +268,25 @@ func (s *Server) Router() *gin.Engine {
 			otaGrp.POST("/releases", s.RequirePerm("ota:push"), s.handleUploadOtaRelease)
 			otaGrp.DELETE("/releases/:id", s.RequirePerm("ota:push"), s.handleDeleteOtaRelease)
 			otaGrp.POST("/releases/:id/activate", s.RequirePerm("ota:push"), s.handleActivateOtaRelease)
+			otaGrp.POST("/releases/:id/promote", s.RequirePerm("ota:push"), s.handlePromoteOtaRelease)
 			otaGrp.POST("/releases/sync-github", s.RequirePerm("ota:push"), s.handleSyncGitHubReleases)
 			otaGrp.GET("/dashboard", s.RequirePerm("ota:view"), s.handleOtaDashboard)
 			otaGrp.POST("/push", s.RequirePerm("ota:push"), s.handleOtaPush)
 			otaGrp.POST("/approve-install", s.RequirePerm("ota:push"), s.handleOtaApproveInstall)
 			otaGrp.GET("/tasks", s.RequirePerm("ota:view"), s.handleListOtaTasks)
+
+			// Agent Source Auto-Build & Enterprise Keystore Management
+			otaGrp.GET("/source-build/config", s.RequirePerm("ota:view"), s.handleGetSourceBuildConfig)
+			otaGrp.PUT("/source-build/config", s.RequirePerm("ota:push"), s.handleUpdateSourceBuildConfig)
+			otaGrp.GET("/source-build/env", s.RequirePerm("ota:view"), s.handleGetSourceBuildEnv)
+			otaGrp.POST("/source-build/trigger", s.RequirePerm("ota:push"), s.handleTriggerSourceBuild)
+			otaGrp.GET("/source-build/tasks", s.RequirePerm("ota:view"), s.handleListSourceBuildTasks)
+			otaGrp.GET("/source-build/tasks/:id", s.RequirePerm("ota:view"), s.handleGetSourceBuildTask)
+			otaGrp.POST("/source-build/tasks/:id/cancel", s.RequirePerm("ota:push"), s.handleCancelSourceBuildTask)
+
+			otaGrp.GET("/keystore", s.RequirePerm("ota:view"), s.handleGetKeystoreInfo)
+			otaGrp.POST("/keystore/upload", s.RequirePerm("ota:push"), s.handleUploadKeystore)
+			otaGrp.POST("/keystore/generate", s.RequirePerm("ota:push"), s.handleGenerateKeystore)
 		}
 
 		// Remote Configs & Wallpapers

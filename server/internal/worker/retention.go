@@ -242,6 +242,36 @@ func (s *Scheduler) Start() {
 				}
 			}
 		}()
+
+		// Scheduled Android Agent Source Auto-Build polling loop
+		go func() {
+			var lastPoll time.Time
+			ticker := time.NewTicker(1 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					sbCfg := s.otaSvc.GetSourceBuildConfig()
+					if !sbCfg.Enabled || sbCfg.Repo == "" {
+						continue
+					}
+					interval := time.Duration(sbCfg.PollIntervalMinutes) * time.Minute
+					if interval < 5*time.Minute {
+						interval = 5 * time.Minute
+					}
+					if lastPoll.IsZero() || time.Since(lastPoll) >= interval {
+						lastPoll = time.Now()
+						pollCtx, cancelPoll := context.WithTimeout(ctx, 30*time.Second)
+						if _, err := s.otaSvc.PollSourceBuild(pollCtx, s.externalURL); err != nil {
+							log.Printf("[source-build] scheduled poll notice: %v", err)
+						}
+						cancelPoll()
+					}
+				}
+			}
+		}()
 	}
 }
 
