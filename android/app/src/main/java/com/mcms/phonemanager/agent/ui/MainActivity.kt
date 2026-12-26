@@ -346,7 +346,12 @@ class MainActivity : Activity() {
         val snap = CoreManageService.buildSnapshot(this)
         val logs = RingLogBuffer.snapshot(30)
         val sb = StringBuilder()
-        sb.append("服务器: ").append(snap.serverUrl.ifBlank { "(未配置)" }).append('\n')
+        sb.append("当前服务器: ").append(snap.serverUrl.ifBlank { "(未配置)" }).append('\n')
+        if (snap.backupServerUrl.isNotBlank()) {
+            sb.append("备用原服务器: ").append(snap.backupServerUrl)
+            if (snap.canFallbackServer) sb.append(" [可回退/5次失败自动回退]")
+            sb.append('\n')
+        }
         sb.append("UUID: ").append(snap.deviceUuid).append('\n')
         sb.append("状态: ").append(snap.tunnelState)
         if (snap.statusDetail.isNotBlank()) sb.append(" · ").append(snap.statusDetail)
@@ -357,18 +362,65 @@ class MainActivity : Activity() {
             sb.append(entry.formatLine()).append('\n')
         }
 
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 24, 40, 12)
+        }
+
+        val actionBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 16)
+        }
+
+        var parentDialog: AlertDialog? = null
+
+        val btnSwitchServer = Button(this).apply {
+            text = "切换服务器(保留原地址兜底)"
+            textSize = 12f
+            isAllCaps = false
+            setOnClickListener {
+                parentDialog?.dismiss()
+                showSwitchServerWithFallbackDialog()
+            }
+        }
+        actionBar.addView(
+            btnSwitchServer,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        if (snap.canFallbackServer) {
+            val btnFallbackNow = Button(this).apply {
+                text = "一键回退原服务器"
+                textSize = 12f
+                isAllCaps = false
+                setOnClickListener {
+                    if (AgentConfig.fallbackToLastConnectedServer(this@MainActivity)) {
+                        CoreManageService.requestReconnect(this@MainActivity)
+                        Toast.makeText(this@MainActivity, "已回退至原服务器", Toast.LENGTH_SHORT).show()
+                        parentDialog?.dismiss()
+                        renderSnapshot(CoreManageService.buildSnapshot(this@MainActivity))
+                    }
+                }
+            }
+            val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = 12
+            }
+            actionBar.addView(btnFallbackNow, lp)
+        }
+        container.addView(actionBar)
+
         val tv = TextView(this).apply {
             text = sb.toString()
             textSize = 11.5f
             setTextColor(Color.parseColor("#1F2937"))
-            setPadding(40, 28, 40, 20)
             setTextIsSelectable(true)
         }
         val scroll = ScrollView(this).apply { addView(tv) }
+        container.addView(scroll)
 
         val builder = AlertDialog.Builder(this)
             .setTitle("运维诊断")
-            .setView(scroll)
+            .setView(container)
             .setPositiveButton("关闭", null)
             .setNeutralButton("立即重连") { _, _ ->
                 CoreManageService.requestReconnect(this)
@@ -379,7 +431,7 @@ class MainActivity : Activity() {
             builder.setNegativeButton("解除绑定") { _, _ ->
                 AlertDialog.Builder(this)
                     .setTitle("确认解除绑定？")
-                    .setMessage("解绑后将断开与管理后台的隧道连接，需重新输入注册口令。")
+                    .setMessage("解绑后将清除服务器密钥（含备用回退槽）并断开连接，需重新输入注册口令。")
                     .setPositiveButton("确认解绑") { _, _ ->
                         CoreManageService.requestUnbind(this)
                         renderSnapshot(CoreManageService.buildSnapshot(this))
@@ -388,7 +440,50 @@ class MainActivity : Activity() {
                     .show()
             }
         }
-        builder.show()
+        parentDialog = builder.show()
+    }
+
+    private fun showSwitchServerWithFallbackDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 32, 48, 16)
+        }
+        val inputUrl = EditText(this).apply {
+            hint = "新服务器地址 (如 https://pm-new.example.com)"
+            setText(AgentConfig.getServerUrl(this@MainActivity))
+            setSingleLine(true)
+        }
+        val inputToken = EditText(this).apply {
+            hint = "新服务器注册口令 (Enrollment Token)"
+            setSingleLine(true)
+        }
+        val note = TextView(this).apply {
+            text = "提示：原已连通的服务器地址与密钥会自动保存在备用槽，若新地址连续 5 次连接失败将自动回退原服务器。"
+            textSize = 12f
+            setTextColor(Color.parseColor("#6B7280"))
+            setPadding(0, 16, 0, 0)
+        }
+        layout.addView(inputUrl)
+        layout.addView(inputToken)
+        layout.addView(note)
+
+        AlertDialog.Builder(this)
+            .setTitle("切换服务器 (防失联保护)")
+            .setView(layout)
+            .setPositiveButton("确认切换") { _, _ ->
+                val newUrl = inputUrl.text?.toString()?.trim().orEmpty()
+                val newToken = inputToken.text?.toString()?.trim().orEmpty()
+                if (newUrl.isBlank()) {
+                    Toast.makeText(this, "请输入新服务器地址", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                AgentConfig.changeServerUrlWithFallback(this, newUrl, newToken)
+                CoreManageService.requestReconnect(this)
+                renderSnapshot(CoreManageService.buildSnapshot(this))
+                Toast.makeText(this, "已切换目标地址（原服务器已进入防失联保护）", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun requestEssentialPermissionsIfNeeded() {

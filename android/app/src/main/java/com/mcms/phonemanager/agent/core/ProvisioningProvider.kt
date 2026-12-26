@@ -92,17 +92,16 @@ class ProvisioningReceiver : BroadcastReceiver() {
             return
         }
 
-        AgentConfig.setServerUrl(context, serverUrl)
         if (deviceName.isNotBlank()) {
             AgentConfig.updateDeviceMeta(context, deviceName = deviceName)
         }
         if (secret.isNotBlank()) {
             AgentConfig.saveEnrollment(context, serverUrl, secret, deviceName = deviceName)
         } else if (token.isNotBlank()) {
-            // Fresh token injected via USB WebADB -> clear old secret and re-enroll cleanly
-            AgentConfig.clearEnrollment(context)
-            AgentConfig.setServerUrl(context, serverUrl)
-            AgentConfig.setEnrollmentToken(context, token)
+            // Preserve previous verified server in shadow fallback slot before switching
+            AgentConfig.changeServerUrlWithFallback(context, serverUrl, token)
+        } else {
+            AgentConfig.changeServerUrlWithFallback(context, serverUrl)
         }
 
         RingLogBuffer.i("Provision", "Injected USB provisioning config (serverUrl=$serverUrl)")

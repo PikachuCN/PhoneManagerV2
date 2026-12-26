@@ -1,6 +1,38 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.isFile) {
+        f.inputStream().use { load(it) }
+    }
+}
+
+fun escapeBuildConfigString(raw: String): String =
+    raw.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+
+fun resolveCompileTimeConfig(
+    primaryProp: String,
+    secondaryProp: String,
+    envName: String,
+    localPropKey: String
+): String {
+    // If an explicit Gradle -P property is passed (including -PagentServerUrl="" for generic builds), honor it directly.
+    if (project.hasProperty(primaryProp)) {
+        return (project.findProperty(primaryProp) as String?).orEmpty().trim()
+    }
+    if (project.hasProperty(secondaryProp)) {
+        return (project.findProperty(secondaryProp) as String?).orEmpty().trim()
+    }
+    val fromEnv = System.getenv(envName)?.trim()
+    if (!fromEnv.isNullOrEmpty()) {
+        return fromEnv
+    }
+    return localProps.getProperty(localPropKey)?.trim().orEmpty()
 }
 
 android {
@@ -22,8 +54,15 @@ android {
         versionCode = propVersionCode
         versionName = propVersionName
 
-        val defaultServerUrl = System.getenv("AGENT_SERVER_URL") ?: ""
-        val defaultEnrollToken = System.getenv("AGENT_ENROLLMENT_TOKEN") ?: ""
+        // Priority: -PagentServerUrl -> -PserverUrl -> env AGENT_SERVER_URL -> local.properties(agent.serverUrl) -> ""
+        val defaultServerUrl = escapeBuildConfigString(
+            resolveCompileTimeConfig("agentServerUrl", "serverUrl", "AGENT_SERVER_URL", "agent.serverUrl")
+        )
+        // Priority: -PagentEnrollmentToken -> -PenrollmentToken -> env AGENT_ENROLLMENT_TOKEN -> local.properties(agent.enrollmentToken) -> ""
+        val defaultEnrollToken = escapeBuildConfigString(
+            resolveCompileTimeConfig("agentEnrollmentToken", "enrollmentToken", "AGENT_ENROLLMENT_TOKEN", "agent.enrollmentToken")
+        )
+
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$defaultServerUrl\"")
         buildConfigField("String", "DEFAULT_ENROLLMENT_TOKEN", "\"$defaultEnrollToken\"")
     }

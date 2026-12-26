@@ -27,12 +27,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Full-featured on-demand AccessibilityService (Layer 2 Keep-Alive + Remote Desktop/Control).
@@ -412,6 +415,114 @@ class AgentAccessibilityService : AccessibilityService() {
             res.put("error", e.message ?: e.javaClass.simpleName)
         }
         return res
+    }
+
+    /**
+     * Captures a single lightweight WebP thumbnail on demand for the Device Wall (`capture_snapshot`),
+     * without starting a continuous remote desktop session and while keeping idle `eventTypes = 0`.
+     */
+    suspend fun captureSingleSnapshot(
+        maxWidth: Int = 360,
+        quality: Int = 55
+    ): JSONObject {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            throw UnsupportedOperationException("免弹窗截屏需要 Android 11 (API 30) 及以上系统")
+        }
+        val clampedWidth = maxWidth.coerceIn(180, 1080)
+        val clampedQuality = quality.coerceIn(20, 90)
+
+        return suspendCancellableCoroutine { cont ->
+            val resumed = AtomicBoolean(false)
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    screenshotExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            var hwBitmap: Bitmap? = null
+                            var softBitmap: Bitmap? = null
+                            var scaledBitmap: Bitmap? = null
+                            try {
+                                val hb = screenshot.hardwareBuffer
+                                val cs = screenshot.colorSpace
+                                hwBitmap = Bitmap.wrapHardwareBuffer(hb, cs)
+                                hb.close()
+                                if (hwBitmap == null) {
+                                    if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                        cont.resumeWithException(IllegalStateException("wrapHardwareBuffer returned null"))
+                                    }
+                                    return
+                                }
+
+                                softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                if (softBitmap == null) {
+                                    if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                        cont.resumeWithException(IllegalStateException("software bitmap copy failed"))
+                                    }
+                                    return
+                                }
+
+                                val origW = softBitmap.width
+                                val origH = softBitmap.height
+                                val targetW = minOf(origW, clampedWidth)
+                                val targetH = ((origH.toLong() * targetW) / origW.coerceAtLeast(1))
+                                    .toInt()
+                                    .coerceAtLeast(1)
+
+                                scaledBitmap = if (targetW < origW) {
+                                    Bitmap.createScaledBitmap(softBitmap, targetW, targetH, true)
+                                } else {
+                                    softBitmap
+                                }
+
+                                val baos = ByteArrayOutputStream(16 * 1024)
+                                val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    Bitmap.CompressFormat.WEBP_LOSSY
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    Bitmap.CompressFormat.WEBP
+                                }
+                                scaledBitmap.compress(fmt, clampedQuality, baos)
+                                val encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+
+                                val payload = JSONObject().apply {
+                                    put("format", "webp")
+                                    put("width", scaledBitmap.width)
+                                    put("height", scaledBitmap.height)
+                                    put("screenWidth", origW)
+                                    put("screenHeight", origH)
+                                    put("data", encoded)
+                                    put("ts", System.currentTimeMillis())
+                                }
+                                if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                    cont.resume(payload)
+                                }
+                            } catch (e: Exception) {
+                                if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                    cont.resumeWithException(e)
+                                }
+                            } finally {
+                                if (scaledBitmap != null && scaledBitmap !== softBitmap) {
+                                    scaledBitmap.recycle()
+                                }
+                                softBitmap?.recycle()
+                                hwBitmap?.recycle()
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (resumed.compareAndSet(false, true) && cont.isActive) {
+                                cont.resumeWithException(IllegalStateException("takeScreenshot error code=$errorCode"))
+                            }
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (resumed.compareAndSet(false, true) && cont.isActive) {
+                    cont.resumeWithException(e)
+                }
+            }
+        }
     }
 
     private fun captureOnce(forceEmit: Boolean) {

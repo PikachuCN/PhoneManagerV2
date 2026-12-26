@@ -50,6 +50,7 @@ class TunnelClient(
         fun onTunnelStateChanged(state: String, reason: String = "")
         fun onControlMessage(type: String, id: String, payload: JSONObject)
         fun onAuthRejected(httpCode: Int)
+        fun onConnectAttemptFailed(reason: String) {}
     }
 
     private val running = AtomicBoolean(false)
@@ -237,10 +238,20 @@ class TunnelClient(
                     teardownActive("auth-rejected-$httpCode")
                     setState(STATE_DISCONNECTED, "HTTP $httpCode")
                     listener.onAuthRejected(httpCode)
-                    scheduleReconnect()
+                    listener.onConnectAttemptFailed("HTTP $httpCode")
+                    if (running.get()) {
+                        scheduleReconnect()
+                    }
                     return
                 }
-                handleDisconnect("ws failure: ${t.message ?: t.javaClass.simpleName} (http=$httpCode)")
+                val errDetail = "ws failure: ${t.message ?: t.javaClass.simpleName} (http=$httpCode)"
+                RingLogBuffer.w("Tunnel", "Disconnected: $errDetail")
+                teardownActive(errDetail)
+                setState(STATE_DISCONNECTED, errDetail)
+                listener.onConnectAttemptFailed(errDetail)
+                if (running.get()) {
+                    scheduleReconnect()
+                }
             }
         }
 

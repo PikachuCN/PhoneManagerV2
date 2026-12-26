@@ -36,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -71,6 +72,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         val assetCode: String,
         val deviceUuid: String,
         val serverUrl: String,
+        val backupServerUrl: String,
+        val canFallbackServer: Boolean,
         val activeConnections: Int,
         val enrolling: Boolean
     )
@@ -160,6 +163,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 assetCode = AgentConfig.getAssetCode(context),
                 deviceUuid = AgentConfig.getDeviceUuid(context),
                 serverUrl = AgentConfig.getServerUrl(context),
+                backupServerUrl = AgentConfig.getBackupServerUrl(context),
+                canFallbackServer = AgentConfig.canFallbackToLastConnectedServer(context),
                 activeConnections = svc?.proxyEngine?.activeConnections?.get() ?: 0,
                 enrolling = svc?.enrollingFlag?.get() ?: false
             )
@@ -168,9 +173,13 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val enrollingFlag = AtomicBoolean(false)
+    private val ipProbeInFlight = AtomicBoolean(false)
 
     @Volatile private var lastStatusDetail: String = ""
     @Volatile private var serverOverrideIntervalMs: Long = 0L
+    @Volatile private var lastIpProbeAttemptMs: Long = 0L
+    @Volatile private var lastIpProbeSuccessMs: Long = 0L
+    @Volatile private var lastProbedCellularHandle: Long = 0L
 
     private lateinit var cellularBinder: CellularNetworkBinder
     private lateinit var proxyEngine: NioProxyEngine
@@ -193,8 +202,11 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         cellularBinder = CellularNetworkBinder(this).apply {
             addStateListener { ready ->
                 publishUiSnapshot()
-                if (ready && tunnelClient.isConnected()) {
-                    serviceScope.launch { sendHeartbeatNow() }
+                if (ready) {
+                    serviceScope.launch {
+                        maybeRefreshPublicIp(force = true)
+                        if (tunnelClient.isConnected()) sendHeartbeatNow()
+                    }
                 }
             }
             start()
@@ -380,6 +392,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                     }
                     lastStatusDetail = "注册失败: $errMsg"
                     RingLogBuffer.e("Enroll", "Enroll failed: $errMsg")
+                    handleServerAttemptFailure("enroll HTTP ${resp.code}")
                     return Pair(false, errMsg)
                 }
 
@@ -389,6 +402,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                     val msg = root.optString("message", "注册被拒绝 (code=$code)")
                     lastStatusDetail = "注册失败: $msg"
                     RingLogBuffer.e("Enroll", "Enroll rejected: $msg")
+                    handleServerAttemptFailure("enroll code=$code")
                     return Pair(false, msg)
                 }
 
@@ -422,6 +436,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             val msg = e.message ?: e.javaClass.simpleName
             lastStatusDetail = "网络异常: $msg"
             RingLogBuffer.e("Enroll", "Enroll exception: $msg")
+            handleServerAttemptFailure("enroll exception: $msg")
             return Pair(false, msg)
         } finally {
             enrollingFlag.set(false)
@@ -432,10 +447,17 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     // --- TunnelClient.TunnelListener ---
 
     override fun onTunnelStateChanged(state: String, reason: String) {
-        lastStatusDetail = when (state) {
-            TunnelClient.STATE_CONNECTED -> "隧道在线"
-            TunnelClient.STATE_CONNECTING -> "正在连接隧道..."
-            else -> if (reason.isNotBlank()) "已断开 ($reason)" else "等待连接"
+        if (state == TunnelClient.STATE_CONNECTED) {
+            AgentConfig.markServerConnectionVerified(
+                this,
+                AgentConfig.getServerUrl(this),
+                AgentConfig.getDeviceSecret(this)
+            )
+            lastStatusDetail = "隧道在线"
+        } else if (state == TunnelClient.STATE_CONNECTING) {
+            lastStatusDetail = "正在连接隧道..."
+        } else if (!lastStatusDetail.contains("自动回退原服务器")) {
+            lastStatusDetail = if (reason.isNotBlank()) "已断开 ($reason)" else "等待连接"
         }
         updateNotification(buildNotificationSummary())
         publishUiSnapshot()
@@ -445,6 +467,28 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         } else {
             heartbeatJob?.cancel()
             AgentAccessibilityService.getInstance()?.stopRemoteSession()
+        }
+    }
+
+    override fun onConnectAttemptFailed(reason: String) {
+        handleServerAttemptFailure(reason)
+    }
+
+    private fun handleServerAttemptFailure(reason: String) {
+        if (AgentConfig.recordConnectionFailureAndMaybeFallback(this)) {
+            val restoredUrl = AgentConfig.getServerUrl(this)
+            tunnelClient.stop()
+            lastStatusDetail = "新地址不可达，已自动回退原服务器"
+            RingLogBuffer.w(
+                "Fallback",
+                "连续 ${AgentConfig.FALLBACK_FAILURE_THRESHOLD} 次连接失败 ($reason)，已自动回退原服务器: $restoredUrl"
+            )
+            updateNotification("已自动回退原服务器")
+            publishUiSnapshot()
+            serviceScope.launch {
+                delay(250L)
+                triggerEnrollOrConnect()
+            }
         }
     }
 
@@ -476,8 +520,9 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     private fun startHeartbeatLoop() {
         heartbeatJob?.cancel()
         heartbeatJob = serviceScope.launch {
-            // Immediate heartbeat upon connection
+            // Immediate public IP probe + heartbeat upon connection
             delay(300L)
+            maybeRefreshPublicIp(force = false)
             sendHeartbeatNow()
             flushLogsOverTunnel()
 
@@ -494,6 +539,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 delay(intervalMs)
                 if (!tunnelClient.isConnected()) break
                 val lightMode = !screenOn && !battery.isCharging
+                maybeRefreshPublicIp(force = false)
                 sendHeartbeatNow(lightMode = lightMode)
                 flushLogsOverTunnel()
             }
@@ -686,6 +732,56 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                             message = "公网 IP 探测失败"
                         }
                     }
+                    "capture_snapshot", "snapshot" -> {
+                        val acc = AgentAccessibilityService.getInstance()
+                        if (acc == null) {
+                            success = false
+                            message = "手机未开启无障碍管控服务，无法抓拍画面"
+                            tunnelClient.sendControlMessage(
+                                "snapshot_result",
+                                id = commandId,
+                                payload = JSONObject()
+                                    .put("error", message)
+                                    .put("ts", System.currentTimeMillis())
+                            )
+                        } else {
+                            val maxW = payload.optInt("maxWidth", 360)
+                            val qual = payload.optInt("quality", 55)
+                            try {
+                                val snap = withTimeout(10_000L) {
+                                    acc.captureSingleSnapshot(maxWidth = maxW, quality = qual)
+                                }
+                                tunnelClient.sendControlMessage("snapshot_result", id = commandId, payload = snap)
+                                data = JSONObject()
+                                    .put("width", snap.optInt("width"))
+                                    .put("height", snap.optInt("height"))
+                                    .put("ts", snap.optLong("ts"))
+                                message = "snapshot captured (${snap.optInt("width")}x${snap.optInt("height")})"
+                            } catch (e: Exception) {
+                                success = false
+                                message = e.message ?: "截屏失败"
+                                tunnelClient.sendControlMessage(
+                                    "snapshot_result",
+                                    id = commandId,
+                                    payload = JSONObject()
+                                        .put("error", message)
+                                        .put("ts", System.currentTimeMillis())
+                                )
+                            }
+                        }
+                    }
+                    "switch_server", "change_server" -> {
+                        val newUrl = payload.optString("serverUrl", "").trim()
+                        val newToken = payload.optString("enrollmentToken", "").trim()
+                        if (newUrl.isBlank()) throw IllegalArgumentException("Missing serverUrl")
+                        AgentConfig.changeServerUrlWithFallback(this@CoreManageService, newUrl, newToken)
+                        message = "switching server to $newUrl (fallback protected)"
+                        serviceScope.launch {
+                            delay(500L)
+                            tunnelClient.stop()
+                            triggerEnrollOrConnect()
+                        }
+                    }
                     "refresh_config" -> {
                         AgentConfig.saveRemoteConfig(this@CoreManageService, "", JSONObject())
                         sendHeartbeatNow()
@@ -770,38 +866,57 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         apps.length()
     }
 
-    private suspend fun probeCellularPublicIp(): String? = withContext(Dispatchers.IO) {
-        val configured = AgentConfig.getRemoteString(
-            this@CoreManageService,
-            "net.publicIpApiUrls",
-            "https://4.ipw.cn,https://myip.ipip.net/s,https://api.ipify.org"
-        )
-        val endpoints = configured.split(",").map { it.trim() }.filter { it.startsWith("http") }
-            .ifEmpty { listOf("https://4.ipw.cn", "https://api.ipify.org") }
-        val cellularNet = cellularBinder.getActiveCellularNetwork()
-        val client = if (cellularNet != null) {
-            AgentApp.httpClient().newBuilder()
-                .socketFactory(cellularNet.socketFactory)
-                .build()
-        } else {
-            AgentApp.httpClient()
-        }
-        for (ep in endpoints) {
-            try {
-                val req = Request.Builder().url(ep).get().build()
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val ip = resp.body?.string()?.trim() ?: ""
-                        if (ip.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))) {
-                            AgentConfig.saveCachedPublicIp(this@CoreManageService, ip, ep)
-                            return@withContext ip
-                        }
-                    }
+    private suspend fun maybeRefreshPublicIp(force: Boolean) {
+        val now = System.currentTimeMillis()
+        val cellHandle = cellularBinder.getActiveCellularNetwork()?.networkHandle ?: 0L
+        if (!force) {
+            val cellChanged = cellHandle != 0L && cellHandle != lastProbedCellularHandle
+            if (!cellChanged) {
+                if (lastIpProbeSuccessMs > 0L) {
+                    val minMinutes = AgentConfig.getRemoteLong(this, "net.publicIpRefreshMinMinutes", 60L)
+                        .coerceIn(1L, 1440L)
+                    if (now - lastIpProbeSuccessMs < minMinutes * 60_000L) return
+                } else if (lastIpProbeAttemptMs > 0L && now - lastIpProbeAttemptMs < 60_000L) {
+                    // Retry after 1 minute on previous failure
+                    return
                 }
-            } catch (_: Exception) {
             }
         }
-        null
+        probeCellularPublicIp()
+    }
+
+    private suspend fun probeCellularPublicIp(): String? = withContext(Dispatchers.IO) {
+        if (!ipProbeInFlight.compareAndSet(false, true)) {
+            return@withContext AgentConfig.getCachedPublicIp(this@CoreManageService)?.ip
+        }
+        try {
+            lastIpProbeAttemptMs = System.currentTimeMillis()
+            val configured = AgentConfig.getRemoteString(
+                this@CoreManageService,
+                "net.publicIpApiUrls",
+                PublicIpProber.DEFAULT_ENDPOINTS_CSV
+            )
+            val endpoints = PublicIpProber.parseEndpointsCsv(configured)
+            val cellularNet = cellularBinder.getActiveCellularNetwork()
+            val result = PublicIpProber.racePublicIp(
+                baseClient = AgentApp.httpClient(),
+                cellularNetwork = cellularNet,
+                endpoints = endpoints
+            )
+            if (result != null) {
+                lastIpProbeSuccessMs = System.currentTimeMillis()
+                lastProbedCellularHandle = cellularNet?.networkHandle ?: 0L
+                AgentConfig.saveCachedPublicIp(this@CoreManageService, result.ip, result.sourceUrl)
+                RingLogBuffer.traceLocal(
+                    "PublicIP",
+                    "Detected public IP ${result.ip} via ${result.sourceUrl} (cellular=${cellularNet != null})"
+                )
+                return@withContext result.ip
+            }
+            null
+        } finally {
+            ipProbeInFlight.set(false)
+        }
     }
 
     // --- Accessibility Remote Session Bridge ---
