@@ -29,6 +29,7 @@ import {
   message,
 } from 'antd';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
 import {
   buildDeviceSnapshotUrl,
   captureDeviceSnapshot,
@@ -187,6 +188,10 @@ const DeviceWallPage: React.FC = () => {
     await sendDeviceCommand(dev.id, 'ring');
     message.success(`已向「${dev.name}」下发响铃找机`);
   };
+
+  const { openDetail, openRemote, workspaceModals } = useDeviceWorkspace(() => {
+    loadWall(true);
+  });
 
   const minColWidth = SIZE_WIDTH_MAP[wallSize];
 
@@ -420,7 +425,7 @@ const DeviceWallPage: React.FC = () => {
                               size="small"
                               type="primary"
                               icon={<DesktopOutlined />}
-                              onClick={() => history.push(`/devices/${dev.id}/remote`)}
+                              onClick={() => openRemote(dev.id)}
                             />
                           </Tooltip>
                         )}
@@ -435,7 +440,7 @@ const DeviceWallPage: React.FC = () => {
                           <Button
                             size="small"
                             icon={<EyeOutlined />}
-                            onClick={() => history.push(`/devices/${dev.id}`)}
+                            onClick={() => openDetail(dev.id)}
                           />
                         </Tooltip>
                       </div>
@@ -450,9 +455,7 @@ const DeviceWallPage: React.FC = () => {
                               setFailedImages((prev) => ({ ...prev, [dev.id]: true }))
                             }
                             onClick={() =>
-                              access.canRemoteControl
-                                ? history.push(`/devices/${dev.id}/remote`)
-                                : history.push(`/devices/${dev.id}`)
+                              access.canRemoteControl ? openRemote(dev.id) : openDetail(dev.id)
                             }
                             style={{
                               width: '100%',
@@ -544,7 +547,7 @@ const DeviceWallPage: React.FC = () => {
                       ) : (
                         /* 无截图优雅降级：仿真数字基础信息屏 */
                         <div
-                          onClick={() => history.push(`/devices/${dev.id}`)}
+                          onClick={() => openDetail(dev.id)}
                           style={{
                             flex: 1,
                             padding: wallSize === 'compact' ? '8px 9px 4px' : '12px 12px 6px',
@@ -779,6 +782,8 @@ const DeviceWallPage: React.FC = () => {
           )}
         </Spin>
       </div>
+
+      {workspaceModals}
     </PageContainer>
   );
 };

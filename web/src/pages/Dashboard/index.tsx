@@ -1,5 +1,6 @@
 import {
   AlertOutlined,
+  CheckOutlined,
   CloudServerOutlined,
   DatabaseOutlined,
   GlobalOutlined,
@@ -9,7 +10,7 @@ import {
   WifiOutlined,
 } from '@ant-design/icons';
 import { PageContainer, ProCard } from '@ant-design/pro-components';
-import { history } from '@umijs/max';
+import { history, useAccess } from '@umijs/max';
 import {
   Badge,
   Button,
@@ -22,6 +23,7 @@ import {
   Statistic,
   Tag,
   Typography,
+  message,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
 import {
@@ -37,13 +39,17 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
 import { getDashboardOverview } from '@/services/dashboard';
+import { ackAlertHistory } from '@/services/system';
 import { formatBytes, formatRelativeTime, MCMS_STATUS_MAP } from '@/utils/format';
 
 const PIE_COLORS = ['#1677ff', '#10b981', '#8b5cf6', '#f59e0b', '#ef4444', '#06b6d4', '#ec4899'];
 
 const DashboardPage: React.FC = () => {
+  const access = useAccess();
   const [loading, setLoading] = useState(false);
+  const [ackingId, setAckingId] = useState<number | null>(null);
   const [data, setData] = useState<API.DashboardOverview | null>(null);
 
   const load = async () => {
@@ -53,6 +59,19 @@ const DashboardPage: React.FC = () => {
       setData(res);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const { openDetail, workspaceModals } = useDeviceWorkspace(load);
+
+  const handleAckAlert = async (alertId: number) => {
+    setAckingId(alertId);
+    try {
+      await ackAlertHistory(alertId);
+      message.success('告警已确认');
+      await load();
+    } finally {
+      setAckingId(null);
     }
   };
 
@@ -324,9 +343,26 @@ const DashboardPage: React.FC = () => {
               renderItem={(item) => (
                 <List.Item
                   extra={
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {formatRelativeTime(item.createdAt)}
-                    </Typography.Text>
+                    <Space size={8}>
+                      {item.acknowledged ? (
+                        <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                          已确认
+                        </Tag>
+                      ) : access.canManageAlert ? (
+                        <Button
+                          size="small"
+                          type="link"
+                          icon={<CheckOutlined />}
+                          loading={ackingId === item.id}
+                          onClick={() => handleAckAlert(item.id)}
+                        >
+                          确认
+                        </Button>
+                      ) : null}
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {formatRelativeTime(item.createdAt)}
+                      </Typography.Text>
+                    </Space>
                   }
                 >
                   <List.Item.Meta
@@ -335,7 +371,7 @@ const DashboardPage: React.FC = () => {
                         <Badge status={item.level === 'critical' ? 'error' : 'warning'} />
                         <Tag>{item.ruleType}</Tag>
                         {item.deviceName && (
-                          <a onClick={() => item.deviceId && history.push(`/devices/${item.deviceId}`)}>
+                          <a onClick={() => item.deviceId && openDetail(item.deviceId)}>
                             {item.deviceName}
                           </a>
                         )}
@@ -349,6 +385,8 @@ const DashboardPage: React.FC = () => {
           </ProCard>
         </Col>
       </Row>
+
+      {workspaceModals}
     </PageContainer>
   );
 };

@@ -7,10 +7,12 @@ import {
   DesktopOutlined,
   DisconnectOutlined,
   FolderOpenOutlined,
+  KeyOutlined,
   PlusOutlined,
   QrcodeOutlined,
   RocketOutlined,
   SafetyCertificateOutlined,
+  ToolOutlined,
   UploadOutlined,
   UsbOutlined,
 } from '@ant-design/icons';
@@ -25,11 +27,14 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
+import { useSearchParams } from '@umijs/max';
 import {
   Alert,
+  Badge,
   Button,
   Checkbox,
   Col,
+  Collapse,
   Divider,
   Form,
   Input,
@@ -68,7 +73,21 @@ import { listApkReleases } from '@/services/ota';
 import { copyText, formatTime } from '@/utils/format';
 import { runUsbProvisionWorkflow, type ProvisionStepLog } from '@/utils/webadb/provisioner';
 
+type ProvisionTabKey = 'usb-provision' | 'usb-tools' | 'qr' | 'tokens';
+
+function resolveInitialTab(raw: string | null): ProvisionTabKey {
+  if (raw === 'usb-tools' || raw === 'qr' || raw === 'tokens' || raw === 'usb-provision') {
+    return raw;
+  }
+  return 'usb-provision';
+}
+
 const ProvisionPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<ProvisionTabKey>(() =>
+    resolveInitialTab(searchParams.get('tab')),
+  );
+
   const webAdb = useWebAdb();
   const tokenActionRef = useRef<ActionType>();
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
@@ -127,7 +146,14 @@ const ProvisionPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handleTabChange = (key: string) => {
+    const next = resolveInitialTab(key);
+    setActiveTab(next);
+    setSearchParams(next === 'usb-provision' ? {} : { tab: next }, { replace: true });
+  };
+
   const activeRelease = releases.find((r) => r.isActive && r.channel === 'stable') || releases[0];
+  const enabledTokenCount = tokens.filter((t) => t.enabled).length;
 
   const handleRunUsbProvision = async () => {
     if (!webAdb.adb) {
@@ -202,7 +228,7 @@ const ProvisionPage: React.FC = () => {
   };
 
   const tokenColumns: ProColumns<API.EnrollmentToken>[] = [
-    { title: '名称', dataIndex: 'name', width: 150 },
+    { title: '名称', dataIndex: 'name', width: 170 },
     {
       title: '注册口令 (Token)',
       dataIndex: 'token',
@@ -216,12 +242,12 @@ const ProvisionPage: React.FC = () => {
     {
       title: '默认分组',
       dataIndex: 'groupName',
-      width: 120,
+      width: 130,
       render: (_, r) => (r.groupName ? <Tag color="blue">{r.groupName}</Tag> : '不指定'),
     },
     {
       title: '已用 / 限额',
-      width: 110,
+      width: 120,
       render: (_, r) => `${r.usedCount} / ${r.maxUses > 0 ? r.maxUses : '不限'}`,
     },
     {
@@ -233,13 +259,18 @@ const ProvisionPage: React.FC = () => {
     {
       title: '过期时间',
       dataIndex: 'expiresAt',
-      width: 165,
+      width: 170,
       render: (_, r) => (r.expiresAt ? formatTime(r.expiresAt) : '永久有效'),
+    },
+    {
+      title: '备注',
+      dataIndex: 'remark',
+      ellipsis: true,
     },
     {
       title: '操作',
       valueType: 'option',
-      width: 130,
+      width: 140,
       render: (_, r) => [
         <Button
           key="toggle"
@@ -272,121 +303,164 @@ const ProvisionPage: React.FC = () => {
     },
   ];
 
+  // 前两个 USB Tab 共用的连接状态卡片（切换 Tab 不断连）
+  const renderSharedUsbConnectionCard = (scene: 'provision' | 'tools') => (
+    <ProCard bordered style={{ marginBottom: 16 }}>
+      {!webAdb.supported || !webAdb.secure ? (
+        <Result
+          status="warning"
+          title={!webAdb.supported ? '浏览器不支持 WebUSB' : '需要 HTTPS 或 localhost 环境'}
+          subTitle="请使用 Chrome / Edge 浏览器通过 HTTPS 或 localhost 打开管理后台以启用 USB WebADB 配机与调试。"
+        />
+      ) : !webAdb.connected ? (
+        <div style={{ textAlign: 'center', padding: '32px 16px' }}>
+          <UsbOutlined style={{ fontSize: 52, color: '#1677ff', marginBottom: 12 }} />
+          <Typography.Title level={4} style={{ margin: '0 0 8px' }}>
+            {scene === 'provision'
+              ? '连接 USB 数据线开始一键配机'
+              : '连接 USB 数据线开启本地 WebADB 调试工具箱'}
+          </Typography.Title>
+          <Typography.Paragraph type="secondary" style={{ maxWidth: 560, margin: '0 auto 20px' }}>
+            请开启手机「开发者选项 → USB 调试」，用数据线连接电脑后点击下方按钮，并在手机弹窗点击「一律允许」。连接后可在「USB 一键配机」与「USB 调试工具箱」之间无缝切换不断连。
+          </Typography.Paragraph>
+          <Button
+            type="primary"
+            size="large"
+            icon={<UsbOutlined />}
+            loading={webAdb.connecting}
+            onClick={webAdb.connect}
+          >
+            选择并连接 USB 手机
+          </Button>
+          {webAdb.error && (
+            <Alert
+              type="error"
+              showIcon
+              style={{ maxWidth: 560, margin: '16px auto 0', textAlign: 'left' }}
+              message={webAdb.error}
+            />
+          )}
+        </div>
+      ) : (
+        <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
+          <Space wrap size={8}>
+            <CheckCircleOutlined style={{ color: '#16a34a', fontSize: 18 }} />
+            <span style={{ fontWeight: 500 }}>已通过 USB 连接设备：</span>
+            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+              {webAdb.deviceName}
+            </Tag>
+            <Tag className="pm-mono" style={{ marginInlineEnd: 0 }}>
+              {webAdb.deviceSerial}
+            </Tag>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              （与「{scene === 'provision' ? 'USB 调试工具箱' : 'USB 一键配机'}」共享当前连接）
+            </Typography.Text>
+          </Space>
+          <Space wrap>
+            <Button
+              icon={scene === 'provision' ? <ToolOutlined /> : <RocketOutlined />}
+              onClick={() =>
+                handleTabChange(scene === 'provision' ? 'usb-tools' : 'usb-provision')
+              }
+            >
+              {scene === 'provision' ? '前往调试工具箱' : '返回一键配机'}
+            </Button>
+            <Button danger icon={<DisconnectOutlined />} onClick={webAdb.disconnect}>
+              断开 USB 连接
+            </Button>
+          </Space>
+        </Space>
+      )}
+    </ProCard>
+  );
+
   return (
     <PageContainer
       title="新机入库与企业模式配机中心"
-      subTitle="支持数据线 USB WebADB 一键配机（可选开启 Device Owner）与新购手机开箱零接触二维码配机双通道"
+      subTitle="拆分为 USB 一键配机、USB 调试工具箱、零接触企业二维码与注册口令管理四个独立工作区，宽屏操作更清晰"
     >
       <Tabs
         type="card"
-        defaultActiveKey="usb"
+        activeKey={activeTab}
+        onChange={handleTabChange}
         items={[
           {
-            key: 'usb',
+            key: 'usb-provision',
             label: (
               <Space size={6}>
-                <UsbOutlined />
-                <span>数据线 USB WebADB 一键配机工作台</span>
+                <RocketOutlined />
+                <span>USB 一键配机</span>
+                {webAdb.connected && <Badge status="success" />}
               </Space>
             ),
             children: (
-              <Row gutter={[16, 16]}>
-                <Col span={24}>
-                  <ProCard bordered>
-                    {!webAdb.supported || !webAdb.secure ? (
-                      <Result
-                        status="warning"
-                        title={!webAdb.supported ? '浏览器不支持 WebUSB' : '需要 HTTPS 或 localhost 环境'}
-                        subTitle="请使用 Chrome / Edge 浏览器通过 HTTPS 或 localhost 打开管理后台以启用 USB WebADB 配机。"
-                      />
-                    ) : !webAdb.connected ? (
-                      <div style={{ textAlign: 'center', padding: '28px 16px' }}>
-                        <UsbOutlined style={{ fontSize: 52, color: '#1677ff', marginBottom: 12 }} />
-                        <Typography.Title level={4} style={{ margin: '0 0 8px' }}>
-                          连接 USB 数据线开始一键配机
-                        </Typography.Title>
-                        <Typography.Paragraph type="secondary">
-                          请开启手机「开发者选项 → USB 调试」，用数据线连接电脑后点击下方按钮，并在手机弹窗点击「一律允许」。
-                        </Typography.Paragraph>
-                        <Button
-                          type="primary"
-                          size="large"
-                          icon={<UsbOutlined />}
-                          loading={webAdb.connecting}
-                          onClick={webAdb.connect}
-                        >
-                          选择并连接 USB 手机
-                        </Button>
-                        {webAdb.error && (
-                          <Alert
-                            type="error"
-                            showIcon
-                            style={{ maxWidth: 520, margin: '16px auto 0', textAlign: 'left' }}
-                            message={webAdb.error}
-                          />
-                        )}
-                      </div>
-                    ) : (
-                      <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                        <Space>
-                          <CheckCircleOutlined style={{ color: '#16a34a', fontSize: 18 }} />
-                          <span>已通过 USB 连接设备:</span>
-                          <Tag color="blue">{webAdb.deviceName}</Tag>
-                          <Tag className="pm-mono">{webAdb.deviceSerial}</Tag>
-                        </Space>
-                        <Button danger icon={<DisconnectOutlined />} onClick={webAdb.disconnect}>
-                          断开 USB 连接
-                        </Button>
-                      </Space>
-                    )}
-                  </ProCard>
-                </Col>
+              <div>
+                {renderSharedUsbConnectionCard('provision')}
 
                 {webAdb.connected && webAdb.adb && (
-                  <>
-                    <Col xs={24} lg={10}>
+                  <Row gutter={[20, 20]}>
+                    <Col xs={24} xl={14}>
                       <ProCard
                         title={
                           <Space>
                             <RocketOutlined style={{ color: '#1677ff' }} />
-                            <span>一键配机参数与执行</span>
+                            <span>一键配机参数与自动化选项</span>
                           </Space>
                         }
                         bordered
                       >
                         <Form layout="vertical" size="middle">
-                          <Form.Item label="服务端接入地址 (Agent 连接此地址)">
-                            <Input
-                              value={serverUrl}
-                              onChange={(e) => setServerUrl(e.target.value)}
-                              placeholder="https://pm.yourcompany.com"
-                            />
-                          </Form.Item>
-                          <Form.Item label="首次注册口令 (Enrollment Token)">
-                            <Select
-                              showSearch
-                              value={selectedToken}
-                              onChange={setSelectedToken}
-                              placeholder="选择或输入注册口令"
-                              options={tokens.map((t) => ({
-                                label: `${t.name} (${t.token})`,
-                                value: t.token,
-                              }))}
-                            />
-                          </Form.Item>
-                          <Row gutter={12}>
-                            <Col span={12}>
+                          <Row gutter={16}>
+                            <Col xs={24} md={12}>
+                              <Form.Item label="服务端接入地址 (Agent 连接此地址)">
+                                <Input
+                                  value={serverUrl}
+                                  onChange={(e) => setServerUrl(e.target.value)}
+                                  placeholder="https://pm.yourcompany.com"
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col xs={24} md={12}>
+                              <Form.Item
+                                label={
+                                  <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                                    <span>首次注册口令 (Enrollment Token)</span>
+                                    <Button
+                                      type="link"
+                                      size="small"
+                                      icon={<PlusOutlined />}
+                                      style={{ padding: 0, height: 'auto' }}
+                                      onClick={() => setTokenModalOpen(true)}
+                                    >
+                                      新建口令
+                                    </Button>
+                                  </Space>
+                                }
+                              >
+                                <Select
+                                  showSearch
+                                  value={selectedToken}
+                                  onChange={setSelectedToken}
+                                  placeholder="选择或搜索注册口令"
+                                  options={tokens.map((t) => ({
+                                    label: `${t.name} (${t.token})`,
+                                    value: t.token,
+                                  }))}
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col xs={24} md={12}>
                               <Form.Item label="入库分组">
                                 <Select
                                   allowClear
-                                  placeholder="可选"
+                                  placeholder="可选（留空按口令默认分组）"
                                   value={usbGroupId}
                                   onChange={setUsbGroupId}
                                   options={groups.map((g) => ({ label: g.name, value: g.id }))}
                                 />
                               </Form.Item>
                             </Col>
-                            <Col span={12}>
+                            <Col xs={24} md={12}>
                               <Form.Item label="自定义设备名">
                                 <Input
                                   placeholder="留空自动取品牌型号"
@@ -397,68 +471,94 @@ const ProvisionPage: React.FC = () => {
                             </Col>
                           </Row>
 
-                          <Divider style={{ margin: '8px 0 12px' }} />
-
-                          <Space direction="vertical" size={8} style={{ width: '100%', marginBottom: 14 }}>
-                            <Checkbox
-                              checked={installAgentApk}
-                              onChange={(e) => setInstallAgentApk(e.target.checked)}
+                          <div
+                            style={{
+                              background: '#f8fafc',
+                              border: '1px solid #e2e8f0',
+                              borderRadius: 10,
+                              padding: '14px 16px',
+                              marginBottom: 18,
+                            }}
+                          >
+                            <div
+                              style={{
+                                fontSize: 13,
+                                fontWeight: 600,
+                                color: '#334155',
+                                marginBottom: 10,
+                              }}
                             >
-                              推送安装最新 Agent APK
-                              {activeRelease && (
-                                <Tag color="blue" style={{ marginLeft: 6 }}>
-                                  v{activeRelease.versionName}
-                                </Tag>
-                              )}
-                            </Checkbox>
-                            {installAgentApk && (
-                              <Upload
-                                accept=".apk"
-                                maxCount={1}
-                                beforeUpload={(f) => {
-                                  setLocalApkFile(f);
-                                  return false;
-                                }}
-                                onRemove={() => setLocalApkFile(null)}
-                              >
-                                <Button size="small" icon={<UploadOutlined />}>
-                                  {localApkFile
-                                    ? `使用本地 APK: ${localApkFile.name}`
-                                    : '可选：改用本地 APK 文件'}
-                                </Button>
-                              </Upload>
-                            )}
-                            <Checkbox
-                              checked={enableEnterpriseMode}
-                              onChange={(e) => setEnableEnterpriseMode(e.target.checked)}
-                            >
-                              <Space size={4}>
-                                <SafetyCertificateOutlined style={{ color: '#7c3aed' }} />
-                                <b>启用企业模式 (Device Owner)</b>
-                              </Space>
-                              <div style={{ fontSize: 12, color: '#64748b', marginLeft: 24 }}>
-                                仅新机/未登录账号手机可激活；解锁防卸载、真静默 OTA 与系统级合规管控
+                              自动化执行项
+                            </div>
+                            <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                              <div>
+                                <Checkbox
+                                  checked={installAgentApk}
+                                  onChange={(e) => setInstallAgentApk(e.target.checked)}
+                                >
+                                  推送安装最新 Agent APK
+                                  {activeRelease && (
+                                    <Tag color="blue" style={{ marginLeft: 8 }}>
+                                      v{activeRelease.versionName}
+                                    </Tag>
+                                  )}
+                                </Checkbox>
+                                {installAgentApk && (
+                                  <div style={{ marginTop: 8, marginLeft: 24 }}>
+                                    <Upload
+                                      accept=".apk"
+                                      maxCount={1}
+                                      beforeUpload={(f) => {
+                                        setLocalApkFile(f);
+                                        return false;
+                                      }}
+                                      onRemove={() => setLocalApkFile(null)}
+                                    >
+                                      <Button size="small" icon={<UploadOutlined />}>
+                                        {localApkFile
+                                          ? `使用本地 APK: ${localApkFile.name}`
+                                          : '可选：改用本地 APK 文件覆盖'}
+                                      </Button>
+                                    </Upload>
+                                  </div>
+                                )}
                               </div>
-                            </Checkbox>
-                            <Checkbox
-                              checked={grantPermissions}
-                              onChange={(e) => setGrantPermissions(e.target.checked)}
-                            >
-                              自动授予电话/定位/通知权限并加入电池优化白名单
-                            </Checkbox>
-                            <Checkbox
-                              checked={enableAccessibility}
-                              onChange={(e) => setEnableAccessibility(e.target.checked)}
-                            >
-                              自动开启无障碍管控服务 (AgentAccessibilityService)
-                            </Checkbox>
-                            <Checkbox
-                              checked={enableTcpip5555}
-                              onChange={(e) => setEnableTcpip5555(e.target.checked)}
-                            >
-                              自动执行 adb tcpip 5555（启用远程 WebADB / Scrcpy）
-                            </Checkbox>
-                          </Space>
+
+                              <Checkbox
+                                checked={enableEnterpriseMode}
+                                onChange={(e) => setEnableEnterpriseMode(e.target.checked)}
+                              >
+                                <Space size={4}>
+                                  <SafetyCertificateOutlined style={{ color: '#7c3aed' }} />
+                                  <b>启用企业模式 (Device Owner)</b>
+                                </Space>
+                                <div style={{ fontSize: 12, color: '#64748b', marginLeft: 24 }}>
+                                  仅新机/未登录系统账号手机可激活；解锁防卸载、真静默 OTA 与系统级合规管控
+                                </div>
+                              </Checkbox>
+
+                              <Checkbox
+                                checked={grantPermissions}
+                                onChange={(e) => setGrantPermissions(e.target.checked)}
+                              >
+                                自动授予电话 / 定位 / 通知权限并加入电池优化白名单
+                              </Checkbox>
+
+                              <Checkbox
+                                checked={enableAccessibility}
+                                onChange={(e) => setEnableAccessibility(e.target.checked)}
+                              >
+                                自动开启无障碍管控服务 (AgentAccessibilityService)
+                              </Checkbox>
+
+                              <Checkbox
+                                checked={enableTcpip5555}
+                                onChange={(e) => setEnableTcpip5555(e.target.checked)}
+                              >
+                                自动执行 adb tcpip 5555（启用远程 WebADB / Scrcpy）
+                              </Checkbox>
+                            </Space>
+                          </div>
 
                           <Button
                             type="primary"
@@ -471,127 +571,176 @@ const ProvisionPage: React.FC = () => {
                             开始一键配机并同步入库
                           </Button>
                         </Form>
+                      </ProCard>
+                    </Col>
 
-                        {stepLogs.length > 0 && (
-                          <div style={{ marginTop: 18 }}>
-                            <Divider orientation="left" plain>
-                              执行进度
-                            </Divider>
-                            <Timeline
-                              items={stepLogs.map((l) => ({
-                                color:
-                                  l.status === 'success'
-                                    ? 'green'
-                                    : l.status === 'error'
-                                    ? 'red'
-                                    : l.status === 'warning'
-                                    ? 'orange'
-                                    : 'blue',
-                                children: (
-                                  <div style={{ fontSize: 12 }}>
-                                    <b>{l.step}</b>
-                                    <div style={{ color: '#64748b' }}>{l.detail}</div>
+                    <Col xs={24} xl={10}>
+                      <ProCard
+                        title="执行进度与配机说明"
+                        bordered
+                        style={{ height: '100%' }}
+                        extra={
+                          stepLogs.length > 0 && !provisioning ? (
+                            <Button size="small" type="link" onClick={() => setStepLogs([])}>
+                              清空记录
+                            </Button>
+                          ) : null
+                        }
+                      >
+                        {stepLogs.length > 0 ? (
+                          <Timeline
+                            items={stepLogs.map((l) => ({
+                              color:
+                                l.status === 'success'
+                                  ? 'green'
+                                  : l.status === 'error'
+                                  ? 'red'
+                                  : l.status === 'warning'
+                                  ? 'orange'
+                                  : 'blue',
+                              children: (
+                                <div style={{ fontSize: 13 }}>
+                                  <b>{l.step}</b>
+                                  <div style={{ color: '#64748b', fontSize: 12, marginTop: 2 }}>
+                                    {l.detail}
                                   </div>
-                                ),
-                              }))}
+                                </div>
+                              ),
+                            }))}
+                          />
+                        ) : (
+                          <div>
+                            <Alert
+                              type="info"
+                              showIcon
+                              style={{ marginBottom: 16 }}
+                              message="等待执行一键配机"
+                              description="确认左侧参数后点击「开始一键配机并同步入库」，此处将实时追踪每个步骤状态。"
+                            />
+                            <Steps
+                              direction="vertical"
+                              size="small"
+                              current={-1}
+                              items={[
+                                { title: '1. 安装 Agent APK', description: '推送服务端生效版本或本地自定义包' },
+                                { title: '2. 注入服务器与口令', description: '通过广播静默写入服务端地址与注册口令' },
+                                { title: '3. 权限与保活配置', description: '自动授权运行时权限、无障碍与电池白名单' },
+                                { title: '4. 可选激活 Device Owner', description: '开启企业专机防卸载与静默 OTA 能力' },
+                                { title: '5. 采集硬件并入库', description: '自动提取 IMEI/SN/机型并同步到设备台账' },
+                              ]}
                             />
                           </div>
                         )}
                       </ProCard>
                     </Col>
-
-                    <Col xs={24} lg={14}>
-                      <ProCard title="本地 USB WebADB 调试工具箱" bordered>
-                        <Tabs
-                          defaultActiveKey="info"
-                          items={[
-                            {
-                              key: 'info',
-                              label: '硬件与 Agent 信息',
-                              children: (
-                                <DeviceInfoView
-                                  adb={webAdb.adb}
-                                  onSyncToServer={async (info) => {
-                                    await syncDeviceFromUsb({
-                                      deviceUuid: info.deviceUUID,
-                                      brand: info.brand,
-                                      manufacturer: info.manufacturer,
-                                      model: info.model,
-                                      cpuModel: info.cpuInfo,
-                                      androidVersion: info.androidVersion,
-                                      sdkInt: info.sdkVersion ? Number(info.sdkVersion) : undefined,
-                                      serialNumber: info.serialNumber,
-                                      screenResolution: info.resolution,
-                                      imei: info.imei,
-                                      imei2: info.imei2,
-                                      meid: info.meid,
-                                      totalRamMb: info.ramTotal,
-                                      totalStorageGb: info.storageTotal
-                                        ? Math.round(info.storageTotal / 1024)
-                                        : undefined,
-                                      isEnterpriseMode: info.isEnterpriseMode,
-                                    });
-                                  }}
-                                />
-                              ),
-                            },
-                            {
-                              key: 'scrcpy',
-                              label: (
-                                <Space size={4}>
-                                  <DesktopOutlined />
-                                  <span>Scrcpy 投屏</span>
-                                </Space>
-                              ),
-                              children: <ScrcpyView adb={webAdb.adb} />,
-                            },
-                            {
-                              key: 'shell',
-                              label: (
-                                <Space size={4}>
-                                  <CodeOutlined />
-                                  <span>Shell</span>
-                                </Space>
-                              ),
-                              children: <ShellView adb={webAdb.adb} />,
-                            },
-                            {
-                              key: 'files',
-                              label: (
-                                <Space size={4}>
-                                  <FolderOpenOutlined />
-                                  <span>文件管理</span>
-                                </Space>
-                              ),
-                              children: <FileManagerView adb={webAdb.adb} />,
-                            },
-                            {
-                              key: 'screenshot',
-                              label: (
-                                <Space size={4}>
-                                  <CameraOutlined />
-                                  <span>截屏</span>
-                                </Space>
-                              ),
-                              children: <ScreenshotView adb={webAdb.adb} />,
-                            },
-                            {
-                              key: 'apk',
-                              label: (
-                                <Space size={4}>
-                                  <UploadOutlined />
-                                  <span>安装 APK</span>
-                                </Space>
-                              ),
-                              children: <ApkInstallView adb={webAdb.adb} />,
-                            },
-                          ]}
-                        />
-                      </ProCard>
-                    </Col>
-                  </>
+                  </Row>
                 )}
-              </Row>
+              </div>
+            ),
+          },
+          {
+            key: 'usb-tools',
+            label: (
+              <Space size={6}>
+                <ToolOutlined />
+                <span>USB 调试工具箱</span>
+                {webAdb.connected && <Badge status="success" />}
+              </Space>
+            ),
+            children: (
+              <div>
+                {renderSharedUsbConnectionCard('tools')}
+
+                {webAdb.connected && webAdb.adb && (
+                  <ProCard title="本地 USB WebADB 全宽调试工具箱" bordered>
+                    <Tabs
+                      defaultActiveKey="info"
+                      items={[
+                        {
+                          key: 'info',
+                          label: '硬件与 Agent 信息',
+                          children: (
+                            <DeviceInfoView
+                              adb={webAdb.adb}
+                              onSyncToServer={async (info) => {
+                                await syncDeviceFromUsb({
+                                  deviceUuid: info.deviceUUID,
+                                  brand: info.brand,
+                                  manufacturer: info.manufacturer,
+                                  model: info.model,
+                                  cpuModel: info.cpuInfo,
+                                  androidVersion: info.androidVersion,
+                                  sdkInt: info.sdkVersion ? Number(info.sdkVersion) : undefined,
+                                  serialNumber: info.serialNumber,
+                                  screenResolution: info.resolution,
+                                  imei: info.imei,
+                                  imei2: info.imei2,
+                                  meid: info.meid,
+                                  totalRamMb: info.ramTotal,
+                                  totalStorageGb: info.storageTotal
+                                    ? Math.round(info.storageTotal / 1024)
+                                    : undefined,
+                                  isEnterpriseMode: info.isEnterpriseMode,
+                                });
+                              }}
+                            />
+                          ),
+                        },
+                        {
+                          key: 'scrcpy',
+                          label: (
+                            <Space size={4}>
+                              <DesktopOutlined />
+                              <span>Scrcpy 投屏</span>
+                            </Space>
+                          ),
+                          children: <ScrcpyView adb={webAdb.adb} />,
+                        },
+                        {
+                          key: 'shell',
+                          label: (
+                            <Space size={4}>
+                              <CodeOutlined />
+                              <span>Shell 终端</span>
+                            </Space>
+                          ),
+                          children: <ShellView adb={webAdb.adb} />,
+                        },
+                        {
+                          key: 'files',
+                          label: (
+                            <Space size={4}>
+                              <FolderOpenOutlined />
+                              <span>文件管理</span>
+                            </Space>
+                          ),
+                          children: <FileManagerView adb={webAdb.adb} />,
+                        },
+                        {
+                          key: 'screenshot',
+                          label: (
+                            <Space size={4}>
+                              <CameraOutlined />
+                              <span>截屏</span>
+                            </Space>
+                          ),
+                          children: <ScreenshotView adb={webAdb.adb} />,
+                        },
+                        {
+                          key: 'apk',
+                          label: (
+                            <Space size={4}>
+                              <UploadOutlined />
+                              <span>安装 APK</span>
+                            </Space>
+                          ),
+                          children: <ApkInstallView adb={webAdb.adb} />,
+                        },
+                      ]}
+                    />
+                  </ProCard>
+                )}
+              </div>
             ),
           },
           {
@@ -599,25 +748,28 @@ const ProvisionPage: React.FC = () => {
             label: (
               <Space size={6}>
                 <QrcodeOutlined />
-                <span>开箱零接触企业二维码 & 注册口令管理</span>
+                <span>零接触企业二维码</span>
               </Space>
             ),
             children: (
-              <Row gutter={[16, 16]}>
-                <Col xs={24} lg={12}>
-                  <ProCard title="Android Enterprise 零接触配机二维码生成器" bordered>
+              <Row gutter={[20, 20]}>
+                <Col span={24}>
+                  <ProCard bordered bodyStyle={{ paddingBlock: 14 }}>
                     <Steps
                       size="small"
                       direction="horizontal"
                       current={3}
-                      style={{ marginBottom: 18 }}
                       items={[
-                        { title: '新机开机欢迎页', description: '空白处连续快速点击 6 下' },
-                        { title: '扫码自动连 WiFi', description: '对准右侧二维码扫描' },
-                        { title: '自动装包激活 DO', description: '零触碰自动绑定入库' },
+                        { title: '1. 新机开机欢迎页', description: '在语言选择界面空白处连续快速点击 6 下' },
+                        { title: '2. 扫码自动连 WiFi', description: '唤起系统扫码器后扫描下方企业配机二维码' },
+                        { title: '3. 自动装包激活 DO', description: '自动下载 Agent、激活 Device Owner 并绑定入库' },
                       ]}
                     />
+                  </ProCard>
+                </Col>
 
+                <Col xs={24} xl={14}>
+                  <ProCard title="Android Enterprise 零接触配机参数" bordered>
                     <Form
                       form={qrForm}
                       layout="vertical"
@@ -627,8 +779,8 @@ const ProvisionPage: React.FC = () => {
                       }}
                       onFinish={handleGenerateQr}
                     >
-                      <Row gutter={12}>
-                        <Col span={12}>
+                      <Row gutter={16}>
+                        <Col xs={24} md={12}>
                           <Form.Item
                             name="serverUrl"
                             label="服务端公网 / 局域网地址"
@@ -637,13 +789,28 @@ const ProvisionPage: React.FC = () => {
                             <Input placeholder="https://pm.company.com" />
                           </Form.Item>
                         </Col>
-                        <Col span={12}>
+                        <Col xs={24} md={12}>
                           <Form.Item
                             name="enrollmentToken"
-                            label="绑定注册口令"
+                            label={
+                              <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                                <span>绑定注册口令</span>
+                                <Button
+                                  type="link"
+                                  size="small"
+                                  icon={<PlusOutlined />}
+                                  style={{ padding: 0, height: 'auto' }}
+                                  onClick={() => setTokenModalOpen(true)}
+                                >
+                                  新建口令
+                                </Button>
+                              </Space>
+                            }
                             rules={[{ required: true, message: '请选择注册口令' }]}
                           >
                             <Select
+                              showSearch
+                              placeholder="选择注册口令"
                               options={tokens.map((t) => ({
                                 label: `${t.name} (${t.token})`,
                                 value: t.token,
@@ -651,7 +818,7 @@ const ProvisionPage: React.FC = () => {
                             />
                           </Form.Item>
                         </Col>
-                        <Col span={12}>
+                        <Col xs={24} md={12}>
                           <Form.Item name="groupId" label="目标设备分组">
                             <Select
                               allowClear
@@ -660,7 +827,7 @@ const ProvisionPage: React.FC = () => {
                             />
                           </Form.Item>
                         </Col>
-                        <Col span={12}>
+                        <Col xs={24} md={12}>
                           <Form.Item name="wifiSecurityType" label="WiFi 加密方式">
                             <Select
                               options={[
@@ -671,58 +838,85 @@ const ProvisionPage: React.FC = () => {
                             />
                           </Form.Item>
                         </Col>
-                        <Col span={12}>
+                        <Col xs={24} md={12}>
                           <Form.Item name="wifiSsid" label="配机 WiFi 名称 (SSID)">
                             <Input placeholder="例如: Company-Ops-5G" />
                           </Form.Item>
                         </Col>
-                        <Col span={12}>
+                        <Col xs={24} md={12}>
                           <Form.Item name="wifiPassword" label="WiFi 密码">
                             <Input.Password placeholder="可选（开放网络留空）" />
                           </Form.Item>
                         </Col>
-                        <Col span={12}>
-                          <Form.Item
-                            name="signatureChecksum"
-                            label="APK 签名校验值 (SIGNATURE_CHECKSUM，可选)"
-                            tooltip="留空则自动读取当前生效 APK 的签名校验值；可通过 scripts/generate-keystore 获取"
-                          >
-                            <Input className="pm-mono" placeholder="URL-safe Base64 SHA-256（可选覆盖）" />
-                          </Form.Item>
-                        </Col>
-                        <Col span={12}>
-                          <Form.Item
-                            name="downloadUrl"
-                            label="APK 下载地址 (可选覆盖)"
-                            tooltip="留空则自动使用服务端当前 stable 生效版本下载链接"
-                          >
-                            <Input placeholder="留空自动使用 /api/v1/agent/apk-download/:id" />
-                          </Form.Item>
-                        </Col>
                       </Row>
 
-                      <Button type="primary" htmlType="submit" icon={<QrcodeOutlined />} loading={qrLoading} block>
+                      <Collapse
+                        size="small"
+                        style={{ marginBottom: 18, background: '#f8fafc' }}
+                        items={[
+                          {
+                            key: 'advanced',
+                            label: '高级覆写选项（签名校验值 / 自定义 APK 下载地址，通常留空自动读取）',
+                            children: (
+                              <Row gutter={16}>
+                                <Col xs={24} md={12}>
+                                  <Form.Item
+                                    name="signatureChecksum"
+                                    label="APK 签名校验值 (SIGNATURE_CHECKSUM)"
+                                    tooltip="留空则自动读取当前生效 APK 的签名校验值；可通过 scripts/generate-keystore 获取"
+                                    style={{ marginBottom: 0 }}
+                                  >
+                                    <Input
+                                      className="pm-mono"
+                                      placeholder="URL-safe Base64 SHA-256（可选覆盖）"
+                                    />
+                                  </Form.Item>
+                                </Col>
+                                <Col xs={24} md={12}>
+                                  <Form.Item
+                                    name="downloadUrl"
+                                    label="自定义 APK 下载地址"
+                                    tooltip="留空则自动使用服务端当前 stable 生效版本下载链接"
+                                    style={{ marginBottom: 0 }}
+                                  >
+                                    <Input placeholder="留空自动使用 /api/v1/agent/apk-download/:id" />
+                                  </Form.Item>
+                                </Col>
+                              </Row>
+                            ),
+                          },
+                        ]}
+                      />
+
+                      <Button
+                        type="primary"
+                        size="large"
+                        htmlType="submit"
+                        icon={<QrcodeOutlined />}
+                        loading={qrLoading}
+                        block
+                      >
                         生成 Android Enterprise 配机二维码
                       </Button>
                     </Form>
                   </ProCard>
                 </Col>
 
-                <Col xs={24} lg={12}>
+                <Col xs={24} xl={10}>
                   <ProCard title="扫码配机预览" bordered style={{ height: '100%' }}>
                     {qrResult ? (
                       <div style={{ textAlign: 'center' }}>
                         <div
                           style={{
                             display: 'inline-block',
-                            padding: 18,
+                            padding: 20,
                             background: '#fff',
                             border: '1px solid #e2e8f0',
-                            borderRadius: 12,
+                            borderRadius: 14,
                             boxShadow: '0 6px 20px rgba(15, 23, 42, 0.06)',
                           }}
                         >
-                          <QRCodeSVG value={qrResult.qrJson} size={240} level="M" />
+                          <QRCodeSVG value={qrResult.qrJson} size={252} level="M" />
                         </div>
                         <div style={{ marginTop: 14 }}>
                           <Alert
@@ -731,10 +925,11 @@ const ProvisionPage: React.FC = () => {
                             message="新机或恢复出厂设置后，在语言选择欢迎界面空白处连续点击 6 次即可唤起扫码器！"
                           />
                         </div>
-                        <div style={{ marginTop: 12, textAlign: 'left' }}>
-                          <Space style={{ marginBottom: 6 }}>
+                        <Divider style={{ margin: '14px 0 10px' }} />
+                        <div style={{ textAlign: 'left' }}>
+                          <Space style={{ marginBottom: 6, width: '100%', justifyContent: 'space-between' }}>
                             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                              Provisioning Payload JSON:
+                              Provisioning Payload JSON
                             </Typography.Text>
                             <Button
                               size="small"
@@ -748,11 +943,13 @@ const ProvisionPage: React.FC = () => {
                             className="pm-mono"
                             style={{
                               background: '#f8fafc',
+                              border: '1px solid #e2e8f0',
                               padding: 10,
-                              borderRadius: 6,
+                              borderRadius: 8,
                               fontSize: 11,
-                              maxHeight: 150,
+                              maxHeight: 160,
                               overflow: 'auto',
+                              margin: 0,
                             }}
                           >
                             {qrResult.qrJson}
@@ -760,41 +957,52 @@ const ProvisionPage: React.FC = () => {
                         </div>
                       </div>
                     ) : (
-                      <div style={{ textAlign: 'center', padding: '72px 24px', color: '#94a3b8' }}>
-                        <QrcodeOutlined style={{ fontSize: 48, marginBottom: 12 }} />
+                      <div style={{ textAlign: 'center', padding: '80px 24px', color: '#94a3b8' }}>
+                        <QrcodeOutlined style={{ fontSize: 52, marginBottom: 14 }} />
                         <div>在左侧填写 WiFi 与注册口令后点击生成标准企业配机二维码</div>
                       </div>
                     )}
                   </ProCard>
                 </Col>
-
-                <Col span={24}>
-                  <ProTable<API.EnrollmentToken>
-                    headerTitle="首次接入注册口令管理 (Enrollment Tokens)"
-                    actionRef={tokenActionRef}
-                    rowKey="id"
-                    search={false}
-                    toolBarRender={() => [
-                      <Button
-                        key="new"
-                        type="primary"
-                        icon={<PlusOutlined />}
-                        onClick={() => setTokenModalOpen(true)}
-                      >
-                        新建注册口令
-                      </Button>,
-                    ]}
-                    request={async () => {
-                      const list = await listEnrollmentTokens();
-                      const arr = Array.isArray(list) ? list : [];
-                      setTokens(arr);
-                      return { data: arr, success: true };
-                    }}
-                    columns={tokenColumns}
-                    pagination={false}
-                  />
-                </Col>
               </Row>
+            ),
+          },
+          {
+            key: 'tokens',
+            label: (
+              <Space size={6}>
+                <KeyOutlined />
+                <span>注册口令管理</span>
+                <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px' }}>
+                  {enabledTokenCount}
+                </Tag>
+              </Space>
+            ),
+            children: (
+              <ProTable<API.EnrollmentToken>
+                headerTitle="首次接入注册口令管理 (Enrollment Tokens)"
+                actionRef={tokenActionRef}
+                rowKey="id"
+                search={false}
+                toolBarRender={() => [
+                  <Button
+                    key="new"
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    onClick={() => setTokenModalOpen(true)}
+                  >
+                    新建注册口令
+                  </Button>,
+                ]}
+                request={async () => {
+                  const list = await listEnrollmentTokens();
+                  const arr = Array.isArray(list) ? list : [];
+                  setTokens(arr);
+                  return { data: arr, success: true };
+                }}
+                columns={tokenColumns}
+                pagination={false}
+              />
             ),
           },
         ]}
@@ -808,15 +1016,28 @@ const ProvisionPage: React.FC = () => {
         modalProps={{ destroyOnClose: true }}
         initialValues={{ maxUses: 100, enabled: true }}
         onFinish={async (values) => {
-          await createEnrollmentToken(values);
+          const created = await createEnrollmentToken(values);
           message.success('注册口令已创建');
           setTokenModalOpen(false);
           tokenActionRef.current?.reload();
-          loadMeta();
+          await loadMeta();
+          if (created?.token) {
+            if (activeTab === 'usb-provision' || !selectedToken) {
+              setSelectedToken(created.token);
+            }
+            if (activeTab === 'qr' || !qrForm.getFieldValue('enrollmentToken')) {
+              qrForm.setFieldValue('enrollmentToken', created.token);
+            }
+          }
           return true;
         }}
       >
-        <ProFormText name="name" label="口令名称" rules={[{ required: true }]} placeholder="如：华东直播组新机入库口令" />
+        <ProFormText
+          name="name"
+          label="口令名称"
+          rules={[{ required: true }]}
+          placeholder="如：华东直播组新机入库口令"
+        />
         <ProFormSelect
           name="groupId"
           label="默认绑定分组"

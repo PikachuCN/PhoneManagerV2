@@ -69,6 +69,42 @@ body,
   position: relative;
 }
 
+/* ================= 居中工作台弹窗（设备详情 / 双通道远控） ================= */
+.pm-workspace-modal .ant-modal-content {
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.pm-workspace-modal .ant-modal-header {
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #eef2f6;
+}
+
+.pm-workspace-modal-body {
+  max-height: calc(88vh - 110px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+  overscroll-behavior: contain;
+}
+
+.pm-workspace-modal-fullscreen {
+  max-width: 100vw !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  top: 0 !important;
+}
+
+.pm-workspace-modal-fullscreen .ant-modal-content {
+  border-radius: 0;
+  min-height: 100vh;
+}
+
+.pm-workspace-modal-fullscreen .pm-workspace-modal-body {
+  max-height: calc(100vh - 96px);
+}
+
 /* ================= 仿真手机平铺「设备墙」样式 ================= */
 @keyframes pmPulse {
   0% {

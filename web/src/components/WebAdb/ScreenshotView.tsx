@@ -1,6 +1,6 @@
 import { CameraOutlined, DownloadOutlined, ExpandOutlined } from '@ant-design/icons';
 import type { Adb } from '@yume-chan/adb';
-import { Alert, Button, Empty, Space, Spin, Tooltip, message } from 'antd';
+import { Alert, Button, Empty, Image, Space, Spin, Tooltip, message } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { formatBytes } from '@/utils/format';
 
@@ -14,6 +14,7 @@ const ScreenshotView: React.FC<Props> = ({ adb }) => {
   const [imgSize, setImgSize] = useState(0);
   const [capturedAt, setCapturedAt] = useState('');
   const [err, setErr] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   const capture = async () => {
     setLoading(true);
@@ -73,13 +74,13 @@ const ScreenshotView: React.FC<Props> = ({ adb }) => {
         <Button icon={<DownloadOutlined />} disabled={!imgUrl} onClick={download}>
           下载 PNG
         </Button>
-        <Tooltip title="新标签页打开原图">
+        <Tooltip title="弹窗放大预览原图（支持缩放与旋转）">
           <Button
             icon={<ExpandOutlined />}
             disabled={!imgUrl}
-            onClick={() => imgUrl && window.open(imgUrl, '_blank')}
+            onClick={() => imgUrl && setPreviewOpen(true)}
           >
-            原图查看
+            大图预览
           </Button>
         </Tooltip>
         {imgUrl && (
@@ -108,11 +109,14 @@ const ScreenshotView: React.FC<Props> = ({ adb }) => {
         {loading ? (
           <Spin size="large" tip="正在通过 ADB 抓取屏幕..." />
         ) : imgUrl ? (
-          <img
+          <Image
             src={imgUrl}
             alt="screenshot"
-            style={{ maxWidth: '100%', maxHeight: 680, objectFit: 'contain', cursor: 'zoom-in' }}
-            onClick={() => window.open(imgUrl, '_blank')}
+            style={{ maxWidth: '100%', maxHeight: 680, objectFit: 'contain', borderRadius: 6 }}
+            preview={{
+              visible: previewOpen,
+              onVisibleChange: (v) => setPreviewOpen(v),
+            }}
           />
         ) : (
           <Empty description="点击「立即截屏」抓取手机当前画面" />

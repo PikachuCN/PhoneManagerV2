@@ -5,7 +5,6 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { PageContainer, ProCard } from '@ant-design/pro-components';
-import { history } from '@umijs/max';
 import {
   Alert,
   Badge,
@@ -21,6 +20,7 @@ import {
   Typography,
 } from 'antd';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
 import { listDeviceLocations } from '@/services/device';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import { formatRelativeTime } from '@/utils/format';
@@ -43,6 +43,9 @@ const DeviceMapPage: React.FC = () => {
 
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<any>(null);
+  const { openDetail, workspaceModals } = useDeviceWorkspace(() => {
+    load();
+  });
 
   const load = async () => {
     setLoading(true);
@@ -275,7 +278,7 @@ const DeviceMapPage: React.FC = () => {
                     <Tag color={selectedDevice.isOnline ? 'green' : 'default'}>
                       {selectedDevice.isOnline ? '在线' : '离线'}
                     </Tag>
-                    <a onClick={() => history.push(`/devices/${selectedDevice.id}`)}>进入详情</a>
+                    <a onClick={() => openDetail(selectedDevice.id)}>查看详情</a>
                   </Space>
                 }
                 description={
@@ -322,7 +325,7 @@ const DeviceMapPage: React.FC = () => {
                       icon={<EyeOutlined />}
                       onClick={(e) => {
                         e.stopPropagation();
-                        history.push(`/devices/${d.id}`);
+                        openDetail(d.id);
                       }}
                     >
                       详情
@@ -355,6 +358,8 @@ const DeviceMapPage: React.FC = () => {
           </ProCard>
         </Col>
       </Row>
+
+      {workspaceModals}
     </PageContainer>
   );
 };

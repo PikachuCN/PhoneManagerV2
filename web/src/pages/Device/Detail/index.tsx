@@ -1,251 +1,40 @@
 import {
-  AppstoreOutlined,
   BellOutlined,
-  DatabaseOutlined,
-  DeleteOutlined,
   DesktopOutlined,
   EnvironmentOutlined,
   FileTextOutlined,
-  GlobalOutlined,
-  KeyOutlined,
-  LockOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
-  SyncOutlined,
-  WarningOutlined,
 } from '@ant-design/icons';
-import { PageContainer, ProCard } from '@ant-design/pro-components';
+import { PageContainer } from '@ant-design/pro-components';
 import { history, useAccess, useParams } from '@umijs/max';
-import {
-  Alert,
-  Badge,
-  Button,
-  Col,
-  Descriptions,
-  Drawer,
-  Empty,
-  Input,
-  Modal,
-  Progress,
-  Row,
-  Select,
-  Space,
-  Switch,
-  Table,
-  Tabs,
-  Tag,
-  Timeline,
-  Typography,
-  message,
-} from 'antd';
-import React, { useEffect, useState } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import {
-  getDeviceAppEvents,
-  getDeviceApps,
-  getDeviceById,
-  getDeviceLogs,
-  getDeviceStatusHistory,
-  getDeviceTraffic,
-  purgeDeviceData,
-  queryDeviceApps,
-  resetDeviceSecret,
-  sendDeviceCommand,
-  updateDevice,
-  updateEnterprisePolicy,
-} from '@/services/device';
-import {
-  copyText,
-  formatBytes,
-  formatRelativeTime,
-  formatSizeMB,
-  formatTime,
-  IP_RISK_COLOR,
-  MCMS_STATUS_MAP,
-} from '@/utils/format';
-
-function parsePolicy(raw: API.EnterprisePolicy | string | undefined): API.EnterprisePolicy {
-  if (!raw) return {};
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return {};
-    }
-  }
-  return raw;
-}
+import { Badge, Button, Space, Tag, message } from 'antd';
+import React, { useCallback, useState } from 'react';
+import DeviceDetailContent from '@/components/Device/DeviceDetailContent';
+import RemoteConsoleModal from '@/components/Device/RemoteConsoleModal';
+import { sendDeviceCommand } from '@/services/device';
+import { formatRelativeTime } from '@/utils/format';
 
 const DeviceDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const access = useAccess();
-  const [loading, setLoading] = useState(false);
   const [device, setDevice] = useState<API.Device | null>(null);
-  const [policy, setPolicy] = useState<API.EnterprisePolicy>({});
-  const [policySaving, setPolicySaving] = useState(false);
+  const [activeTab, setActiveTab] = useState('overview');
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [remoteOpen, setRemoteOpen] = useState(false);
 
-  const [historyList, setHistoryList] = useState<API.DeviceStatusSnapshot[]>([]);
-  const [trafficResp, setTrafficResp] = useState<API.DeviceTrafficResponse | null>(null);
-  const [apps, setApps] = useState<API.DeviceApp[]>([]);
-  const [appEvents, setAppEvents] = useState<API.DeviceAppEvent[]>([]);
-  const [appsLoading, setAppsLoading] = useState(false);
+  const handleDeviceLoaded = useCallback((dev: API.Device) => {
+    setDevice(dev);
+  }, []);
 
-  const [logDrawerOpen, setLogDrawerOpen] = useState(false);
-  const [logs, setLogs] = useState<API.DeviceLog[]>([]);
-  const [logLevel, setLogLevel] = useState<string>('');
-  const [logsLoading, setLogsLoading] = useState(false);
-
-  const [purgeConfirm, setPurgeConfirm] = useState('');
-  const [newSecret, setNewSecret] = useState<string>('');
-
-  const loadDetail = async () => {
+  const sendCmd = async (cmd: string, label: string) => {
     if (!id) return;
-    setLoading(true);
-    try {
-      const dev = await getDeviceById(id);
-      setDevice(dev);
-      setPolicy(parsePolicy(dev.enterprisePolicy));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadCharts = async () => {
-    if (!id) return;
-    const [hist, traf] = await Promise.all([
-      getDeviceStatusHistory(id, { hours: 48 }).catch(() => []),
-      getDeviceTraffic(id, { days: 30 }).catch(() => null),
-    ]);
-    setHistoryList(Array.isArray(hist) ? hist : []);
-    setTrafficResp(traf);
-  };
-
-  const loadApps = async () => {
-    if (!id) return;
-    setAppsLoading(true);
-    try {
-      const [a, e] = await Promise.all([
-        getDeviceApps(id).catch(() => []),
-        getDeviceAppEvents(id, { page: 1, pageSize: 50 }).catch(() => ({ list: [], total: 0 })),
-      ]);
-      setApps(Array.isArray(a) ? a : []);
-      setAppEvents(Array.isArray(e) ? e : e?.list || []);
-    } finally {
-      setAppsLoading(false);
-    }
-  };
-
-  const loadLogs = async (lvl = logLevel) => {
-    if (!id) return;
-    setLogsLoading(true);
-    try {
-      const res = await getDeviceLogs(id, { page: 1, pageSize: 100, level: lvl || undefined });
-      setLogs(Array.isArray(res) ? res : res?.list || []);
-    } finally {
-      setLogsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadDetail();
-    loadCharts();
-    loadApps();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
-
-  useEffect(() => {
-    if (!logDrawerOpen) return;
-    loadLogs();
-    const timer = window.setInterval(() => loadLogs(), 5000);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [logDrawerOpen, logLevel]);
-
-  const sendCmd = async (cmd: string, label: string, payload?: Record<string, any>) => {
-    if (!id) return;
-    await sendDeviceCommand(id, cmd, payload);
+    await sendDeviceCommand(id, cmd);
     message.success(`已下发「${label}」指令`);
   };
 
-  const handleTogglePolicy = async (key: keyof API.EnterprisePolicy, val: boolean) => {
-    if (!id) return;
-    const next = { ...policy, [key]: val };
-    setPolicySaving(true);
-    try {
-      await updateEnterprisePolicy(id, next);
-      setPolicy(next);
-      message.success('企业模式策略已下发');
-    } finally {
-      setPolicySaving(false);
-    }
-  };
-
-  const handlePurge = async () => {
-    if (!id) return;
-    if (purgeConfirm.trim() !== 'PURGE') {
-      message.error('请输入 PURGE 确认清理');
-      return;
-    }
-    await purgeDeviceData(id, 0);
-    message.success('该设备的历史遥测、日志与流量记录已清理');
-    setPurgeConfirm('');
-    loadCharts();
-  };
-
-  const handleRotateSecret = () => {
-    if (!id) return;
-    Modal.confirm({
-      title: '确认重新签发该设备的一机一密密钥？',
-      content: '签发后旧密钥立即失效，在线 Agent 需重新通过配机或注入新密钥重连。',
-      okButtonProps: { danger: true },
-      onOk: async () => {
-        const res = await resetDeviceSecret(id);
-        setNewSecret(res.deviceSecret);
-        message.success('已签发新的设备密钥');
-      },
-    });
-  };
-
-  const mcmsMeta = MCMS_STATUS_MAP[device?.mcmsAssetStatus || ''] || {
-    text: device?.mcmsAssetStatus || '未同步',
-    color: 'default',
-  };
-
-  const securityScore = (() => {
-    let score = 100;
-    if (device?.rootLikely) score -= 40;
-    if (device?.screenLockSecure === false) score -= 15;
-    if (device?.vpnActive) score -= 10;
-    return Math.max(0, score);
-  })();
-
-  const statusChartData = historyList.map((h) => ({
-    time: formatTime(h.reportTime, 'MM-DD HH:mm'),
-    battery: h.batteryLevel,
-    signal: h.signalStrength ?? 0,
-    memUsed: h.memoryUsedMb ?? 0,
-  }));
-
-  const trafficChartData = (trafficResp?.daily || []).map((t) => ({
-    date: t.date?.slice(5) || t.date,
-    proxyMB: Number((((t.proxyTxBytes || 0) + (t.proxyRxBytes || 0)) / 1024 / 1024).toFixed(2)),
-    systemMB: Number((((t.apkDownloadBytes || 0) + (t.logUploadBytes || 0)) / 1024 / 1024).toFixed(2)),
-  }));
-
   return (
     <PageContainer
-      loading={loading}
       onBack={() => history.push('/devices/list')}
       title={
         <Space>
@@ -267,10 +56,16 @@ const DeviceDetailPage: React.FC = () => {
         </span>
       }
       extra={[
-        <Button key="refresh" icon={<ReloadOutlined />} onClick={loadDetail}>
+        <Button key="refresh" icon={<ReloadOutlined />} onClick={() => setRefreshKey((k) => k + 1)}>
           刷新
         </Button>,
-        <Button key="logs" icon={<FileTextOutlined />} onClick={() => setLogDrawerOpen(true)}>
+        <Button
+          key="logs"
+          icon={<FileTextOutlined />}
+          type={activeTab === 'logs' ? 'primary' : 'default'}
+          ghost={activeTab === 'logs'}
+          onClick={() => setActiveTab('logs')}
+        >
           实时日志
         </Button>,
         <Button key="ring" icon={<BellOutlined />} onClick={() => sendCmd('ring', '响铃找机')}>
@@ -284,533 +79,28 @@ const DeviceDetailPage: React.FC = () => {
             key="remote"
             type="primary"
             icon={<DesktopOutlined />}
-            onClick={() => history.push(`/devices/${id}/remote`)}
+            onClick={() => setRemoteOpen(true)}
           >
-            进入远程控制台
+            远程控制台
           </Button>
         ),
       ]}
     >
-      <Tabs
-        defaultActiveKey="overview"
-        items={[
-          {
-            key: 'overview',
-            label: '档案、合规与企业策略',
-            children: (
-              <Row gutter={[16, 16]}>
-                <Col xs={24} lg={16}>
-                  <ProCard title="设备硬件与网络档案" bordered style={{ marginBottom: 16 }}>
-                    <Descriptions column={{ xs: 1, sm: 2, md: 3 }} size="small" bordered>
-                      <Descriptions.Item label="市场名称 / 型号">
-                        {device?.marketName || `${device?.brand || ''} ${device?.model || ''}`.trim() || '-'}
-                      </Descriptions.Item>
-                      <Descriptions.Item label="所属分组">{device?.groupName || '未分组'}</Descriptions.Item>
-                      <Descriptions.Item label="Android / SDK">
-                        {device?.androidVersion || '-'} (API {device?.sdkInt || '-'})
-                      </Descriptions.Item>
-                      <Descriptions.Item label="IMEI (卡1)">
-                        <span className="pm-mono">{device?.imei || '-'}</span>
-                      </Descriptions.Item>
-                      <Descriptions.Item label="IMEI (卡2)">
-                        <span className="pm-mono">{device?.imei2 || '-'}</span>
-                      </Descriptions.Item>
-                      <Descriptions.Item label="序列号 (SN)">
-                        <span className="pm-mono">{device?.serialNumber || '-'}</span>
-                      </Descriptions.Item>
-                      <Descriptions.Item label="手机号 / 运营商">
-                        {device?.phoneNumber || '-'} ({device?.carrier || '-'})
-                      </Descriptions.Item>
-                      <Descriptions.Item label="RAM / ROM">
-                        {formatSizeMB(device?.totalRamMb)} /{' '}
-                        {device?.totalStorageGb ? `${device.totalStorageGb} GB` : '-'}
-                      </Descriptions.Item>
-                      <Descriptions.Item label="Agent 版本 / 升级通道">
-                        <Space size={6}>
-                          <span>v{device?.agentVersionName || '-'}</span>
-                          <Select
-                            size="small"
-                            style={{ width: 112 }}
-                            value={device?.agentChannel || 'stable'}
-                            disabled={!access.canEditDevice}
-                            onChange={async (ch) => {
-                              if (!id) return;
-                              await updateDevice(id, { agentChannel: ch });
-                              message.success(`OTA 通道已切换为 ${ch}`);
-                              loadDetail();
-                            }}
-                            options={[
-                              { label: 'stable 通道', value: 'stable' },
-                              { label: 'beta 通道', value: 'beta' },
-                              { label: 'manual 熔断/手动', value: 'manual' },
-                            ]}
-                          />
-                        </Space>
-                      </Descriptions.Item>
-                      <Descriptions.Item label="本地 WiFi / IP">
-                        {device?.wifiSsid || '-'} ({device?.localIp || '-'})
-                      </Descriptions.Item>
-                      <Descriptions.Item label="远程 WebADB / 无障碍">
-                        <Space size={4}>
-                          <Tag color={device?.adbdListening ? 'blue' : 'default'}>
-                            ADB:{device?.adbdPort || 5555}
-                          </Tag>
-                          <Tag color={device?.accessibilityEnabled ? 'green' : 'warning'}>
-                            无障碍:{device?.accessibilityEnabled ? '已启用' : '未启用'}
-                          </Tag>
-                        </Space>
-                      </Descriptions.Item>
-                      <Descriptions.Item label="电池 / 温度">
-                        {device?.batteryLevel != null ? `${device.batteryLevel}%` : '-'}
-                        {device?.isCharging ? ' (充电中)' : ''}
-                        {device?.batteryTemp ? ` · ${device.batteryTemp.toFixed(1)}°C` : ''}
-                      </Descriptions.Item>
-                      <Descriptions.Item label="最新定位" span={3}>
-                        {device?.locationAddress ||
-                          (device?.latitude && device?.longitude
-                            ? `${device.latitude}, ${device.longitude}`
-                            : '暂无定位记录')}
-                      </Descriptions.Item>
-                    </Descriptions>
-                  </ProCard>
+      {id && (
+        <DeviceDetailContent
+          deviceId={id}
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          refreshKey={refreshKey}
+          onDeviceLoaded={handleDeviceLoaded}
+        />
+      )}
 
-                  <ProCard
-                    title={
-                      <Space>
-                        <GlobalOutlined style={{ color: '#0284c7' }} />
-                        <span>出口 IP 与风险画像</span>
-                      </Space>
-                    }
-                    bordered
-                    extra={
-                      <Button size="small" onClick={() => sendCmd('refresh_ip', '刷新公网IP')}>
-                        重新探测 IP
-                      </Button>
-                    }
-                  >
-                    <Descriptions column={3} size="small" bordered>
-                      <Descriptions.Item label="公网出口 IP">
-                        <span className="pm-mono">{device?.publicIp || '-'}</span>
-                      </Descriptions.Item>
-                      <Descriptions.Item label="归属地 / 运营商">
-                        {[device?.publicIpLocation, device?.publicIpIsp].filter(Boolean).join(' · ') || '-'}
-                      </Descriptions.Item>
-                      <Descriptions.Item label="风险评级">
-                        <Tag color={IP_RISK_COLOR[device?.publicIpRiskLevel || 'unknown'] || 'default'}>
-                          {device?.publicIpRiskLevel || '待评估'}
-                          {device?.publicIpRiskScore != null ? ` (${device.publicIpRiskScore}分)` : ''}
-                        </Tag>
-                      </Descriptions.Item>
-                      <Descriptions.Item label="近30天代理流量" span={2}>
-                        {formatBytes(trafficResp?.summary?.proxyBytes ?? 0)}（系统开销:{' '}
-                        {formatBytes(trafficResp?.summary?.systemBytes ?? 0)}）
-                      </Descriptions.Item>
-                      <Descriptions.Item label="专属 SOCKS5 端口">
-                        {device?.proxyPort ? (
-                          <Tag color={device.proxyPortEnabled ? 'green' : 'default'}>:{device.proxyPort}</Tag>
-                        ) : (
-                          '未分配'
-                        )}
-                      </Descriptions.Item>
-                    </Descriptions>
-                  </ProCard>
-                </Col>
-
-                <Col xs={24} lg={8}>
-                  <ProCard
-                    title={
-                      <Space>
-                        <DatabaseOutlined style={{ color: '#1677ff' }} />
-                        <span>MCMS V5 资产台账</span>
-                      </Space>
-                    }
-                    bordered
-                    style={{ marginBottom: 16 }}
-                  >
-                    {device?.mcmsAssetCode ? (
-                      <Descriptions column={1} size="small">
-                        <Descriptions.Item label="资产编号">
-                          <Tag color="geekblue" className="pm-mono">
-                            {device.mcmsAssetCode}
-                          </Tag>
-                        </Descriptions.Item>
-                        <Descriptions.Item label="台账状态">
-                          <Tag color={mcmsMeta.color}>{mcmsMeta.text}</Tag>
-                        </Descriptions.Item>
-                        <Descriptions.Item label="当前保管人">
-                          {device.mcmsCustodianName || '-'}
-                        </Descriptions.Item>
-                        <Descriptions.Item label="存放位置">{device.mcmsLocation || '-'}</Descriptions.Item>
-                        <Descriptions.Item label="最近同步">
-                          {formatTime(device.mcmsSyncedAt)}
-                        </Descriptions.Item>
-                      </Descriptions>
-                    ) : (
-                      <Empty
-                        image={Empty.PRESENTED_IMAGE_SIMPLE}
-                        description="尚未匹配到 MCMS V5 手机台账（按 IMEI/SN 自动关联）"
-                      />
-                    )}
-                  </ProCard>
-
-                  <ProCard
-                    title={
-                      <Space>
-                        <SafetyCertificateOutlined style={{ color: '#16a34a' }} />
-                        <span>安全合规审计</span>
-                      </Space>
-                    }
-                    bordered
-                    style={{ marginBottom: 16 }}
-                  >
-                    <div style={{ marginBottom: 12 }}>
-                      <Progress
-                        percent={securityScore}
-                        status={securityScore >= 80 ? 'success' : 'exception'}
-                        format={(p) => `合规分 ${p}`}
-                      />
-                    </div>
-                    <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span>Root 检测</span>
-                        <Tag color={device?.rootLikely ? 'red' : 'green'}>
-                          {device?.rootLikely ? '疑似已 Root' : '未 Root'}
-                        </Tag>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span>锁屏密码保护</span>
-                        <Tag color={device?.screenLockSecure ? 'green' : 'warning'}>
-                          {device?.screenLockSecure ? '已开启' : '未开启/未知'}
-                        </Tag>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span>ADB / VPN 状态</span>
-                        <Space size={4}>
-                          <Tag color={device?.adbEnabled ? 'blue' : 'default'}>
-                            ADB:{device?.adbEnabled ? '开' : '关'}
-                          </Tag>
-                          <Tag color={device?.vpnActive ? 'orange' : 'default'}>
-                            VPN:{device?.vpnActive ? '开' : '关'}
-                          </Tag>
-                        </Space>
-                      </div>
-                    </Space>
-                  </ProCard>
-
-                  <ProCard
-                    title="企业模式策略面板 (Device Owner)"
-                    bordered
-                    extra={
-                      device?.isEnterpriseMode ? (
-                        <Tag color="purple">已激活</Tag>
-                      ) : (
-                        <Tag color="default">未激活</Tag>
-                      )
-                    }
-                  >
-                    {!device?.isEnterpriseMode && (
-                      <Alert
-                        type="info"
-                        showIcon
-                        style={{ marginBottom: 12 }}
-                        message="当前为标准托管模式。新购手机可通过「新机配机中心」扫码或 USB 启用 Device Owner 后解锁系统级防卸载策略。"
-                      />
-                    )}
-                    <Space direction="vertical" style={{ width: '100%' }} size={10}>
-                      {[
-                        { key: 'uninstallBlocked', label: '禁止卸载 Agent 客户端' },
-                        { key: 'disallowFactoryReset', label: '禁止恢复出厂设置' },
-                        { key: 'disallowInstallUnknownSources', label: '禁止安装未知来源应用' },
-                        { key: 'disallowAppsControl', label: '禁止强行停止/清除数据' },
-                        { key: 'stayOnWhilePluggedIn', label: '充电时保持屏幕常亮' },
-                      ].map((item) => (
-                        <div
-                          key={item.key}
-                          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-                        >
-                          <span>{item.label}</span>
-                          <Switch
-                            checked={Boolean(policy[item.key])}
-                            loading={policySaving}
-                            disabled={!device?.isEnterpriseMode || !access.can('device:enterprise:policy')}
-                            onChange={(v) => handleTogglePolicy(item.key, v)}
-                          />
-                        </div>
-                      ))}
-                      <Button
-                        block
-                        danger
-                        icon={<LockOutlined />}
-                        disabled={!device?.isEnterpriseMode || !access.can('device:enterprise:policy')}
-                        onClick={() => sendCmd('lock_screen', '远程立即锁屏')}
-                      >
-                        企业特权：远程立即锁屏
-                      </Button>
-                    </Space>
-                  </ProCard>
-                </Col>
-              </Row>
-            ),
-          },
-          {
-            key: 'telemetry',
-            label: '电量、信号与流量趋势',
-            children: (
-              <Row gutter={[16, 16]}>
-                <Col span={24}>
-                  <ProCard title="电量与已用内存 (MB) 趋势" bordered>
-                    {statusChartData.length > 0 ? (
-                      <div style={{ width: '100%', height: 280 }}>
-                        <ResponsiveContainer>
-                          <LineChart data={statusChartData}>
-                            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                            <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                            <YAxis />
-                            <Tooltip />
-                            <Legend />
-                            <Line type="monotone" dataKey="battery" name="电量 (%)" stroke="#16a34a" strokeWidth={2} dot={false} />
-                            <Line type="monotone" dataKey="memUsed" name="内存占用 (MB)" stroke="#7c3aed" strokeWidth={2} dot={false} />
-                          </LineChart>
-                        </ResponsiveContainer>
-                      </div>
-                    ) : (
-                      <Empty description="暂无时序遥测快照" />
-                    )}
-                  </ProCard>
-                </Col>
-                <Col span={24}>
-                  <ProCard title="近 30 天单机流量拆分 (MB)" bordered>
-                    {trafficChartData.length > 0 ? (
-                      <div style={{ width: '100%', height: 280 }}>
-                        <ResponsiveContainer>
-                          <BarChart data={trafficChartData}>
-                            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                            <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-                            <YAxis />
-                            <Tooltip />
-                            <Legend />
-                            <Bar dataKey="proxyMB" name="4G 代理流量 (MB)" fill="#1677ff" radius={[4, 4, 0, 0]} />
-                            <Bar dataKey="systemMB" name="系统开销 (MB)" fill="#10b981" radius={[4, 4, 0, 0]} />
-                          </BarChart>
-                        </ResponsiveContainer>
-                      </div>
-                    ) : (
-                      <Empty description="暂无流量统计记录" />
-                    )}
-                  </ProCard>
-                </Col>
-              </Row>
-            ),
-          },
-          {
-            key: 'apps',
-            label: (
-              <Space size={4}>
-                <AppstoreOutlined />
-                <span>已安装应用与审计 ({apps.length})</span>
-              </Space>
-            ),
-            children: (
-              <Row gutter={[16, 16]}>
-                <Col xs={24} lg={15}>
-                  <ProCard
-                    title="已安装应用清单"
-                    bordered
-                    extra={
-                      <Space>
-                        <Button
-                          size="small"
-                          type="primary"
-                          icon={<SyncOutlined />}
-                          onClick={async () => {
-                            if (!id) return;
-                            await queryDeviceApps(id);
-                            message.success('已向设备下发「立即拉取应用清单」指令');
-                            window.setTimeout(loadApps, 2000);
-                          }}
-                        >
-                          立即拉取
-                        </Button>
-                        <Button size="small" icon={<ReloadOutlined />} onClick={loadApps}>
-                          刷新
-                        </Button>
-                      </Space>
-                    }
-                  >
-                    <Table
-                      rowKey="packageName"
-                      loading={appsLoading}
-                      dataSource={apps}
-                      size="small"
-                      pagination={{ pageSize: 15 }}
-                      columns={[
-                        { title: '应用名', dataIndex: 'appName', width: 160 },
-                        {
-                          title: '包名',
-                          dataIndex: 'packageName',
-                          render: (v) => <span className="pm-mono" style={{ fontSize: 12 }}>{v}</span>,
-                        },
-                        { title: '版本', dataIndex: 'versionName', width: 110 },
-                        {
-                          title: '类型',
-                          dataIndex: 'isSystem',
-                          width: 80,
-                          render: (v) => (v ? <Tag>系统</Tag> : <Tag color="blue">第三方</Tag>),
-                        },
-                      ]}
-                    />
-                  </ProCard>
-                </Col>
-                <Col xs={24} lg={9}>
-                  <ProCard title="应用安装 / 卸载审计时间线" bordered>
-                    {appEvents.length > 0 ? (
-                      <Timeline
-                        items={appEvents.slice(0, 30).map((ev) => ({
-                          color:
-                            ev.eventType === 'installed'
-                              ? 'green'
-                              : ev.eventType === 'uninstalled'
-                              ? 'red'
-                              : 'blue',
-                          children: (
-                            <div style={{ fontSize: 12 }}>
-                              <Space size={6}>
-                                <Tag
-                                  color={
-                                    ev.eventType === 'installed'
-                                      ? 'green'
-                                      : ev.eventType === 'uninstalled'
-                                      ? 'red'
-                                      : 'blue'
-                                  }
-                                >
-                                  {ev.eventType === 'installed'
-                                    ? '新装'
-                                    : ev.eventType === 'uninstalled'
-                                    ? '卸载'
-                                    : '更新'}
-                                </Tag>
-                                <b>{ev.appName || ev.packageName}</b>
-                              </Space>
-                              <div className="pm-mono" style={{ color: '#64748b' }}>
-                                {ev.packageName}
-                              </div>
-                              <div style={{ color: '#94a3b8' }}>
-                                {ev.oldVersionName ? `${ev.oldVersionName} → ` : ''}
-                                {ev.newVersionName || ''} · {formatTime(ev.eventTime)}
-                              </div>
-                            </div>
-                          ),
-                        }))}
-                      />
-                    ) : (
-                      <Empty description="暂无应用变更记录" />
-                    )}
-                  </ProCard>
-                </Col>
-              </Row>
-            ),
-          },
-          {
-            key: 'danger',
-            label: (
-              <span style={{ color: '#ef4444' }}>
-                <WarningOutlined /> 危险操作
-              </span>
-            ),
-            children: (
-              <Row gutter={[16, 16]}>
-                <Col xs={24} md={12}>
-                  <ProCard title="按设备清理历史数据" bordered>
-                    <Alert
-                      type="warning"
-                      showIcon
-                      style={{ marginBottom: 14 }}
-                      message="此操作将永久删除该设备的历史遥测快照、设备日志与应用变更流水，但保留设备档案本身。"
-                    />
-                    <Space.Compact style={{ width: '100%' }}>
-                      <Input
-                        placeholder="请输入 PURGE 确认"
-                        value={purgeConfirm}
-                        onChange={(e) => setPurgeConfirm(e.target.value)}
-                      />
-                      <Button danger icon={<DeleteOutlined />} onClick={handlePurge}>
-                        清理历史数据
-                      </Button>
-                    </Space.Compact>
-                  </ProCard>
-                </Col>
-                <Col xs={24} md={12}>
-                  <ProCard title="重新签发一机一密 DeviceSecret" bordered>
-                    <Alert
-                      type="error"
-                      showIcon
-                      style={{ marginBottom: 14 }}
-                      message="若怀疑设备凭据泄漏，可立即轮换密钥并踢断当前隧道会话。"
-                    />
-                    <Button danger icon={<KeyOutlined />} onClick={handleRotateSecret}>
-                      重新签发设备密钥
-                    </Button>
-                    {newSecret && (
-                      <Alert
-                        type="success"
-                        style={{ marginTop: 12 }}
-                        message="新密钥（仅展示一次，请妥善保存）"
-                        description={
-                          <Space>
-                            <Typography.Text code>{newSecret}</Typography.Text>
-                            <Button size="small" onClick={() => copyText(newSecret)}>
-                              复制
-                            </Button>
-                          </Space>
-                        }
-                      />
-                    )}
-                  </ProCard>
-                </Col>
-              </Row>
-            ),
-          },
-        ]}
+      <RemoteConsoleModal
+        deviceId={id || null}
+        open={remoteOpen}
+        onClose={() => setRemoteOpen(false)}
       />
-
-      <Drawer
-        title={`设备实时运行日志 — ${device?.name || ''}`}
-        open={logDrawerOpen}
-        onClose={() => setLogDrawerOpen(false)}
-        width={760}
-        extra={
-          <Space>
-            <Select
-              size="small"
-              style={{ width: 110 }}
-              value={logLevel}
-              onChange={setLogLevel}
-              options={[
-                { label: '全部级别', value: '' },
-                { label: 'ERROR', value: 'ERROR' },
-                { label: 'WARN', value: 'WARN' },
-                { label: 'INFO', value: 'INFO' },
-                { label: 'DEBUG', value: 'DEBUG' },
-              ]}
-            />
-            <Button size="small" icon={<ReloadOutlined />} loading={logsLoading} onClick={() => loadLogs()}>
-              刷新
-            </Button>
-          </Space>
-        }
-      >
-        <div className="pm-terminal" style={{ height: 'calc(100vh - 120px)' }}>
-          {logs.length === 0
-            ? '暂无客户端上报日志...'
-            : logs
-                .map(
-                  (l) =>
-                    `[${formatTime(l.logTime, 'MM-DD HH:mm:ss')}] [${l.level}] ${l.tag ? `[${l.tag}] ` : ''}${l.message}`,
-                )
-                .join('\n')}
-        </div>
-      </Drawer>
     </PageContainer>
   );
 };

@@ -38,6 +38,7 @@ import {
   message,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
+import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
 import { listDevices } from '@/services/device';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
@@ -61,6 +62,9 @@ const NETWORK_POLICY_OPTIONS = [
 const ProxyEndpointsPage: React.FC = () => {
   const access = useAccess();
   const actionRef = React.useRef<ActionType>();
+  const { openDetail, workspaceModals } = useDeviceWorkspace(() => {
+    actionRef.current?.reload();
+  });
   const [overview, setOverview] = useState<API.ProxyOverview | null>(null);
   const [accounts, setAccounts] = useState<API.ProxyAccount[]>([]);
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
@@ -158,7 +162,9 @@ const ProxyEndpointsPage: React.FC = () => {
         <div>
           <Space size={6}>
             <Badge status={r.isOnline ? 'success' : 'default'} />
-            <b>{r.deviceName || `设备 #${r.deviceId}`}</b>
+            <a style={{ fontWeight: 600 }} onClick={() => openDetail(r.deviceId)}>
+              {r.deviceName || `设备 #${r.deviceId}`}
+            </a>
           </Space>
           <div style={{ fontSize: 12, color: '#64748b' }}>
             {r.assetCode && <Tag color="geekblue">{r.assetCode}</Tag>}
@@ -541,6 +547,8 @@ const ProxyEndpointsPage: React.FC = () => {
         <ProFormSwitch name="authRequired" label="要求账密" colProps={{ span: 6 }} />
         <ProFormSwitch name="enabled" label="启用端口" colProps={{ span: 6 }} />
       </ModalForm>
+
+      {workspaceModals}
     </PageContainer>
   );
 };

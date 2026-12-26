@@ -39,6 +39,7 @@ import {
   message,
 } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
+import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
 import {
   deleteDevice,
   getDeviceById,
@@ -56,6 +57,9 @@ import { formatRelativeTime, MCMS_STATUS_MAP } from '@/utils/format';
 const DeviceListPage: React.FC = () => {
   const access = useAccess();
   const actionRef = useRef<ActionType>();
+  const { openDetail, openRemote, workspaceModals } = useDeviceWorkspace(() => {
+    actionRef.current?.reload();
+  });
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
   const [duplicates, setDuplicates] = useState<API.DuplicateGroup[]>([]);
   const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
@@ -175,7 +179,7 @@ const DeviceListPage: React.FC = () => {
         <div>
           <Space size={6}>
             <Badge status={r.isOnline ? 'success' : 'default'} />
-            <a style={{ fontWeight: 600 }} onClick={() => history.push(`/devices/${r.id}`)}>
+            <a style={{ fontWeight: 600 }} onClick={() => openDetail(r.id)}>
               {r.name || r.marketName || r.model || `设备 #${r.id}`}
             </a>
             {r.isEnterpriseMode && (
@@ -343,7 +347,7 @@ const DeviceListPage: React.FC = () => {
           type="link"
           size="small"
           icon={<EyeOutlined />}
-          onClick={() => history.push(`/devices/${r.id}`)}
+          onClick={() => openDetail(r.id)}
         >
           详情
         </Button>,
@@ -353,7 +357,7 @@ const DeviceListPage: React.FC = () => {
             type="link"
             size="small"
             icon={<DesktopOutlined />}
-            onClick={() => history.push(`/devices/${r.id}/remote`)}
+            onClick={() => openRemote(r.id)}
           >
             远控
           </Button>
@@ -669,6 +673,8 @@ const DeviceListPage: React.FC = () => {
           />
         ))}
       </Modal>
+
+      {workspaceModals}
     </PageContainer>
   );
 };
