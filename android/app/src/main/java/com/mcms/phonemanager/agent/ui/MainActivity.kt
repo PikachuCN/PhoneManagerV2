@@ -10,13 +10,16 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.roundToInt
 import com.mcms.phonemanager.agent.R
 import com.mcms.phonemanager.agent.core.AgentConfig
 import com.mcms.phonemanager.agent.core.CoreManageService
@@ -38,6 +41,7 @@ import com.mcms.phonemanager.agent.tunnel.TunnelClient
  */
 class MainActivity : Activity() {
 
+    private lateinit var svMainRoot: ScrollView
     private lateinit var tvDeviceTitle: TextView
     private lateinit var tvDeviceSubtitle: TextView
     private lateinit var viewStatusDot: View
@@ -71,10 +75,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureLightStatusBar()
+        configureEdgeToEdgeAndSystemBars()
         setContentView(R.layout.activity_main)
 
         bindViews()
+        applySafeWindowInsets()
         handleEnterpriseProvisioningIntent(intent)
         setupInteractions()
         requestEssentialPermissionsIfNeeded()
@@ -100,25 +105,118 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+
+    private fun readFallbackStatusBarHeightPx(): Int {
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) resources.getDimensionPixelSize(resId) else dp(24)
+    }
+
     @Suppress("DEPRECATION")
-    private fun configureLightStatusBar() {
+    private fun configureEdgeToEdgeAndSystemBars() {
         try {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                window.statusBarColor = Color.parseColor("#F4F6FA")
-            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false)
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    window.statusBarColor = Color.TRANSPARENT
+                    window.navigationBarColor = Color.TRANSPARENT
+                }
                 window.insetsController?.setSystemBarsAppearance(
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
-                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
                 )
             } else {
-                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                window.statusBarColor = Color.TRANSPARENT
+                window.navigationBarColor = Color.parseColor("#F4F6FA")
+                var flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                }
+                window.decorView.systemUiVisibility = flags
             }
         } catch (_: Exception) {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun applySafeWindowInsets() {
+        val extraHorizontalPx = dp(20)
+        val extraTopPx = dp(20)
+        val extraBottomPx = dp(28)
+        val fallbackTopPx = readFallbackStatusBarHeightPx()
+
+        // Apply sensible initial safe padding immediately before first insets callback arrives.
+        svMainRoot.setPadding(
+            extraHorizontalPx,
+            fallbackTopPx + extraTopPx,
+            extraHorizontalPx,
+            extraBottomPx
+        )
+
+        svMainRoot.setOnApplyWindowInsetsListener { view, insets ->
+            val padding = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val sys = insets.getInsets(WindowInsets.Type.systemBars())
+                val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                SafeInsetsCalculator.compute(
+                    systemBarTop = sys.top,
+                    cutoutTop = cutout.top,
+                    systemBarBottom = sys.bottom,
+                    imeBottom = ime.bottom,
+                    cutoutBottom = cutout.bottom,
+                    systemBarLeft = sys.left,
+                    cutoutLeft = cutout.left,
+                    systemBarRight = sys.right,
+                    cutoutRight = cutout.right,
+                    fallbackStatusBarTop = fallbackTopPx,
+                    extraHorizontalPx = extraHorizontalPx,
+                    extraTopPx = extraTopPx,
+                    extraBottomPx = extraBottomPx
+                )
+            } else {
+                val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    insets.displayCutout
+                } else {
+                    null
+                }
+                SafeInsetsCalculator.compute(
+                    systemBarTop = insets.systemWindowInsetTop,
+                    cutoutTop = cutout?.safeInsetTop ?: 0,
+                    systemBarBottom = insets.systemWindowInsetBottom,
+                    imeBottom = 0,
+                    cutoutBottom = cutout?.safeInsetBottom ?: 0,
+                    systemBarLeft = insets.systemWindowInsetLeft,
+                    cutoutLeft = cutout?.safeInsetLeft ?: 0,
+                    systemBarRight = insets.systemWindowInsetRight,
+                    cutoutRight = cutout?.safeInsetRight ?: 0,
+                    fallbackStatusBarTop = fallbackTopPx,
+                    extraHorizontalPx = extraHorizontalPx,
+                    extraTopPx = extraTopPx,
+                    extraBottomPx = extraBottomPx
+                )
+            }
+            view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+            insets
+        }
+        svMainRoot.requestApplyInsets()
+    }
+
     private fun bindViews() {
+        svMainRoot = findViewById(R.id.sv_main_root)
         tvDeviceTitle = findViewById(R.id.tv_device_title)
         tvDeviceSubtitle = findViewById(R.id.tv_device_subtitle)
         viewStatusDot = findViewById(R.id.view_status_dot)
@@ -364,12 +462,12 @@ class MainActivity : Activity() {
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 24, 40, 12)
+            setPadding(dp(20), dp(14), dp(20), dp(8))
         }
 
         val actionBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 16)
+            setPadding(0, 0, 0, dp(10))
         }
 
         var parentDialog: AlertDialog? = null
@@ -403,7 +501,7 @@ class MainActivity : Activity() {
                 }
             }
             val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = 12
+                marginStart = dp(8)
             }
             actionBar.addView(btnFallbackNow, lp)
         }
@@ -446,7 +544,7 @@ class MainActivity : Activity() {
     private fun showSwitchServerWithFallbackDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 32, 48, 16)
+            setPadding(dp(22), dp(16), dp(22), dp(8))
         }
         val inputUrl = EditText(this).apply {
             hint = "新服务器地址 (如 https://pm-new.example.com)"
@@ -461,7 +559,7 @@ class MainActivity : Activity() {
             text = "提示：原已连通的服务器地址与密钥会自动保存在备用槽，若新地址连续 5 次连接失败将自动回退原服务器。"
             textSize = 12f
             setTextColor(Color.parseColor("#6B7280"))
-            setPadding(0, 16, 0, 0)
+            setPadding(0, dp(10), 0, 0)
         }
         layout.addView(inputUrl)
         layout.addView(inputToken)
