@@ -1,0 +1,544 @@
+package api
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/phonemanager/phonemanager-server/internal/auth"
+	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/ota"
+)
+
+// ======================== OTA Releases ========================
+
+func (s *Server) handleListOtaReleases(c *gin.Context) {
+	var list []model.ApkRelease
+	q := s.db.Model(&model.ApkRelease{})
+	if ch := strings.TrimSpace(c.Query("channel")); ch != "" {
+		q = q.Where("channel = ?", ch)
+	}
+	q.Order("id DESC").Find(&list)
+	OK(c, list)
+}
+
+func (s *Server) handleUploadOtaRelease(c *gin.Context) {
+	ua := getUserAccess(c)
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		BadRequest(c, "请上传 APK 文件 (field=file)")
+		return
+	}
+	defer file.Close()
+
+	channel := strings.TrimSpace(c.PostForm("channel"))
+	fallbackPkg := strings.TrimSpace(c.PostForm("packageName"))
+	fallbackVerName := strings.TrimSpace(c.PostForm("versionName"))
+	fallbackVerCode, _ := strconv.Atoi(strings.TrimSpace(c.PostForm("versionCode")))
+	notes := strings.TrimSpace(c.PostForm("releaseNotes"))
+	sigChecksum := strings.TrimSpace(c.PostForm("signatureChecksum"))
+
+	rel, err := s.otaSvc.SaveUploadedAPK(header.Filename, file, channel, fallbackPkg, fallbackVerName, fallbackVerCode, notes, sigChecksum, ua.User.Username)
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+	OK(c, rel)
+}
+
+func (s *Server) handleDeleteOtaRelease(c *gin.Context) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的版本 ID")
+		return
+	}
+	var rel model.ApkRelease
+	if err := s.db.First(&rel, id).Error; err != nil {
+		NotFound(c, "版本不存在")
+		return
+	}
+	if rel.FilePath != "" {
+		_ = os.Remove(rel.FilePath)
+	}
+	s.db.Delete(&model.ApkRelease{}, id)
+	OKMsg(c, "已删除 APK 版本", nil)
+}
+
+func (s *Server) handleActivateOtaRelease(c *gin.Context) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的版本 ID")
+		return
+	}
+	rel, err := s.otaSvc.ActivateRelease(id)
+	if err != nil {
+		NotFound(c, "激活失败: "+err.Error())
+		return
+	}
+	OK(c, rel)
+}
+
+func (s *Server) handleSyncGitHubReleases(c *gin.Context) {
+	ua := getUserAccess(c)
+	var req struct {
+		Repo    string `json:"repo"`
+		Token   string `json:"token"`
+		Channel string `json:"channel"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	repo := strings.TrimSpace(req.Repo)
+	if repo == "" {
+		repo = s.cfg.GitHub.Repo
+	}
+	if repo == "" {
+		var setting model.SystemSetting
+		if err := s.db.Where(model.SystemSetting{Key: "github.repo"}).First(&setting).Error; err == nil {
+			repo = strings.TrimSpace(setting.Value)
+		}
+	}
+	token := strings.TrimSpace(req.Token)
+	if token == "" {
+		token = s.cfg.GitHub.Token
+	}
+
+	res, err := s.otaSvc.SyncFromGitHub(c.Request.Context(), repo, token, s.cfg.GitHub.APIBase, req.Channel, ua.User.Username)
+	if err != nil {
+		BadRequest(c, "同步 GitHub Release 失败: "+err.Error())
+		return
+	}
+	OK(c, res)
+}
+
+func (s *Server) handleOtaDashboard(c *gin.Context) {
+	ua := getUserAccess(c)
+	qDev := s.db.Model(&model.Device{}).Where("status >= 0")
+	qDev = auth.ApplyDeviceScope(qDev, ua.Scope, "group_id")
+	var devices []model.Device
+	qDev.Find(&devices)
+
+	verDist := make(map[string]int)
+	outdatedCount := 0
+	var activeStable *model.ApkRelease
+	if rel, err := s.otaSvc.PickActiveRelease("stable", "universal"); err == nil {
+		activeStable = rel
+	}
+
+	for _, d := range devices {
+		v := d.AgentVersionName
+		if v == "" {
+			v = "未知"
+		}
+		verDist[v]++
+		if activeStable != nil && d.AgentVersionCode < activeStable.VersionCode {
+			outdatedCount++
+		}
+	}
+
+	var activeReleases []model.ApkRelease
+	s.db.Where("is_active = ?", true).Find(&activeReleases)
+
+	var pendingTasks, downloadedTasks, failedTasks int64
+	allowedIDs, unrestricted := auth.AllowedDeviceIDs(s.db, ua.Scope)
+	tq := func() *model.OtaTask { return &model.OtaTask{} }
+	_ = tq
+	baseTaskQ := s.db.Model(&model.OtaTask{})
+	if !unrestricted {
+		if len(allowedIDs) == 0 {
+			baseTaskQ = baseTaskQ.Where("1 = 0")
+		} else {
+			baseTaskQ = baseTaskQ.Where("device_id IN ?", allowedIDs)
+		}
+	}
+	baseTaskQ.Session(&gormSession).Where("status IN (0, 1)").Count(&pendingTasks)
+	baseTaskQ.Session(&gormSession).Where("phase = ?", "DOWNLOADED").Count(&downloadedTasks)
+	baseTaskQ.Session(&gormSession).Where("status = 3").Count(&failedTasks)
+
+	distList := make([]map[string]any, 0, len(verDist))
+	for k, v := range verDist {
+		distList = append(distList, map[string]any{"version": k, "count": v})
+	}
+
+	OK(c, gin.H{
+		"totalDevices":        len(devices),
+		"outdatedDevices":     outdatedCount,
+		"activeReleases":      activeReleases,
+		"versionDistribution": distList,
+		"pendingTasks":        pendingTasks,
+		"downloadedTasks":     downloadedTasks,
+		"failedTasks":         failedTasks,
+	})
+}
+
+func (s *Server) handleOtaPush(c *gin.Context) {
+	ua := getUserAccess(c)
+	var req ota.PushUpgradeRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.ReleaseID == 0 {
+		BadRequest(c, "请选择要推送的 APK 版本")
+		return
+	}
+	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	res, err := s.otaSvc.PushUpgrade(req, ua.Scope, ua.User.Username, baseURL)
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+	OK(c, res)
+}
+
+func (s *Server) handleOtaApproveInstall(c *gin.Context) {
+	ua := getUserAccess(c)
+	var req struct {
+		TaskIDs []uint `json:"taskIds" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "请选择待批准的升级任务")
+		return
+	}
+	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	approved, pushedNow, err := s.otaSvc.ApproveInstall(req.TaskIDs, ua.Scope, baseURL)
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+	OK(c, gin.H{
+		"approved":  approved,
+		"pushedNow": pushedNow,
+	})
+}
+
+func (s *Server) handleListOtaTasks(c *gin.Context) {
+	ua := getUserAccess(c)
+	page, pageSize, offset := parsePagination(c)
+	allowedIDs, unrestricted := auth.AllowedDeviceIDs(s.db, ua.Scope)
+
+	q := s.db.Model(&model.OtaTask{})
+	if !unrestricted {
+		if len(allowedIDs) == 0 {
+			OK(c, PageData{List: []model.OtaTask{}, Total: 0, Page: page, PageSize: pageSize})
+			return
+		}
+		q = q.Where("device_id IN ?", allowedIDs)
+	}
+	if phase := strings.TrimSpace(c.Query("phase")); phase != "" {
+		q = q.Where("phase = ?", strings.ToUpper(phase))
+	}
+	if devID := strings.TrimSpace(c.Query("deviceId")); devID != "" {
+		q = q.Where("device_id = ?", devID)
+	}
+
+	var total int64
+	q.Count(&total)
+	var list []model.OtaTask
+	q.Order("id DESC").Limit(pageSize).Offset(offset).Find(&list)
+
+	var devices []model.Device
+	s.db.Find(&devices)
+	dMap := make(map[uint]model.Device, len(devices))
+	for _, d := range devices {
+		dMap[d.ID] = d
+	}
+	for i := range list {
+		if d, ok := dMap[list[i].DeviceID]; ok {
+			list[i].DeviceName = d.Name
+			list[i].DeviceUUID = d.DeviceUUID
+		}
+	}
+	OK(c, PageData{List: list, Total: total, Page: page, PageSize: pageSize})
+}
+
+// ======================== Remote Configs ========================
+
+type remoteConfigCatalogItem struct {
+	Key          string `json:"key"`
+	ValueType    string `json:"valueType"`
+	DefaultValue string `json:"defaultValue"`
+	WiredSince   string `json:"wiredSince"`
+	Description  string `json:"description"`
+}
+
+func wiredRemoteConfigCatalog() []remoteConfigCatalogItem {
+	return []remoteConfigCatalogItem{
+		{Key: "heartbeat.minIntervalMs", ValueType: "int", DefaultValue: "0", WiredSince: "2.0.0", Description: "全局心跳间隔下限（毫秒，0 表示由 PowerPolicy 动态决定）"},
+		{Key: "proxy.networkPolicy", ValueType: "string", DefaultValue: "cellular_strict", WiredSince: "2.0.0", Description: "默认 4G 代理出网策略（cellular_strict / cellular_preferred / system_default）"},
+		{Key: "logs.level", ValueType: "string", DefaultValue: "info", WiredSince: "2.0.0", Description: "客户端本地日志显示级别（debug / info / warn / error）"},
+		{Key: "logs.uploadEnabled", ValueType: "bool", DefaultValue: "true", WiredSince: "2.0.0", Description: "日志上报总开关（false 时仅 ERROR 穿透上报）"},
+		{Key: "logs.uploadLevel.prod", ValueType: "string", DefaultValue: "info", WiredSince: "2.0.0", Description: "生产模式日志上报最低级别"},
+		{Key: "feature.preciseLocation", ValueType: "bool", DefaultValue: "true", WiredSince: "2.0.0", Description: "是否允许远程下发精确 GPS 定位命令"},
+		{Key: "location.everyNHeartbeats", ValueType: "int", DefaultValue: "3", WiredSince: "2.0.0", Description: "每 N 次心跳采集一次粗略定位与基站信号（1~100）"},
+		{Key: "net.publicIpApiUrls", ValueType: "string", DefaultValue: "https://4.ipw.cn,https://myip.ipip.net/s,https://api.ipify.org", WiredSince: "2.0.0", Description: "公网出口 IP 探测 URL 列表（逗号分隔）"},
+		{Key: "net.publicIpRefreshMinMinutes", ValueType: "int", DefaultValue: "60", WiredSince: "2.0.0", Description: "自动刷新公网 IP 的最小间隔（分钟）"},
+		{Key: "keepalive.silentAudio", ValueType: "bool", DefaultValue: "false", WiredSince: "2.0.0", Description: "静音保活兜底开关（仅对激进杀后台 ROM 开启）"},
+		{Key: "accessibility.maxFps", ValueType: "int", DefaultValue: "5", WiredSince: "2.0.0", Description: "无障碍远控截屏默认最高帧率（1~15）"},
+		{Key: "accessibility.webpQuality", ValueType: "int", DefaultValue: "65", WiredSince: "2.0.0", Description: "无障碍远控 WebP 截屏压缩质量（20~95）"},
+	}
+}
+
+func (s *Server) handleRemoteConfigCatalog(c *gin.Context) {
+	OK(c, wiredRemoteConfigCatalog())
+}
+
+func (s *Server) handleListRemoteConfigs(c *gin.Context) {
+	groupID, _ := strconv.Atoi(strings.TrimSpace(c.Query("groupId")))
+	var list []model.AgentRemoteConfig
+	if c.Query("groupId") != "" {
+		s.db.Where("group_id = ?", groupID).Order("cfg_key ASC").Find(&list)
+	} else {
+		s.db.Order("group_id ASC, cfg_key ASC").Find(&list)
+	}
+	OK(c, list)
+}
+
+func (s *Server) handleUpsertRemoteConfig(c *gin.Context) {
+	var req struct {
+		GroupID     uint   `json:"groupId"`
+		CfgKey      string `json:"cfgKey" binding:"required"`
+		Value       string `json:"value"`
+		ValueType   string `json:"valueType"`
+		Description string `json:"description"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "缺少配置项 key")
+		return
+	}
+	if req.ValueType == "" {
+		req.ValueType = "string"
+	}
+	var existing model.AgentRemoteConfig
+	err := s.db.Where("group_id = ? AND cfg_key = ?", req.GroupID, strings.TrimSpace(req.CfgKey)).First(&existing).Error
+	if err == nil {
+		existing.Value = req.Value
+		existing.ValueType = req.ValueType
+		if req.Description != "" {
+			existing.Description = req.Description
+		}
+		existing.UpdatedAt = time.Now().UTC()
+		_ = s.db.Save(&existing).Error
+		s.cfgCache.Invalidate()
+		OK(c, existing)
+		return
+	}
+
+	row := model.AgentRemoteConfig{
+		GroupID:     req.GroupID,
+		CfgKey:      strings.TrimSpace(req.CfgKey),
+		Value:       req.Value,
+		ValueType:   req.ValueType,
+		Description: req.Description,
+		UpdatedAt:   time.Now().UTC(),
+	}
+	if err := s.db.Create(&row).Error; err != nil {
+		BadRequest(c, "保存远程配置失败: "+err.Error())
+		return
+	}
+	s.cfgCache.Invalidate()
+	OK(c, row)
+}
+
+func (s *Server) handleUpdateRemoteConfig(c *gin.Context) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的配置 ID")
+		return
+	}
+	var row model.AgentRemoteConfig
+	if err := s.db.First(&row, id).Error; err != nil {
+		NotFound(c, "配置项不存在")
+		return
+	}
+	var req struct {
+		Value       *string `json:"value"`
+		ValueType   *string `json:"valueType"`
+		Description *string `json:"description"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "参数格式错误")
+		return
+	}
+	if req.Value != nil {
+		row.Value = *req.Value
+	}
+	if req.ValueType != nil && *req.ValueType != "" {
+		row.ValueType = *req.ValueType
+	}
+	if req.Description != nil {
+		row.Description = *req.Description
+	}
+	row.UpdatedAt = time.Now().UTC()
+	_ = s.db.Save(&row).Error
+	s.cfgCache.Invalidate()
+	OK(c, row)
+}
+
+func (s *Server) handleDeleteRemoteConfig(c *gin.Context) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的配置 ID")
+		return
+	}
+	s.db.Delete(&model.AgentRemoteConfig{}, id)
+	s.cfgCache.Invalidate()
+	OKMsg(c, "配置已删除", nil)
+}
+
+// ======================== Wallpapers ========================
+
+func (s *Server) handleListWallpapers(c *gin.Context) {
+	var list []model.WallpaperAsset
+	s.db.Order("id DESC").Find(&list)
+	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	out := make([]map[string]any, 0, len(list))
+	for _, w := range list {
+		out = append(out, map[string]any{
+			"id":        w.ID,
+			"name":      w.Name,
+			"fileName":  w.FileName,
+			"fileSize":  w.FileSize,
+			"sha256":    w.Sha256,
+			"mimeType":  w.MimeType,
+			"url":       fmt.Sprintf("%s/api/v1/agent/wallpaper-download/%d", baseURL, w.ID),
+			"createdBy": w.CreatedBy,
+			"createdAt": w.CreatedAt,
+		})
+	}
+	OK(c, out)
+}
+
+func (s *Server) handleUploadWallpaper(c *gin.Context) {
+	ua := getUserAccess(c)
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		BadRequest(c, "请上传壁纸图片文件 (field=file)")
+		return
+	}
+	defer file.Close()
+
+	wpDir := filepath.Join(s.cfg.Server.DataDir, "wallpapers")
+	_ = os.MkdirAll(wpDir, 0o755)
+
+	ext := filepath.Ext(header.Filename)
+	if ext == "" {
+		ext = ".jpg"
+	}
+	saveName := fmt.Sprintf("wp-%d-%s%s", time.Now().UnixNano(), auth.RandomHex(4), ext)
+	savePath := filepath.Join(wpDir, saveName)
+
+	out, err := os.Create(savePath)
+	if err != nil {
+		ServerError(c, "创建壁纸文件失败")
+		return
+	}
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, h), file)
+	_ = out.Close()
+	if err != nil {
+		_ = os.Remove(savePath)
+		ServerError(c, "写入壁纸文件失败")
+		return
+	}
+
+	name := strings.TrimSpace(c.PostForm("name"))
+	if name == "" {
+		name = header.Filename
+	}
+	asset := model.WallpaperAsset{
+		Name:      name,
+		FileName:  header.Filename,
+		FilePath:  savePath,
+		FileSize:  n,
+		Sha256:    hex.EncodeToString(h.Sum(nil)),
+		MimeType:  header.Header.Get("Content-Type"),
+		CreatedBy: ua.User.Username,
+	}
+	if err := s.db.Create(&asset).Error; err != nil {
+		_ = os.Remove(savePath)
+		ServerError(c, "保存壁纸记录失败")
+		return
+	}
+	OK(c, asset)
+}
+
+func (s *Server) handleDeleteWallpaper(c *gin.Context) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的壁纸 ID")
+		return
+	}
+	var asset model.WallpaperAsset
+	if err := s.db.First(&asset, id).Error; err == nil && asset.FilePath != "" {
+		_ = os.Remove(asset.FilePath)
+	}
+	s.db.Delete(&model.WallpaperAsset{}, id)
+	OKMsg(c, "壁纸已删除", nil)
+}
+
+func (s *Server) handleDispatchWallpaper(c *gin.Context) {
+	ua := getUserAccess(c)
+	var req struct {
+		AssetID   uint   `json:"assetId" binding:"required"`
+		DeviceIDs []uint `json:"deviceIds"`
+		GroupID   uint   `json:"groupId"`
+		Target    string `json:"target"` // both | home | lock
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "请选择壁纸")
+		return
+	}
+	var asset model.WallpaperAsset
+	if err := s.db.First(&asset, req.AssetID).Error; err != nil {
+		NotFound(c, "壁纸不存在")
+		return
+	}
+	if req.Target == "" {
+		req.Target = "both"
+	}
+
+	q := s.db.Model(&model.Device{}).Where("status >= 0")
+	q = auth.ApplyDeviceScope(q, ua.Scope, "group_id")
+	if len(req.DeviceIDs) > 0 {
+		q = q.Where("id IN ?", req.DeviceIDs)
+	} else if req.GroupID > 0 {
+		q = q.Where("group_id = ?", req.GroupID)
+	}
+	var devices []model.Device
+	q.Find(&devices)
+
+	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	wpURL := fmt.Sprintf("%s/api/v1/agent/wallpaper-download/%d", baseURL, asset.ID)
+
+	sentNow := 0
+	now := time.Now().UTC()
+	for i := range devices {
+		dev := &devices[i]
+		wt := model.WallpaperTask{
+			AssetID:  asset.ID,
+			DeviceID: dev.ID,
+			Target:   req.Target,
+			Status:   "pending",
+		}
+		_ = s.db.Create(&wt).Error
+
+		_, ok := s.dispatchCommandToDevice(dev, "set_wallpaper", map[string]any{
+			"taskId":   wt.ID,
+			"assetId":  asset.ID,
+			"url":      wpURL,
+			"sha256":   asset.Sha256,
+			"target":   req.Target,
+		}, ua.User.Username)
+		if ok {
+			sentNow++
+			_ = s.db.Model(&wt).Updates(map[string]any{"status": "sent", "dispatched_at": now}).Error
+		}
+	}
+	OK(c, gin.H{
+		"total":   len(devices),
+		"sentNow": sentNow,
+	})
+}

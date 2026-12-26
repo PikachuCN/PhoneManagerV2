@@ -1,0 +1,383 @@
+package api
+
+import (
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/phonemanager/phonemanager-server/internal/auth"
+	"github.com/phonemanager/phonemanager-server/internal/config"
+	"github.com/phonemanager/phonemanager-server/internal/mcms"
+	"github.com/phonemanager/phonemanager-server/internal/ota"
+	"github.com/phonemanager/phonemanager-server/internal/remote"
+	"github.com/phonemanager/phonemanager-server/internal/socks5"
+	"github.com/phonemanager/phonemanager-server/internal/store"
+	"github.com/phonemanager/phonemanager-server/internal/tunnel"
+	"github.com/phonemanager/phonemanager-server/internal/worker"
+	"github.com/phonemanager/phonemanager-server/webdist"
+	"gorm.io/gorm"
+)
+
+var gormSession = gorm.Session{}
+
+// Server aggregates all domain services and builds the Gin HTTP/WS router.
+type Server struct {
+	cfg       *config.Config
+	buildInfo config.BuildInfo
+	startedAt time.Time
+	store     *store.Store
+	db        *gorm.DB
+	jwt       *auth.JWTManager
+	passkeys  *auth.PasskeyService
+	hub       *tunnel.Hub
+	socksSrv  *socks5.Server
+	portMgr   *socks5.PortManager
+	webAdbGW  *remote.WebAdbGateway
+	accHub    *remote.AccessibilityHub
+	otaSvc    *ota.Service
+	mcmsSvc   *mcms.SyncService
+	cfgCache  *worker.RemoteConfigCache
+	hbProc    *worker.HeartbeatProcessor
+	alertEval *worker.AlertEvaluator
+}
+
+// Dependencies bundles constructed services injected into the HTTP API layer.
+type Dependencies struct {
+	Cfg       *config.Config
+	BuildInfo config.BuildInfo
+	Store     *store.Store
+	JWT       *auth.JWTManager
+	Passkeys  *auth.PasskeyService
+	Hub       *tunnel.Hub
+	SocksSrv  *socks5.Server
+	PortMgr   *socks5.PortManager
+	WebAdbGW  *remote.WebAdbGateway
+	AccHub    *remote.AccessibilityHub
+	OtaSvc    *ota.Service
+	McmsSvc   *mcms.SyncService
+	CfgCache  *worker.RemoteConfigCache
+	HbProc    *worker.HeartbeatProcessor
+	AlertEval *worker.AlertEvaluator
+}
+
+func NewServer(deps Dependencies) *Server {
+	return &Server{
+		cfg:       deps.Cfg,
+		buildInfo: deps.BuildInfo,
+		startedAt: time.Now().UTC(),
+		store:     deps.Store,
+		db:        deps.Store.DB,
+		jwt:       deps.JWT,
+		passkeys:  deps.Passkeys,
+		hub:       deps.Hub,
+		socksSrv:  deps.SocksSrv,
+		portMgr:   deps.PortMgr,
+		webAdbGW:  deps.WebAdbGW,
+		accHub:    deps.AccHub,
+		otaSvc:    deps.OtaSvc,
+		mcmsSvc:   deps.McmsSvc,
+		cfgCache:  deps.CfgCache,
+		hbProc:    deps.HbProc,
+		alertEval: deps.AlertEval,
+	}
+}
+
+// AuthenticateAgent exposes device credential verification for raw TLS TCP tunnel listeners.
+func (s *Server) AuthenticateAgent(uuid, secret string) (uint, error) {
+	dev, err := s.authenticateAgentDevice(uuid, secret)
+	if err != nil {
+		return 0, err
+	}
+	return dev.ID, nil
+}
+
+// Router builds the complete Gin Engine with REST APIs, WebSocket endpoints, OpenAPI, and embedded SPA.
+func (s *Server) Router() *gin.Engine {
+	if strings.EqualFold(s.cfg.Server.GinMode, "release") {
+		gin.SetMode(gin.ReleaseMode)
+	}
+
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(CORSMiddleware())
+
+	v1 := r.Group("/api/v1")
+
+	// ---- Public Endpoints ----
+	v1.GET("/system/version", s.handleSystemVersion)
+	v1.POST("/auth/login", s.handleLogin)
+	v1.POST("/auth/passkeys/login/begin", s.handlePasskeyLoginBegin)
+	v1.POST("/auth/passkeys/login/finish", s.handlePasskeyLoginFinish)
+
+	// ---- Agent Endpoints (Enrollment + Device Secret Auth + Smux v2 WS Tunnel) ----
+	agent := v1.Group("/agent")
+	{
+		agent.POST("/enroll", s.handleAgentEnroll)
+		agent.GET("/tunnel", s.handleAgentTunnel)
+		agent.POST("/heartbeat", s.handleAgentHeartbeatHTTP)
+		agent.POST("/apps", s.handleAgentReportApps)
+		agent.GET("/latest-apk", s.handleAgentLatestApk)
+		agent.GET("/apk-download/:id", s.handleAgentApkDownload)
+		agent.GET("/wallpaper-download/:id", s.handleAgentWallpaperDownload)
+		agent.POST("/command-ack", s.handleAgentCommandAck)
+	}
+
+	// ---- External OpenAPI (/api/open/v1/*, X-Access-Key + X-Secret-Key) ----
+	openV1 := r.Group("/api/open/v1")
+	{
+		openV1.GET("/devices", auth.OpenApiAuthMiddleware(s.db, "openapi:device:list"), s.handleOpenApiDevices)
+		openV1.GET("/devices/:id", auth.OpenApiAuthMiddleware(s.db, "openapi:device:detail"), s.handleOpenApiDeviceDetail)
+		openV1.GET("/proxies", auth.OpenApiAuthMiddleware(s.db, "openapi:proxy:list"), s.handleOpenApiProxies)
+	}
+
+	// ---- Authenticated Management Console APIs ----
+	authed := v1.Group("")
+	authed.Use(s.JWTAuthMiddleware(), s.AuditMiddleware())
+	{
+		// Current user & Passkey management
+		authed.GET("/auth/me", s.handleMe)
+		authed.POST("/auth/change-password", s.handleChangePassword)
+		authed.GET("/auth/passkeys", s.handleListMyPasskeys)
+		authed.DELETE("/auth/passkeys/:id", s.handleDeleteMyPasskey)
+		authed.POST("/auth/passkeys/register/begin", s.handlePasskeyRegisterBegin)
+		authed.POST("/auth/passkeys/register/finish", s.handlePasskeyRegisterFinish)
+
+		// Dashboard & System Info
+		authed.GET("/dashboard/overview", s.handleDashboardOverview)
+		authed.GET("/system/server-info", s.RequirePerm("server:view"), s.handleServerInfo)
+		authed.POST("/system/purge", s.RequirePerm("backup:manage"), s.handleGlobalPurge)
+
+		// Devices
+		devs := authed.Group("/devices")
+		{
+			devs.GET("", s.RequirePerm("device:list"), s.handleListDevices)
+			devs.GET("/locations", s.RequirePerm("device:list"), s.handleDeviceLocations)
+			devs.GET("/duplicates", s.RequirePerm("device:list"), s.handleDeviceDuplicates)
+			devs.POST("/sync-from-usb", s.RequirePerm("device:usb:provision"), s.handleSyncFromUSB)
+			devs.POST("/batch-command", s.RequirePerm("device:command", "device:edit"), s.handleBatchDeviceCommand)
+
+			devs.GET("/:id", s.RequirePerm("device:list"), s.handleGetDevice)
+			devs.PUT("/:id", s.RequirePerm("device:edit"), s.handleUpdateDevice)
+			devs.DELETE("/:id", s.RequirePerm("device:delete"), s.handleDeleteDevice)
+			devs.POST("/:id/reactivate", s.RequirePerm("device:delete"), s.handleReactivateDevice)
+			devs.POST("/:id/reset-secret", s.RequirePerm("device:delete"), s.handleResetDeviceSecret)
+			devs.POST("/:id/merge-from/:loserId", s.RequirePerm("device:edit"), s.handleMergeDevices)
+			devs.POST("/:id/command", s.RequirePerm("device:command"), s.handleDeviceCommand)
+			devs.POST("/:id/query-apps", s.RequirePerm("device:command"), s.handleDeviceQueryApps)
+			devs.PUT("/:id/enterprise-policy", s.RequirePerm("device:enterprise:policy"), s.handleUpdateEnterprisePolicy)
+			devs.GET("/:id/status-history", s.RequirePerm("device:list"), s.handleDeviceStatusHistory)
+			devs.GET("/:id/traffic", s.RequirePerm("device:list"), s.handleDeviceTraffic)
+			devs.GET("/:id/apps", s.RequirePerm("device:list"), s.handleDeviceApps)
+			devs.GET("/:id/app-events", s.RequirePerm("device:list"), s.handleDeviceAppEvents)
+			devs.GET("/:id/logs", s.RequirePerm("device:list"), s.handleDeviceLogs)
+			devs.POST("/:id/purge", s.RequirePerm("device:delete"), s.handleDevicePurge)
+
+			// Dual-channel Remote Control WebSockets
+			devs.GET("/:id/webadb/ws", s.RequirePerm("device:webadb:remote"), s.handleDeviceWebAdbWS)
+			devs.GET("/:id/accessibility/ws", s.RequirePerm("device:accessibility:control"), s.handleDeviceAccessibilityWS)
+		}
+
+		// Device Groups
+		grps := authed.Group("/device-groups")
+		{
+			grps.GET("", s.handleListDeviceGroups)
+			grps.GET("/:id", s.handleGetDeviceGroup)
+			grps.POST("", s.RequirePerm("device:edit"), s.handleCreateDeviceGroup)
+			grps.PUT("/:id", s.RequirePerm("device:edit"), s.handleUpdateDeviceGroup)
+			grps.DELETE("/:id", s.RequirePerm("device:edit"), s.handleDeleteDeviceGroup)
+		}
+
+		// Enrollment Tokens & Android Enterprise Zero-Touch QR
+		toks := authed.Group("/enrollment-tokens")
+		{
+			toks.GET("", s.RequirePerm("device:usb:provision", "device:edit"), s.handleListEnrollmentTokens)
+			toks.GET("/:id", s.RequirePerm("device:usb:provision", "device:edit"), s.handleGetEnrollmentToken)
+			toks.POST("", s.RequirePerm("device:usb:provision", "device:edit"), s.handleCreateEnrollmentToken)
+			toks.PUT("/:id", s.RequirePerm("device:usb:provision", "device:edit"), s.handleUpdateEnrollmentToken)
+			toks.DELETE("/:id", s.RequirePerm("device:usb:provision", "device:edit"), s.handleDeleteEnrollmentToken)
+			toks.POST("/enterprise-qr", s.RequirePerm("device:usb:provision"), s.handleEnterpriseQR)
+		}
+
+		// Dual-Mode 4G SOCKS5 Proxy
+		proxy := authed.Group("/proxy")
+		{
+			proxy.GET("/overview", s.RequirePerm("proxy:view"), s.handleProxyOverview)
+			proxy.GET("/accounts", s.RequirePerm("proxy:view"), s.handleListProxyAccounts)
+			proxy.GET("/accounts/:id", s.RequirePerm("proxy:view"), s.handleGetProxyAccount)
+			proxy.POST("/accounts", s.RequirePerm("proxy:manage"), s.handleCreateProxyAccount)
+			proxy.PUT("/accounts/:id", s.RequirePerm("proxy:manage"), s.handleUpdateProxyAccount)
+			proxy.DELETE("/accounts/:id", s.RequirePerm("proxy:manage"), s.handleDeleteProxyAccount)
+
+			proxy.GET("/ports", s.RequirePerm("proxy:view"), s.handleListProxyPorts)
+			proxy.POST("/ports/assign", s.RequirePerm("proxy:manage"), s.handleAssignProxyPorts)
+			proxy.PUT("/ports/:deviceId", s.RequirePerm("proxy:manage"), s.handleUpdateProxyPort)
+			proxy.DELETE("/ports/:deviceId", s.RequirePerm("proxy:manage"), s.handleDeleteProxyPort)
+			proxy.POST("/ports/:deviceId/toggle", s.RequirePerm("proxy:manage"), s.handleToggleProxyPort)
+			proxy.POST("/test/:deviceId", s.RequirePerm("proxy:manage"), s.handleTestDeviceProxy)
+		}
+
+		// OTA & Releases
+		otaGrp := authed.Group("/ota")
+		{
+			otaGrp.GET("/releases", s.RequirePerm("ota:view"), s.handleListOtaReleases)
+			otaGrp.POST("/releases", s.RequirePerm("ota:push"), s.handleUploadOtaRelease)
+			otaGrp.DELETE("/releases/:id", s.RequirePerm("ota:push"), s.handleDeleteOtaRelease)
+			otaGrp.POST("/releases/:id/activate", s.RequirePerm("ota:push"), s.handleActivateOtaRelease)
+			otaGrp.POST("/releases/sync-github", s.RequirePerm("ota:push"), s.handleSyncGitHubReleases)
+			otaGrp.GET("/dashboard", s.RequirePerm("ota:view"), s.handleOtaDashboard)
+			otaGrp.POST("/push", s.RequirePerm("ota:push"), s.handleOtaPush)
+			otaGrp.POST("/approve-install", s.RequirePerm("ota:push"), s.handleOtaApproveInstall)
+			otaGrp.GET("/tasks", s.RequirePerm("ota:view"), s.handleListOtaTasks)
+		}
+
+		// Remote Configs & Wallpapers
+		rc := authed.Group("/remote-configs")
+		{
+			rc.GET("", s.RequirePerm("config:manage", "ota:view"), s.handleListRemoteConfigs)
+			rc.GET("/catalog", s.handleRemoteConfigCatalog)
+			rc.POST("", s.RequirePerm("config:manage"), s.handleUpsertRemoteConfig)
+			rc.PUT("/:id", s.RequirePerm("config:manage"), s.handleUpdateRemoteConfig)
+			rc.DELETE("/:id", s.RequirePerm("config:manage"), s.handleDeleteRemoteConfig)
+		}
+
+		wp := authed.Group("/wallpapers")
+		{
+			wp.GET("", s.RequirePerm("config:manage", "device:command"), s.handleListWallpapers)
+			wp.POST("", s.RequirePerm("config:manage"), s.handleUploadWallpaper)
+			wp.DELETE("/:id", s.RequirePerm("config:manage"), s.handleDeleteWallpaper)
+			wp.POST("/dispatch", s.RequirePerm("config:manage", "device:command"), s.handleDispatchWallpaper)
+		}
+
+		// MCMS V5 Integration
+		mcmsGrp := authed.Group("/integration/mcms")
+		mcmsGrp.Use(s.RequirePerm("mcms:manage"))
+		{
+			mcmsGrp.GET("/config", s.handleGetMcmsConfig)
+			mcmsGrp.PUT("/config", s.handleSaveMcmsConfig)
+			mcmsGrp.POST("/test", s.handleTestMcmsConnection)
+			mcmsGrp.POST("/sync", s.handleSyncMcmsNow)
+			mcmsGrp.GET("/logs", s.handleListMcmsLogs)
+		}
+
+		// OpenAPI Keys Management
+		akGrp := authed.Group("/openapi-keys")
+		akGrp.Use(s.RequirePerm("openapi:manage"))
+		{
+			akGrp.GET("", s.handleListOpenApiKeys)
+			akGrp.GET("/permissions", s.handleOpenApiPermissions)
+			akGrp.GET("/logs", s.handleListOpenApiLogs)
+			akGrp.GET("/:id", s.handleGetOpenApiKey)
+			akGrp.POST("", s.handleCreateOpenApiKey)
+			akGrp.PUT("/:id", s.handleUpdateOpenApiKey)
+			akGrp.POST("/:id/refresh-secret", s.handleRefreshOpenApiSecret)
+			akGrp.DELETE("/:id", s.handleDeleteOpenApiKey)
+			akGrp.GET("/:id/logs", s.handleListOpenApiLogs)
+		}
+
+		// Users & Roles & Permissions
+		authed.GET("/permissions", s.handleListPermissions)
+		users := authed.Group("/users")
+		users.Use(s.RequirePerm("user:manage"))
+		{
+			users.GET("", s.handleListUsers)
+			users.GET("/:id", s.handleGetUser)
+			users.POST("", s.handleCreateUser)
+			users.PUT("/:id", s.handleUpdateUser)
+			users.POST("/:id/reset-password", s.handleResetUserPassword)
+			users.DELETE("/:id", s.handleDeleteUser)
+		}
+
+		roles := authed.Group("/roles")
+		roles.Use(s.RequirePerm("role:manage"))
+		{
+			roles.GET("", s.handleListRoles)
+			roles.GET("/:id", s.handleGetRole)
+			roles.POST("", s.handleCreateRole)
+			roles.PUT("/:id", s.handleUpdateRole)
+			roles.DELETE("/:id", s.handleDeleteRole)
+		}
+
+		// Alerts
+		alerts := authed.Group("/alerts")
+		{
+			alerts.GET("/rules", s.RequirePerm("alert:manage"), s.handleListAlertRules)
+			alerts.GET("/rules/:id", s.RequirePerm("alert:manage"), s.handleGetAlertRule)
+			alerts.POST("/rules", s.RequirePerm("alert:manage"), s.handleCreateAlertRule)
+			alerts.PUT("/rules/:id", s.RequirePerm("alert:manage"), s.handleUpdateAlertRule)
+			alerts.DELETE("/rules/:id", s.RequirePerm("alert:manage"), s.handleDeleteAlertRule)
+			alerts.POST("/rules/:id/test", s.RequirePerm("alert:manage"), s.handleTestAlertRule)
+			alerts.GET("/history", s.RequirePerm("alert:manage", "dashboard:view"), s.handleListAlertHistory)
+			alerts.POST("/history/:id/ack", s.RequirePerm("alert:manage"), s.handleAckAlertHistory)
+		}
+
+		// Market Names
+		mn := authed.Group("/market-names")
+		{
+			mn.GET("", s.handleListMarketNames)
+			mn.GET("/:id", s.handleGetMarketName)
+			mn.POST("", s.RequirePerm("backup:manage", "device:edit"), s.handleCreateMarketName)
+			mn.PUT("/:id", s.RequirePerm("backup:manage", "device:edit"), s.handleUpdateMarketName)
+			mn.DELETE("/:id", s.RequirePerm("backup:manage", "device:edit"), s.handleDeleteMarketName)
+		}
+
+		// Backups
+		bk := authed.Group("/backups")
+		bk.Use(s.RequirePerm("backup:manage"))
+		{
+			bk.GET("", s.handleListBackups)
+			bk.POST("", s.handleCreateBackup)
+			bk.GET("/:fileName/download", s.handleDownloadBackup)
+			bk.DELETE("/:fileName", s.handleDeleteBackup)
+		}
+
+		// Audit Logs
+		authed.GET("/audit-logs", s.RequirePerm("audit:view"), s.handleListAuditLogs)
+	}
+
+	// ---- Embedded Ant Design Pro V6 SPA Fallback ----
+	s.registerSPA(r)
+
+	return r
+}
+
+func (s *Server) registerSPA(r *gin.Engine) {
+	subFS, err := fs.Sub(webdist.DistFS, "dist")
+	if err != nil {
+		return
+	}
+	fileServer := http.FileServer(http.FS(subFS))
+
+	r.NoRoute(func(c *gin.Context) {
+		reqPath := c.Request.URL.Path
+		if strings.HasPrefix(reqPath, "/api/") {
+			NotFound(c, "API endpoint not found")
+			return
+		}
+
+		cleaned := strings.TrimPrefix(path.Clean(reqPath), "/")
+		if cleaned != "" && cleaned != "." {
+			if f, err := subFS.Open(cleaned); err == nil {
+				info, statErr := f.Stat()
+				_ = f.Close()
+				if statErr == nil && !info.IsDir() {
+					if strings.HasPrefix(cleaned, "static/") || strings.HasSuffix(cleaned, ".js") || strings.HasSuffix(cleaned, ".css") {
+						c.Header("Cache-Control", "public, max-age=31536000, immutable")
+					}
+					fileServer.ServeHTTP(c.Writer, c.Request)
+					return
+				}
+			}
+		}
+
+		// SPA history fallback -> index.html (with built-in placeholder for fresh clones before web/dist is copied)
+		indexBytes, err := fs.ReadFile(subFS, "index.html")
+		if err != nil {
+			indexBytes = []byte(`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><title>PhoneManager v2</title></head><body><h2>PhoneManager v2 服务端运行中</h2><p>前端静态资源尚未嵌入，请先构建 web/ 并复制至 server/webdist/dist/。</p></body></html>`)
+		}
+		c.Header("Cache-Control", "no-cache")
+		c.Data(http.StatusOK, "text/html; charset=utf-8", indexBytes)
+	})
+}

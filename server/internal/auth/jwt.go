@@ -1,0 +1,96 @@
+package auth
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/crypto/bcrypt"
+)
+
+// Claims defines the JWT payload for authenticated management console sessions.
+type Claims struct {
+	UserID       uint   `json:"uid"`
+	Username     string `json:"usr"`
+	IsSuperAdmin bool   `json:"sa"`
+	jwt.RegisteredClaims
+}
+
+// JWTManager signs and validates JWT Bearer tokens.
+type JWTManager struct {
+	secret      []byte
+	expireHours int
+}
+
+func NewJWTManager(secret string, expireHours int) *JWTManager {
+	if expireHours <= 0 {
+		expireHours = 72
+	}
+	return &JWTManager{
+		secret:      []byte(secret),
+		expireHours: expireHours,
+	}
+}
+
+func (m *JWTManager) Generate(userID uint, username string, isSuperAdmin bool) (string, time.Time, error) {
+	now := time.Now().UTC()
+	exp := now.Add(time.Duration(m.expireHours) * time.Hour)
+	claims := Claims{
+		UserID:       userID,
+		Username:     username,
+		IsSuperAdmin: isSuperAdmin,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "phonemanager-v2",
+			Subject:   fmt.Sprintf("%d", userID),
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(exp),
+		},
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	signed, err := tok.SignedString(m.secret)
+	return signed, exp, err
+}
+
+func (m *JWTManager) Parse(tokenStr string) (*Claims, error) {
+	tok, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+		}
+		return m.secret, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	claims, ok := tok.Claims.(*Claims)
+	if !ok || !tok.Valid {
+		return nil, errors.New("invalid token claims")
+	}
+	return claims, nil
+}
+
+// HashPassword hashes a plaintext password or device secret with bcrypt.
+func HashPassword(plain string) (string, error) {
+	b, err := bcrypt.GenerateFromPassword([]byte(plain), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// VerifyPassword compares a plaintext password/secret against a bcrypt hash.
+func VerifyPassword(plain, hash string) bool {
+	if plain == "" || hash == "" {
+		return false
+	}
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
+}
+
+// RandomHex returns n random bytes encoded as lowercase hex.
+func RandomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}

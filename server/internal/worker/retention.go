@@ -1,0 +1,195 @@
+package worker
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"github.com/phonemanager/phonemanager-server/internal/config"
+	"github.com/phonemanager/phonemanager-server/internal/mcms"
+	"github.com/phonemanager/phonemanager-server/internal/model"
+	"gorm.io/gorm"
+)
+
+// PurgeStats reports rows deleted during a single-device or global retention purge.
+type PurgeStats struct {
+	StatusSnapshots int64 `json:"statusSnapshots"`
+	DeviceLogs      int64 `json:"deviceLogs"`
+	AppEvents       int64 `json:"appEvents"`
+	ProxyLogs       int64 `json:"proxyLogs"`
+	AlertHistories  int64 `json:"alertHistories"`
+	AuditLogs       int64 `json:"auditLogs"`
+	OpenApiLogs     int64 `json:"openApiLogs"`
+}
+
+// PurgeDeviceData deletes historical telemetry/logs for one device older than retentionDays (0 = all history).
+func PurgeDeviceData(db *gorm.DB, deviceID uint, retentionDays int) (*PurgeStats, error) {
+	stats := &PurgeStats{}
+	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
+
+	qSnap := db.Where("device_id = ?", deviceID)
+	qLog := db.Where("device_id = ?", deviceID)
+	qAppEv := db.Where("device_id = ?", deviceID)
+	qProxy := db.Where("device_id = ?", deviceID)
+	qAlert := db.Where("device_id = ?", deviceID)
+
+	if retentionDays > 0 {
+		qSnap = qSnap.Where("report_time < ?", cutoff)
+		qLog = qLog.Where("log_time < ?", cutoff)
+		qAppEv = qAppEv.Where("event_time < ?", cutoff)
+		qProxy = qProxy.Where("created_at < ?", cutoff)
+		qAlert = qAlert.Where("created_at < ?", cutoff)
+	}
+
+	stats.StatusSnapshots = qSnap.Delete(&model.DeviceStatusSnapshot{}).RowsAffected
+	stats.DeviceLogs = qLog.Delete(&model.DeviceLog{}).RowsAffected
+	stats.AppEvents = qAppEv.Delete(&model.DeviceAppEvent{}).RowsAffected
+	stats.ProxyLogs = qProxy.Delete(&model.ProxyAccessLog{}).RowsAffected
+	stats.AlertHistories = qAlert.Delete(&model.AlertHistory{}).RowsAffected
+	return stats, nil
+}
+
+// PurgeGlobalData deletes historical rows older than retentionDays across all log/time-series tables.
+func PurgeGlobalData(db *gorm.DB, retentionDays int) (*PurgeStats, error) {
+	stats := &PurgeStats{}
+	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
+
+	if retentionDays > 0 {
+		stats.StatusSnapshots = db.Where("report_time < ?", cutoff).Delete(&model.DeviceStatusSnapshot{}).RowsAffected
+		stats.DeviceLogs = db.Where("log_time < ?", cutoff).Delete(&model.DeviceLog{}).RowsAffected
+		stats.AppEvents = db.Where("event_time < ?", cutoff).Delete(&model.DeviceAppEvent{}).RowsAffected
+		stats.ProxyLogs = db.Where("created_at < ?", cutoff).Delete(&model.ProxyAccessLog{}).RowsAffected
+		stats.AlertHistories = db.Where("created_at < ?", cutoff).Delete(&model.AlertHistory{}).RowsAffected
+		stats.AuditLogs = db.Where("created_at < ?", cutoff).Delete(&model.SysAuditLog{}).RowsAffected
+		stats.OpenApiLogs = db.Where("created_at < ?", cutoff).Delete(&model.OpenApiLog{}).RowsAffected
+	} else {
+		stats.StatusSnapshots = db.Where("1 = 1").Delete(&model.DeviceStatusSnapshot{}).RowsAffected
+		stats.DeviceLogs = db.Where("1 = 1").Delete(&model.DeviceLog{}).RowsAffected
+		stats.AppEvents = db.Where("1 = 1").Delete(&model.DeviceAppEvent{}).RowsAffected
+		stats.ProxyLogs = db.Where("1 = 1").Delete(&model.ProxyAccessLog{}).RowsAffected
+		stats.AlertHistories = db.Where("1 = 1").Delete(&model.AlertHistory{}).RowsAffected
+		stats.AuditLogs = db.Where("1 = 1").Delete(&model.SysAuditLog{}).RowsAffected
+		stats.OpenApiLogs = db.Where("1 = 1").Delete(&model.OpenApiLog{}).RowsAffected
+	}
+	return stats, nil
+}
+
+// RunRetentionCleanup executes scheduled batched cleanup according to RetentionConfig.
+func RunRetentionCleanup(db *gorm.DB, cfg config.RetentionConfig) {
+	now := time.Now().UTC()
+	if cfg.StatusHistoryDays > 0 {
+		db.Where("report_time < ?", now.AddDate(0, 0, -cfg.StatusHistoryDays)).Delete(&model.DeviceStatusSnapshot{})
+	}
+	if cfg.DeviceLogDays > 0 {
+		db.Where("log_time < ?", now.AddDate(0, 0, -cfg.DeviceLogDays)).Delete(&model.DeviceLog{})
+	}
+	if cfg.ProxyLogDays > 0 {
+		db.Where("created_at < ?", now.AddDate(0, 0, -cfg.ProxyLogDays)).Delete(&model.ProxyAccessLog{})
+	}
+	if cfg.OpenApiLogDays > 0 {
+		db.Where("created_at < ?", now.AddDate(0, 0, -cfg.OpenApiLogDays)).Delete(&model.OpenApiLog{})
+	}
+	if cfg.AuditLogDays > 0 {
+		db.Where("created_at < ?", now.AddDate(0, 0, -cfg.AuditLogDays)).Delete(&model.SysAuditLog{})
+	}
+}
+
+// Scheduler coordinates all background goroutines (alerts, geocoder, IP intel, retention, MCMS sync).
+type Scheduler struct {
+	db        *gorm.DB
+	cfg       *config.Config
+	alerts    *AlertEvaluator
+	geocoder  *Geocoder
+	ipIntel   *IPIntelService
+	mcmsSvc   *mcms.SyncService
+	cancel    context.CancelFunc
+}
+
+func NewScheduler(db *gorm.DB, cfg *config.Config, alerts *AlertEvaluator, geocoder *Geocoder, ipIntel *IPIntelService, mcmsSvc *mcms.SyncService) *Scheduler {
+	return &Scheduler{
+		db:       db,
+		cfg:      cfg,
+		alerts:   alerts,
+		geocoder: geocoder,
+		ipIntel:  ipIntel,
+		mcmsSvc:  mcmsSvc,
+	}
+}
+
+func (s *Scheduler) Start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+
+	if s.geocoder != nil {
+		go s.geocoder.Run(ctx)
+	}
+	if s.ipIntel != nil {
+		go s.ipIntel.Run(ctx)
+	}
+
+	// Alert evaluator loop (every 60s)
+	if s.alerts != nil {
+		go func() {
+			ticker := time.NewTicker(60 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					s.alerts.EvaluateAll(ctx)
+				}
+			}
+		}()
+	}
+
+	// Retention cleanup loop (every 6 hours)
+	go func() {
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				RunRetentionCleanup(s.db, s.cfg.Retention)
+			}
+		}
+	}()
+
+	// Scheduled MCMS V5 asset sync loop (checks every 1m whether interval elapsed)
+	if s.mcmsSvc != nil {
+		go func() {
+			var lastRun time.Time
+			ticker := time.NewTicker(1 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					mcmsCfg := s.mcmsSvc.GetConfig()
+					if !mcmsCfg.Enabled || mcmsCfg.BaseURL == "" {
+						continue
+					}
+					interval := time.Duration(mcmsCfg.SyncIntervalMinutes) * time.Minute
+					if interval < 5*time.Minute {
+						interval = 5 * time.Minute
+					}
+					if lastRun.IsZero() || time.Since(lastRun) >= interval {
+						lastRun = time.Now()
+						if _, err := s.mcmsSvc.SyncNow(ctx, "scheduled"); err != nil {
+							log.Printf("[mcms] scheduled sync error: %v", err)
+						}
+					}
+				}
+			}
+		}()
+	}
+}
+
+func (s *Scheduler) Stop() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+}
