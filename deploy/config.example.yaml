@@ -1,0 +1,72 @@
+# ==============================================================================
+# PhoneManager v2 服务端配置文件示例
+# 加载优先级：环境变量 PM_* > 本配置文件 > 内置默认值
+# 指定路径方式：./phonemanager -config /opt/phonemanager/config.yaml 或 PM_CONFIG=...
+# ==============================================================================
+
+server:
+  # HTTP / WebSocket / Agent 隧道主监听地址
+  httpAddr: ":5000"
+  # 外部访问基地址（用于生成 APK 下载链接、Android Enterprise 配机二维码及告警链接）
+  externalUrl: "https://pm.example.com"
+  # 可选：原生 TCP+TLS 反向隧道监听地址（留空则仅使用 WebSocket 隧道 /api/v1/agent/tunnel）
+  tunnelTlsAddr: ""
+  tunnelTlsCert: ""
+  tunnelTlsKey: ""
+  # Gin 运行模式：release | debug | test
+  ginMode: "release"
+  # 运行数据目录（存放 SQLite 数据库、上传的 APK、壁纸、备份与自动生成的 .jwt_secret）
+  dataDir: "./data"
+
+database:
+  # 数据库驱动：sqlite（默认零依赖）| postgres | mysql
+  driver: "sqlite"
+  # 连接串示例：
+  #   sqlite   : "./data/phonemanager.db"
+  #   postgres : "host=postgres user=phonemanager password=changeme dbname=phonemanager port=5432 sslmode=disable TimeZone=Asia/Shanghai"
+  #   mysql    : "phonemanager:changeme@tcp(mysql:3306)/phonemanager?charset=utf8mb4&parseTime=True&loc=Local"
+  dsn: "./data/phonemanager.db"
+  maxOpenConns: 25
+  maxIdleConns: 5
+
+auth:
+  # JWT 签名密钥（强烈建议生产显式配置 32+ 位随机串；留空则首次启动自动生成并持久化至 data/.jwt_secret）
+  jwtSecret: ""
+  # 登录令牌有效时长（小时）
+  tokenExpireHours: 72
+  # Passkey (WebAuthn) 配置（生产环境需与实际 HTTPS 域名一致）
+  rpId: "localhost"
+  rpOrigin: "http://localhost:5000"
+  rpDisplayName: "PhoneManager v2"
+
+socks5:
+  # 是否启用内置双模 4G/5G SOCKS5 代理服务端
+  enabled: true
+  # 统一智能路由 SOCKS5 入口地址（支持 <user>__dev-xxx 与 <user>__grp-xxx__sid-xxx 语法）
+  unifiedAddr: ":1080"
+  # 向前端展示与复制连接串时使用的公网/内网主机地址
+  publicHost: "127.0.0.1"
+  # 单机专属独立端口池范围（管理员在后台动态分配启停）
+  portPoolMin: 10000
+  portPoolMax: 19999
+  # 分组粘性会话（__sid-xxx）默认保持时长（秒）
+  stickyTtlSeconds: 1800
+
+github:
+  # 可选：配置 GitHub 仓库（如 "your-org/PhoneManager"）后，后台 OTA 页可一键同步 GitHub Release APK
+  repo: ""
+  # 私有仓库需填写具备 Contents/Releases 只读权限的 GitHub Personal Access Token
+  token: ""
+  apiBase: "https://api.github.com"
+
+amap:
+  # 可选：高德地图 Web 服务 Key（用于将设备 GPS 坐标逆地理编码为省市区街道地址）
+  key: ""
+
+retention:
+  # 历史数据自动清理保留天数
+  statusHistoryDays: 30
+  deviceLogDays: 14
+  auditLogDays: 90
+  openApiLogDays: 30
+  proxyLogDays: 14

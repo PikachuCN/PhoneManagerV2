@@ -1,0 +1,40 @@
+[Unit]
+Description=PhoneManager v2 Enterprise Business Phone Management Server
+Documentation=https://github.com/phonemanager/phonemanager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=phonemanager
+Group=phonemanager
+WorkingDirectory=/opt/phonemanager
+
+# 可选环境变量文件（如 PM_DB_DRIVER、PM_DB_DSN、PM_JWT_SECRET 等）
+EnvironmentFile=-/opt/phonemanager/.env
+
+# 也可通过环境变量 PM_CONFIG=/opt/phonemanager/config.yaml 指定配置路径
+ExecStart=/opt/phonemanager/phonemanager -config /opt/phonemanager/config.yaml
+
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+# 高并发 SOCKS5 代理与多路复用隧道建议提升文件描述符上限
+LimitNOFILE=65535
+LimitNPROC=4096
+
+# Systemd 安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/phonemanager/data
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=phonemanager
+
+[Install]
+WantedBy=multi-user.target

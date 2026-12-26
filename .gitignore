@@ -1,0 +1,72 @@
+# Databases & runtime data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+dist/
+backups/
+uploads/
+logs/
+*.log
+
+# Environment & local secrets
+.env
+.env.local
+.env.*.local
+config.yaml
+config.local.yaml
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+keystore.properties
+
+# Go build artifacts
+server/phonemanager
+server/phonemanager.exe
+server/*.exe
+server/coverage.out
+server/coverage.html
+server/webdist/dist/*
+!server/webdist/dist/.gitkeep
+
+# Web / Node
+node_modules/
+web/node_modules/
+web/dist/
+web/.umi/
+web/.umi-production/
+web/.cache/
+web/npm-debug.log*
+web/yarn-debug.log*
+web/yarn-error.log*
+web/pnpm-debug.log*
+
+# Android / Gradle
+android/.gradle/
+android/**/build/
+android/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/app/*.iml
+android/captures/
+android/.cxx/
+android/.externalNativeBuild/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE & OS clutter
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini

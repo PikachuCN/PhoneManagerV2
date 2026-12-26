@@ -1,0 +1,117 @@
+# PhoneManager v2 项目规划与里程碑路线图（Project Roadmap）
+
+本文档记录 **PhoneManager v2** 企业级业务手机管理平台的分阶段建设规划、里程碑交付验收标准、Git 里程碑提交节奏及后续版本演进方向。
+
+---
+
+## 1. 里程碑总览
+
+```mermaid
+flowchart LR
+    M1["M1 仓库基建与工程规范<br/>Git/Docker/CI/CD/文档"] --> M2["M2 Go 一体化服务端<br/>三库/RBAC/Smux/SOCKS5/API"]
+    M2 --> M3["M3 极简低内存 Android Agent<br/>NIO蜂窝出口/六层保活/企业模式"]
+    M2 --> M4["M4 Ant Design Pro V6 后台<br/>USB配机/双通道远控/代理/OTA"]
+    M3 --> M5["M5 全栈融合单二进制验收<br/>集成编译/端到端冒烟/v2.0.0"]
+    M4 --> M5
+    M5 --> M6["M6 后期生态演进<br/>MCMS联调/集群调度/高级运维"]
+```
+
+---
+
+## 2. 分阶段里程碑详细规划
+
+### M1：仓库基建、容器化交付与工程规范（✅ 已完成）
+
+**核心目标**：夯实全新代际独立仓库的工程底座、容器交付链路、CI/CD 自动化发版体系与多端协作规范。
+
+- **交付清单**：
+  - 仓库初始化（默认 `main` 分支）、精细化 `.gitignore`（防护数据库、密钥、构建产物与内嵌目录）
+  - 三阶段多架构静态构建 `Dockerfile`（~30MB Alpine 非 root 镜像）与 `docker-compose.yml`（默认 SQLite + `postgres`/`mysql` Profiles）
+  - GitHub Actions 自动化校验流水线 `.github/workflows/ci.yml` 与 `v*` Tag 全平台自动发版流水线 `.github/workflows/release.yml`（多平台服务端包 + GHCR 多架构镜像 + 固定签名 R8 APK + `SIGNATURE_CHECKSUM`）
+  - 生产部署模板：`deploy/config.example.yaml`、`deploy/nginx.conf`、`deploy/phonemanager.service`
+  - 跨平台构建与固定密钥脚本：`scripts/build-all.ps1`/`.sh`、`scripts/generate-keystore.ps1`/`.sh`
+  - 完整文档体系：`README.md`、`AGENTS.md`、`docs/DEPLOYMENT.md`、`docs/PROTOCOL.md`、`docs/MCMS_V5_INTEGRATION.md`、`docs/PROJECT_ROADMAP.md`
+- **验收标准**：所有脚本语法与 YAML 校验通过、`generate-keystore` 实测输出合法 43 位 URL-safe Base64 `SIGNATURE_CHECKSUM`，完成 M1 中文里程碑提交。
+
+---
+
+### M2：Go 一体化服务端与双模 4G SOCKS5 反向隧道引擎（进行中）
+
+**核心目标**：交付可 `CGO_ENABLED=0` 纯静态编译、三数据库无缝切换的企业级 Go 后端核心。
+
+- **交付清单**：
+  - 配置加载器（`config.yaml` + `PM_*` 环境变量覆盖）与 `embed.FS` 前端托管层
+  - GORM v2 多方言存储层（SQLite WAL / PostgreSQL / MySQL）与幂等初始化种子数据
+  - 企业级认证与权限：JWT + Passkey（WebAuthn）+ 三级 RBAC 权限码 + 按设备分组的 `DataScope` 行级隔离 + 审计日志
+  - 自研 `PM-Tunnel`（`Smux v2` over WebSocket `/api/v1/agent/tunnel`），一机一密握手与 `0x01 PROXY_TCP` / `0x02 LOCAL_ADB` / `0x03 CONTROL_RPC` 多路流分发
+  - 双模高性能 SOCKS5 服务端（统一智能路由 `:1080` + 动态专属端口池 `10000-19999` + 实测出口 IP/延迟探针）
+  - 远程 WebADB WebSocket 网关、按需无障碍远控网关、纯 Go APK Manifest 解析与 GitHub Release OTA 同步引擎
+  - MCMS V5 资产对账同步引擎、对外 OpenAPI（`/api/open/v1/*`）与告警/高德逆编码/IP 风险画像/备份清理后台任务
+- **验收标准**：`go vet ./...` 与 `go test -v -race ./...` 全部通过（含三库迁移、RBAC 分组隔离、Smux+SOCKS5 端到端转发、MCMS Mock 对账单测），`CGO_ENABLED=0 go build` 零错误。
+
+---
+
+### M3：极简低内存原生 Android Agent 与可选企业专机模式（进行中）
+
+**核心目标**：打造 0 原生 `.so`、极简原生 UI、常驻 PSS 15~28 MB、通用包 ~1.5~2.0 MB 的高稳定业务手机客户端。
+
+- **交付清单**：
+  - 零臃肿工程骨架（`com.mcms.phonemanager.agent`，无 `appcompat`/`material`/`constraintlayout`/`WorkManager`/`libfrpc.so`，开启 R8 压缩）
+  - 纯 Kotlin `SmuxSession`（v2 线缆级兼容）+ 单线程 NIO `Selector`（`NioProxyEngine` + 有界 `ByteBufferPool` + `CMD_UPD` 背压）+ `CellularNetworkBinder`（强制 `TRANSPORT_CELLULAR` 绑定与蜂窝专属 DNS）
+  - 六层低内存强保活（前台服务 + 空闲 `eventTypes=0` 无障碍强绑定 + 原生 `JobScheduler` + `AlarmManager` + `DirectBoot` + 厂商白名单引导）
+  - 全功能按需 `AgentAccessibilityService`（Android 11+ 免弹窗 WebP 画面流、手势触控、UI 控件树、受控安装辅助、无线调试恢复引导）
+  - 可选企业专机模式（`EnterpriseAdminReceiver` + `EnterprisePolicyManager`，支持开箱扫码零接触激活与 USB `dpm set-device-owner`，提供防卸载、权限自授、企业合规策略与 100% 静默 OTA）
+  - 极简一屏原生 `MainActivity`、`RingLogBuffer`、安全合规与增量应用清单采集、三级降级 OTA 状态机、`ProvisioningProvider`
+- **验收标准**：Gradle 单元测试（`SmuxSession`、`RingLogBuffer` 等）与 Debug/Release 构建通过，校验 APK 零 `.so` 残留且体积符合瘦身目标。
+
+---
+
+### M4：Ant Design Pro V6 企业管理后台与三通道远程管控（进行中）
+
+**核心目标**：对标 MCMS V5 视觉与交互规范，交付全业务闭环的企业管理控制台。
+
+- **交付清单**：
+  - 认证与全局外壳：账密 + Passkey 免密登录、统一权限指令 `src/access.ts`、前后端同源版本徽章
+  - 运营大盘、设备中心（多维检索/批量指令/重复设备智能合并/详情多 Tab + MCMS 台账卡 + 企业策略面板）、设备高德地图与分组管理
+  - **新机入库与企业模式配机中心**：浏览器 WebUSB 一键配机工作台（可选勾选启用 Device Owner）+ 新购手机开箱零接触企业模式二维码生成器 + 注册口令管理
+  - **双通道远程控制台**：远程 WebADB/Scrcpy 60fps 投屏/Shell/文件管理 + 无障碍远程桌面（实时画布触控 + 控件树检视器 + 快捷物理按键）
+  - 4G SOCKS5 代理中转中心（连接串生成器、专属端口动态管理、一键实测真实 4G 出口 IP 与延迟、代理账号配额管理）
+  - OTA 版本中心（本地上传 + 一键从 GitHub Releases 同步、灰度/全量下发与批准安装）、远程配置与壁纸下发
+  - MCMS V5 对接配置页、PhoneManager OpenAPI 密钥管理、RBAC 用户/角色/分组数据权限、告警中心、备份清理与审计日志
+- **验收标准**：`npm run typecheck` 与 `npm run build` 零告警/零报错产出 `web/dist`，所有路由、字段名与权限码与 Go 服务端 100% 对齐。
+
+---
+
+### M5：全栈一体化融合验收与 `v2.0.0` 首版发布
+
+**核心目标**：验证前后端单二进制融合构建、跨模块协议一致性与真机端到端场景。
+
+- **验收清单**：
+  1. 执行 `scripts/build-all.ps1` 验证 `web/dist` 内嵌至 `CGO_ENABLED=0` 单二进制 `phonemanager.exe`；
+  2. 启动实测临时单二进制实例执行全链路冒烟测试：SPA 首页、`/api/v1/system/version`、登录与 RBAC/分组隔离、设备注册 `enroll` → Smux v2 WS 隧道 → 双模 SOCKS5 转发、`enterprise-qr` 二维码载荷生成；
+  3. 真机实测验证（WiFi+4G 双开强制蜂窝出网、内存 PSS 实测、远程 WebADB 与无障碍双通道免线操控、标准模式与企业模式 OTA 升级）；
+  4. 按规范完成全部里程碑中文 Git 提交，生成固定企业签名密钥配置 GitHub Secrets，推送 `v2.0.0` Tag 触发首次全自动发版。
+
+---
+
+### M6：后期演进与生态扩展规划（v2.1+）
+
+| 演进方向 | 规划内容 |
+| :--- | :--- |
+| **MCMS V5 正式双向联调** | 按 [`docs/MCMS_V5_INTEGRATION.md`](MCMS_V5_INTEGRATION.md) 在 MCMS V5 仓库落地 `/api/open/phone` 三步接口，开启定时自动资产对账、硬件参数回补与资产异常状态联动告警 |
+| **批量自动化编排与任务中心** | 引入面向设备分组的定时任务编排（定时重启维护窗口、定时刷新出口 IP、批量合规基线巡检与自动修复） |
+| **高可用与多地域代理网关** | 支持多节点无状态边缘 SOCKS5 / Tunnel 网关水平扩展与共享 PostgreSQL/Redis 会话状态，支撑千台以上手机规模 |
+| **企业专机策略模板库** | 按业务场景（直播机、社媒运营机、测试专用机）沉淀可复用 Device Owner 合规模板（应用白名单、Kiosk 锁屏、网络与密码基线） |
+| **可观测性与指标暴露** | 暴露 `/metrics` Prometheus 指标端点（在线设备数、隧道流并发、各手机 4G 代理吞吐/建连耗时/失败率、内存与协程监控），对接 Grafana 看板 |
+
+---
+
+## 3. Git 里程碑提交节奏
+
+严格遵循全局中文 Git 提交规范，每个里程碑在对应模块通过校验后形成一条清晰、可回溯的原子提交：
+
+1. **M1**：`构建(基建): 初始化仓库结构、容器编排、自动发版流水线与项目规范文档`
+2. **M2**：`新增(服务端): 实现Go一体化服务端、多库存储、RBAC权限与双模SOCKS5隧道引擎`
+3. **M3**：`新增(客户端): 实现零臃肿原生Android Agent、NIO蜂窝出口与可选企业模式`
+4. **M4**：`新增(前端): 实现Ant Design Pro V6管理后台与三通道远程管控工作台`
+5. **M5**：`测试(验收): 完成全栈融合单二进制构建与端到端联调验收`（如有跨模块联调修补则独立记录 `修复(...): ...` 提交）

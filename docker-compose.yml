@@ -1,0 +1,142 @@
+# ==============================================================================
+# PhoneManager v2 - Docker Compose 生产编排（一体化单镜像）
+#
+# 使用方式：
+#   1. 默认零依赖 SQLite 模式（推荐单机快速部署）：
+#      docker compose up -d
+#   2. 启用内置 PostgreSQL 模式：
+#      PM_DB_DRIVER=postgres \
+#      PM_DB_DSN="host=postgres user=phonemanager password=phonemanager dbname=phonemanager port=5432 sslmode=disable TimeZone=Asia/Shanghai" \
+#      docker compose --profile postgres up -d
+#   3. 启用内置 MySQL 8 模式：
+#      PM_DB_DRIVER=mysql \
+#      PM_DB_DSN="phonemanager:phonemanager@tcp(mysql:3306)/phonemanager?charset=utf8mb4&parseTime=True&loc=Local" \
+#      docker compose --profile mysql up -d
+#   4. 零停机快速升级（搭配 GHCR 自动发版）：
+#      docker compose pull && docker compose up -d
+# ==============================================================================
+
+services:
+  phonemanager:
+    image: ${PM_IMAGE:-ghcr.io/phonemanager/phonemanager:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${PM_VERSION:-dev}
+        COMMIT: ${PM_COMMIT:-local}
+        BUILD_TIME: ${PM_BUILD_TIME:-}
+    container_name: phonemanager
+    restart: unless-stopped
+    ports:
+      # Web 管理后台 / REST API / Agent Smux v2 WebSocket 隧道 / 远程 WebADB & 无障碍 WS
+      - "${PM_HTTP_PORT:-5000}:5000"
+      # 统一智能路由 SOCKS5 入口端口
+      - "${PM_SOCKS5_PORT:-1080}:1080"
+      # 单机专属 SOCKS5 端口池（默认映射 10000-10100，按需扩大范围或使用 network_mode: host）
+      - "${PM_SOCKS5_POOL_MAPPING:-10000-10100:10000-10100}"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PM_HTTP_ADDR: ":5000"
+      PM_GIN_MODE: ${PM_GIN_MODE:-release}
+      PM_DATA_DIR: "/app/data"
+      PM_EXTERNAL_URL: ${PM_EXTERNAL_URL:-http://localhost:5000}
+
+      # 数据库配置（默认 SQLite；切换至 postgres/mysql 时设置 PM_DB_DRIVER 与 PM_DB_DSN）
+      PM_DB_DRIVER: ${PM_DB_DRIVER:-sqlite}
+      PM_DB_DSN: ${PM_DB_DSN:-/app/data/phonemanager.db}
+      PM_DB_MAX_OPEN_CONNS: ${PM_DB_MAX_OPEN_CONNS:-25}
+      PM_DB_MAX_IDLE_CONNS: ${PM_DB_MAX_IDLE_CONNS:-5}
+
+      # 鉴权与 Passkey (WebAuthn)
+      PM_JWT_SECRET: ${PM_JWT_SECRET:-}
+      PM_JWT_EXPIRE_HOURS: ${PM_JWT_EXPIRE_HOURS:-72}
+      PM_WEBAUTHN_RPID: ${PM_WEBAUTHN_RPID:-localhost}
+      PM_WEBAUTHN_ORIGIN: ${PM_WEBAUTHN_ORIGIN:-http://localhost:5000}
+      PM_WEBAUTHN_DISPLAY_NAME: ${PM_WEBAUTHN_DISPLAY_NAME:-PhoneManager v2}
+
+      # 双模 4G/5G SOCKS5 代理引擎
+      PM_SOCKS5_ENABLED: ${PM_SOCKS5_ENABLED:-true}
+      PM_SOCKS5_ADDR: ":1080"
+      PM_SOCKS5_PUBLIC_HOST: ${PM_SOCKS5_PUBLIC_HOST:-127.0.0.1}
+      PM_SOCKS5_POOL_MIN: ${PM_SOCKS5_POOL_MIN:-10000}
+      PM_SOCKS5_POOL_MAX: ${PM_SOCKS5_POOL_MAX:-10100}
+      PM_SOCKS5_STICKY_TTL: ${PM_SOCKS5_STICKY_TTL:-1800}
+
+      # 可选：GitHub Release APK 自动同步 & 高德地图逆地理编码
+      PM_GITHUB_REPO: ${PM_GITHUB_REPO:-}
+      PM_GITHUB_TOKEN: ${PM_GITHUB_TOKEN:-}
+      PM_AMAP_KEY: ${PM_AMAP_KEY:-}
+    volumes:
+      # 持久化 SQLite 数据库、JWT 密钥、APK 版本包、壁纸与备份文件
+      - ./data:/app/data
+      # 如需自定义 config.yaml，可取消下行注释并挂载
+      # - ./deploy/config.yaml:/app/config.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5000/api/v1/system/version >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - pm-net
+
+  # ============================================================================
+  # 可选 Profile：PostgreSQL 16 数据库（docker compose --profile postgres up -d）
+  # ============================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: phonemanager-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      POSTGRES_DB: ${POSTGRES_DB:-phonemanager}
+      POSTGRES_USER: ${POSTGRES_USER:-phonemanager}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phonemanager}
+    volumes:
+      - pm_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-phonemanager} -d ${POSTGRES_DB:-phonemanager}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - pm-net
+
+  # ============================================================================
+  # 可选 Profile：MySQL 8.4 数据库（docker compose --profile mysql up -d）
+  # ============================================================================
+  mysql:
+    image: mysql:8.4
+    container_name: phonemanager-mysql
+    profiles: ["mysql"]
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-phonemanager}
+      MYSQL_USER: ${MYSQL_USER:-phonemanager}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-phonemanager}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-phonemanager_root}
+    volumes:
+      - pm_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u${MYSQL_USER:-phonemanager} -p${MYSQL_PASSWORD:-phonemanager} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - pm-net
+
+volumes:
+  pm_postgres_data:
+  pm_mysql_data:
+
+networks:
+  pm-net:
+    driver: bridge
