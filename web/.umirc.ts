@@ -11,6 +11,18 @@ export default defineConfig({
   request: {},
   mock: false,
   hash: true,
+  targets: {
+    chrome: 94,
+    edge: 94,
+    firefox: 102,
+    safari: 16,
+  },
+  jsMinifierOptions: {
+    target: ['es2022', 'chrome94'],
+  },
+  cssMinifierOptions: {
+    target: ['chrome94'],
+  },
   esbuildMinifyIIFE: true,
   outputPath: 'dist',
   layout: {
