@@ -10,13 +10,13 @@ PhoneManager v2 采用**单镜像一体化交付 + 全新代际隔离**设计，
 
 | 模块目录 | 技术栈 | 核心职责 | 归属边界 |
 | :--- | :--- | :--- | :--- |
-| `server/` | Go 1.24+、`Gin`、`GORM v2`、`xtaci/smux` v2、`glebarez/sqlite` | 单二进制一体化服务端（`embed.FS` 内嵌前端）、三库存储、RBAC+分组行级隔离、PM-Tunnel 反向隧道、双模 SOCKS5、远程 WebADB/无障碍 WS 网关、设备墙低带宽快照中心（`SnapshotStore`）、`OwnCore.Ping` 公网 IP 竞速与离线 GeoIP/纯真 `qqwry.dat` 解析、直连 `PikachuCN/PhoneManagerV2` 自动 OTA、MCMS 同步与 OpenAPI | 后端源码独立维护，严禁引入 CGO 依赖 |
-| `web/` | `@umijs/max` 4（Ant Design Pro V6）、React 18、TypeScript 5、`antd` 5、`@yume-chan/adb` | 企业管理后台、首次启动智能登录引导、仿真手机平铺「设备墙」（`/devices/wall`）、USB WebADB 一键配机与企业二维码生成、远程 WebADB/Scrcpy 投屏、无障碍远程桌面、代理中转中心、GitHub 自动 OTA 与 RBAC 管理 | 静态构建输出至 `web/dist` 供 Go 嵌入 |
-| `android/` | Kotlin 原生 Android（`com.mcms.phonemanager.agent`）、`minSdk=26`、`targetSdk=35` | ~290 KB 极简一屏客户端、纯 Kotlin Smux v2、单线程 NIO 4G/5G 蜂窝出口、蜂窝公网 IP 竞速探测、六层保活、按需无障碍远控与单帧快照、可选 Device Owner 企业模式、升级地址保留与连败 5 次自动回退原服务器 | 零臃肿依赖、零 `.so` 原生库、开启 R8 压缩 |
+| `server/` | Go 1.24+、`Gin`、`GORM v2`、`xtaci/smux` v2、`glebarez/sqlite` | 单二进制一体化服务端（`embed.FS` 内嵌前端）、三库存储、RBAC+分组行级隔离、PM-Tunnel 反向隧道、双模 SOCKS5、远程 WebADB/无障碍 WS 网关、设备墙低带宽快照中心（`SnapshotStore`）、`OwnCore.Ping` 公网 IP 竞速与离线 GeoIP/纯真 `qqwry.dat` 解析、直连 `PikachuCN/PhoneManagerV2` 自动 OTA、**Agent 源码自动同步与双引擎编译器（本地/Builder Gradle + GitHub Actions 云端兜底）+ Keystore 托管 + Webhook + Beta 晋升正式版**、MCMS 同步与 OpenAPI | 后端源码独立维护，严禁引入 CGO 依赖 |
+| `web/` | `@umijs/max` 4（Ant Design Pro V6）、React 18、TypeScript 5、`antd` 5、`@yume-chan/adb` | 企业管理后台、首次启动智能登录引导、仿真手机平铺「设备墙」（`/devices/wall`）、USB WebADB 一键配机与企业二维码生成、远程 WebADB/Scrcpy 投屏、无障碍远程桌面、代理中转中心、GitHub 自动 OTA、**源码自动构建实时日志与密钥管理面板**及 RBAC 管理 | 静态构建输出至 `web/dist` 供 Go 嵌入 |
+| `android/` | Kotlin 原生 Android（`com.mcms.phonemanager.agent`）、`minSdk=26`、`targetSdk=35` | ~298 KB 极简一屏客户端、纯 Kotlin Smux v2、单线程 NIO 4G/5G 蜂窝出口、蜂窝公网 IP 竞速探测、六层保活、按需无障碍远控与单帧快照、可选 Device Owner 企业模式、升级地址保留与连败 5 次自动回退原服务器 | 零臃肿依赖、零 `.so` 原生库、开启 R8 压缩 |
 | `deploy/` | YAML / Nginx / Systemd | `config.example.yaml`、HTTPS/WebSocket 反代配置、Linux systemd 服务单元 | 生产部署模板，不含任何真实密钥 |
 | `docs/` | Markdown & PNG | 使用与配置说明书（`USER_MANUAL.md`）、架构协议（`PROTOCOL.md`）、部署手册（`DEPLOYMENT.md`）、MCMS 对接契约（`MCMS_V5_INTEGRATION.md`）、路线图（`PROJECT_ROADMAP.md`）与配图（`images/`） | 与代码同步演进 |
-| `scripts/` | PowerShell / Bash | 本地全栈一体化构建（`build-all.*`）、Android 交互式/传参快捷打包（`build-android.*`）、固定企业签名密钥与 QR `SIGNATURE_CHECKSUM` 生成（`generate-keystore.*`） | 跨平台 Windows/Linux 支持 |
-| `.github/` & 根目录 | Docker / Compose / GitHub Actions | `Dockerfile`、`docker-compose.yml`、`ci.yml`、`release.yml`、`.gitignore`、`README.md`、`AGENTS.md` | 容器化与全自动发版基础设施 |
+| `scripts/` | PowerShell / Bash | 本地全栈一体化构建（`build-all.*`）、Android 交互式/传参快捷打包（`build-android.*`）、**一键全平台发版（`release.*`）**、固定企业签名密钥与 QR `SIGNATURE_CHECKSUM` 生成（`generate-keystore.*`） | 跨平台 Windows/Linux 支持 |
+| `.github/` & 根目录 | Docker / Compose / GitHub Actions | `Dockerfile`、`Dockerfile.builder`、`docker-compose.yml`、`ci.yml`、`release.yml`、`build-agent-source.yml`、`.gitignore`、`.gitattributes`、`README.md`、`AGENTS.md` | 容器化与全自动发版基础设施 |
 
 ---
 
@@ -114,6 +114,18 @@ cd android
 # Linux / macOS
 ./scripts/build-all.sh
 ./scripts/build-all.sh --with-android
+```
+
+### 一键发布全平台全架构 Release（交互式 / CLI / DryRun）
+```powershell
+# Windows
+.\scripts\release.ps1                      # 交互式引导选版并推送 Annotated Tag
+.\scripts\release.ps1 -Bump patch -DryRun  # 演练推算补丁版本号
+.\scripts\release.ps1 -Version v2.1.0      # 直接发布指定版本
+
+# Linux / macOS
+./scripts/release.sh --bump patch --dry-run
+./scripts/release.sh --version v2.1.0
 ```
 
 ### 生成 Android 固定企业签名密钥（含 Enterprise QR `SIGNATURE_CHECKSUM`）

@@ -12,7 +12,9 @@
 #      PM_DB_DRIVER=mysql \
 #      PM_DB_DSN="phonemanager:phonemanager@tcp(mysql:3306)/phonemanager?charset=utf8mb4&parseTime=True&loc=Local" \
 #      docker compose --profile mysql up -d
-#   4. 零停机快速升级（搭配 GHCR 自动发版）：
+#   4. 可选：启用带 Android SDK 35 + JDK 17 的源码直编版服务端（支持后台本地极速编译 Agent APK）：
+#      docker compose --profile builder up -d --build phonemanager-builder
+#   5. 零停机快速升级（搭配 GHCR 自动发版）：
 #      docker compose pull && docker compose up -d
 # ==============================================================================
 
@@ -133,9 +135,66 @@ services:
     networks:
       - pm-net
 
+  # ============================================================================
+  # 可选 Profile：带 JDK 17 + Android SDK 35 的容器内源码直编版服务端
+  # 用法（与默认轻量 phonemanager 互斥占用 5000/1080 端口，二选一运行即可）：
+  #   docker compose --profile builder up -d --build phonemanager-builder
+  # ============================================================================
+  phonemanager-builder:
+    build:
+      context: .
+      dockerfile: Dockerfile.builder
+      args:
+        VERSION: ${PM_VERSION:-dev}
+        COMMIT: ${PM_COMMIT:-local}
+        BUILD_TIME: ${PM_BUILD_TIME:-}
+    container_name: phonemanager-builder
+    profiles: ["builder"]
+    restart: unless-stopped
+    ports:
+      - "${PM_HTTP_PORT:-5000}:5000"
+      - "${PM_SOCKS5_PORT:-1080}:1080"
+      - "${PM_SOCKS5_POOL_MAPPING:-10000-10100:10000-10100}"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PM_HTTP_ADDR: ":5000"
+      PM_GIN_MODE: ${PM_GIN_MODE:-release}
+      PM_DATA_DIR: "/app/data"
+      PM_EXTERNAL_URL: ${PM_EXTERNAL_URL:-http://localhost:5000}
+      PM_DB_DRIVER: ${PM_DB_DRIVER:-sqlite}
+      PM_DB_DSN: ${PM_DB_DSN:-/app/data/phonemanager.db}
+      PM_DB_MAX_OPEN_CONNS: ${PM_DB_MAX_OPEN_CONNS:-25}
+      PM_DB_MAX_IDLE_CONNS: ${PM_DB_MAX_IDLE_CONNS:-5}
+      PM_JWT_SECRET: ${PM_JWT_SECRET:-}
+      PM_JWT_EXPIRE_HOURS: ${PM_JWT_EXPIRE_HOURS:-72}
+      PM_WEBAUTHN_RPID: ${PM_WEBAUTHN_RPID:-localhost}
+      PM_WEBAUTHN_ORIGIN: ${PM_WEBAUTHN_ORIGIN:-http://localhost:5000}
+      PM_WEBAUTHN_DISPLAY_NAME: ${PM_WEBAUTHN_DISPLAY_NAME:-PhoneManager v2}
+      PM_SOCKS5_ENABLED: ${PM_SOCKS5_ENABLED:-true}
+      PM_SOCKS5_ADDR: ":1080"
+      PM_SOCKS5_PUBLIC_HOST: ${PM_SOCKS5_PUBLIC_HOST:-127.0.0.1}
+      PM_SOCKS5_POOL_MIN: ${PM_SOCKS5_POOL_MIN:-10000}
+      PM_SOCKS5_POOL_MAX: ${PM_SOCKS5_POOL_MAX:-10100}
+      PM_SOCKS5_STICKY_TTL: ${PM_SOCKS5_STICKY_TTL:-1800}
+      PM_GITHUB_REPO: ${PM_GITHUB_REPO:-PikachuCN/PhoneManagerV2}
+      PM_GITHUB_TOKEN: ${PM_GITHUB_TOKEN:-}
+      PM_AMAP_KEY: ${PM_AMAP_KEY:-}
+    volumes:
+      - ./data:/app/data
+      - pm_gradle_cache:/home/phonemanager/.gradle
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5000/api/v1/system/version >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - pm-net
+
 volumes:
   pm_postgres_data:
   pm_mysql_data:
+  pm_gradle_cache:
 
 networks:
   pm-net:

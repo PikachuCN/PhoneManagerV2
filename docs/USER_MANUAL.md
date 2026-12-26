@@ -100,9 +100,22 @@ PhoneManager v2 客户端（包名 `com.mcms.phonemanager.agent`）采用零臃�
 
 脚本会自动查找本机 JDK 17+（包括 Android Studio 内置 `jbr`）与 Android SDK，执行 R8 压缩编译、校验 0 `.so` 库，并将产物输出至 `dist/PhoneManager-Agent-<版本>-release.apk`，同时打印 SHA-256 与供企业扫码配机使用的 `SIGNATURE_CHECKSUM`。
 
-### 2.2 GitHub Actions 自动发版（默认空地址通用包）
+### 2.2 一键全平台发版与 GitHub Actions 通用包
 
-向 `https://github.com/PikachuCN/PhoneManagerV2` 推送 `v*` 标签（如 `git tag v2.1.0 && git push origin v2.1.0`）时，`.github/workflows/release.yml` 默认以 **空服务器地址**（`AGENT_SERVER_URL=""`）构建通用签名 APK，并随 Release 附上 `android-signature-info.txt` 与 `SHA256SUMS.txt`。
+使用仓库内置一键发版脚本向 `https://github.com/PikachuCN/PhoneManagerV2` 推送 `v*` 标签即可全自动产出 **7 架构一体化服务端、独立管理后台静态包、3 架构 GHCR 镜像及空地址通用签名 APK**：
+
+```powershell
+# Windows 交互式引导发版（支持 -Bump patch/minor/major/beta、-Version v2.1.0、-DryRun）
+.\scripts\release.ps1
+.\scripts\release.ps1 -Bump patch -DryRun
+```
+
+```bash
+# Linux / macOS
+./scripts/release.sh --bump patch
+```
+
+`.github/workflows/release.yml` 默认以 **空服务器地址**（`AGENT_SERVER_URL=""`）构建通用签名 APK，并随 Release 附上 `android-signature-info.txt` 与 `SHA256SUMS.txt`。
 
 ### 2.3 服务器地址优先级与「5 次连败自动回退原地址」防失联状态机
 
@@ -229,6 +242,22 @@ curl -x "socks5h://crawler__dev-SJ-2026-0001:pass123@127.0.0.1:1080" https://4.i
      - 安装模式：**静默升级**（Device Owner 企业专机 100% 后台锁屏无感静默完成；普通机由无障碍受控辅助或系统确认）或 **两段确认模式**；
      - 网络保护：默认仅在连接 **WiFi 免流网络** 时自动下载安装包（可按需开启移动网络下载）。
    - **3 次连续失败自动熔断**：若某台手机因系统空间不足或特殊 ROM 限制对同一目标版本连续上报 `FAILED` 达 3 次（可配），服务端自动将该手机的升级通道切为 `manual`（暂停自动升级并记录审计日志），彻底防止死循环耗流；排查解决后在设备编辑弹窗中将通道改回 `stable` 即可恢复自动升级。
+
+### 6.1 管理后台「Agent 源码自动同步、双引擎编译与 Beta 晋升全网」（极速迭代）
+
+针对高频迭代 Android 客户端功能的场景，无需每次手工打 Tag 发布正式 Release，即可在管理后台实现「**提交 `android/` 代码 → 后台自动拉取编译 → 灰度测试机秒级升级 → 一键晋升正式版推广全网**」：
+
+1. **环境与固定签名密钥准备**：
+   - 进入 **客户端与升级 → OTA 版本中心 → 「源码自动构建（极速迭代）」** Tab；
+   - 顶部环境自检条会自动展示本机 / 容器是否具备 `JDK 17`、`Android SDK 35`、`Git` 与 `企业签名 Keystore`，并给出推荐引擎（本机或 `Dockerfile.builder` 容器自动推荐 **本地直编**；30 MB 轻量容器自动推荐 **GitHub Actions 云端编译兜底**）；
+   - 点击 **「签名密钥管理」**，上传已有企业 `.keystore`/`.jks` 或点击 **「一键生成固定企业密钥」**（持久化于 `<DataDir>/keystore/` 并自动计算 `SIGNATURE_CHECKSUM`），确保源码编译包与线上手机签名 100% 一致可无缝覆盖安装。
+2. **开启精准增量监测（仅监听 `android/` 目录）**：
+   - 点击 **「配置自动构建策略」**，设置仓库（默认 `PikachuCN/PhoneManagerV2`）、分支（默认 `main`）、监听目录（默认 `android`）、轮询周期（默认 15 分钟）或将页面展示的 **GitHub Push Webhook URL**（`/api/v1/webhooks/agent-source-build`）与密钥配置到仓库 Webhook（强制 HMAC-SHA256 验签）；
+   - 修改 `web/`、`server/` 或文档提交**绝不会误触发** Android 编译，仅当 `android/` 目录有新 Commit 时自动启动构建。
+3. **自动单调版本号、实时日志与 Beta 晋升正式版**：
+   - 构建系统自动计算 `versionCode = max(源码 versionCode, 数据库同包名最高 versionCode + 1)` 与 `versionName = <baseVer>-dev.<shortSha>`，绝不发生版本号倒退；
+   - 点击任务行的 **「查看日志」** 可在深色终端抽屉实时观看 Gradle / 云端编译输出，或点击 **「中止」** 取消进行中的任务；
+   - 编译完成后自动入库并默认激活 **`beta` 灰度通道** 自动升级测试机；确认稳定后，在 **「APK 版本库」** Tab 点击对应 Beta 版本的 **「晋升正式版」**，即可一键同步为 `stable` 通道当前生效版并触发全网自动升级。
 
 ---
 

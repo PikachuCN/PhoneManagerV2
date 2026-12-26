@@ -31,6 +31,7 @@ FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS server-builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
+ARG TARGETVARIANT=""
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILD_TIME=unknown
@@ -46,7 +47,12 @@ COPY server/ ./
 RUN rm -rf ./webdist/dist/*
 COPY --from=web-builder /src/web/dist/ ./webdist/dist/
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+RUN GOARM_VAL="" \
+    && if [ "${TARGETARCH}" = "arm" ]; then \
+         GOARM_VAL="${TARGETVARIANT#v}"; \
+         GOARM_VAL="${GOARM_VAL:-7}"; \
+       fi \
+    && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOARM=${GOARM_VAL} \
     go build -trimpath \
     -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME}" \
     -o /out/phonemanager \

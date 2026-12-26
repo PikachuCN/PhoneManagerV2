@@ -77,13 +77,37 @@
 docker compose pull && docker compose up -d
 ```
 
+### 2.4 可选：内置 Android SDK 35 的源码直编版容器（`Dockerfile.builder`）
+
+若希望服务端直接部署在 Docker 中、且无需依赖 GitHub Actions 云编译即可**在容器内秒级自动同步并编译 Android Agent 源码**，可使用仓库内置的 `Dockerfile.builder`（内置 `eclipse-temurin:17-jdk-jammy` + `git` + Android SDK 35 + 持久化 Gradle 缓存卷 `pm_gradle_cache`）：
+
+```bash
+# 注意：phonemanager-builder 与默认轻量 phonemanager 共享 5000/1080 端口，二选一运行即可
+docker compose stop phonemanager 2>/dev/null || true
+docker compose --profile builder up -d --build phonemanager-builder
+```
+
+> 默认轻量生产镜像（`Dockerfile`，~30 MB）保持极简不变；在轻量容器中仍可通过后台「OTA 版本中心 → 源码自动构建」启用 **GitHub Actions 云端编译兜底模式**（自动触发 `.github/workflows/build-agent-source.yml` 并下载产物入库）。
+
 ---
 
-## 3. 方式二：Linux 单文件静态二进制 + Systemd 部署
+## 3. 方式二：Linux / Windows / macOS 7 架构单文件静态二进制 + Systemd 部署
 
-PhoneManager 服务端为 `CGO_ENABLED=0` 纯静态编译单二进制（已通过 `embed.FS` 内嵌 Ant Design Pro V6 前端）：
+PhoneManager 服务端为 `CGO_ENABLED=0` 纯静态编译单二进制（已通过 `embed.FS` 内嵌 Ant Design Pro V6 前端），每次 GitHub Release 自动产出 **7 个架构服务端包** 及 **1 个独立管理后台静态包**：
 
-1. 从 GitHub Release 下载对应架构压缩包（`phonemanager-vX.Y.Z-linux-amd64.tar.gz` 或 `linux-arm64.tar.gz`）；
+| 目标平台 | 产物文件名 | 说明 |
+| :--- | :--- | :--- |
+| Linux x86_64 | `phonemanager-vX.Y.Z-linux-amd64.tar.gz` | 常规 x64 云服务器 / 物理机 |
+| Linux ARM64 | `phonemanager-vX.Y.Z-linux-arm64.tar.gz` | 鲲鹏 / AWS Graviton / 树莓派 4/5 64 位 |
+| Linux ARMv7 | `phonemanager-vX.Y.Z-linux-armv7.tar.gz` | 32 位 ARMv7 软路由 / 工控机 / 树莓派 3 |
+| Windows x86_64 | `phonemanager-vX.Y.Z-windows-amd64.zip` | Windows 10/11 / Server x64 |
+| Windows ARM64 | `phonemanager-vX.Y.Z-windows-arm64.zip` | Windows ARM64 设备 |
+| macOS Intel | `phonemanager-vX.Y.Z-darwin-amd64.tar.gz` | Intel Mac |
+| macOS Apple Silicon | `phonemanager-vX.Y.Z-darwin-arm64.tar.gz` | M1/M2/M3/M4 Mac |
+| 独立前端静态包 | `phonemanager-web-vX.Y.Z.tar.gz` | 可选：前后端分离托管至独立 Nginx / CDN |
+
+Linux Systemd 安装步骤：
+1. 从 GitHub Release 下载对应架构压缩包（如 `phonemanager-v2.1.0-linux-amd64.tar.gz`）；
 2. 创建专用非特权用户与目录：
    ```bash
    sudo useradd --system --no-create-home --shell /usr/sbin/nologin phonemanager
@@ -141,18 +165,35 @@ sudo nginx -t && sudo systemctl reload nginx
    - `ANDROID_KEY_ALIAS`
    - `ANDROID_KEY_PASSWORD`
 
-### 5.2 推送 Tag 触发一键全平台发版
+### 5.2 使用一键发版脚本触发全平台全架构自动发版
 
-```bash
-git tag v2.0.0
-git push origin v2.0.0
+推荐使用内置跨平台脚本 `scripts/release.ps1`（Windows）或 `scripts/release.sh`（Linux/macOS），自动同步远端 Tag、检查工作区洁净度、预览未发版中文提交清单、创建 Annotated Tag 并推送：
+
+```powershell
+# Windows：交互式引导选择 patch / minor / major / beta / 自定义版本
+.\scripts\release.ps1
+# 免交互演练与直接发版
+.\scripts\release.ps1 -Bump patch -DryRun
+.\scripts\release.ps1 -Bump patch
 ```
 
-`.github/workflows/release.yml` 将全自动完成：
-1. 编译内嵌前端的 `linux-amd64`、`linux-arm64`、`windows-amd64` 服务端压缩包与 `SHA256SUMS.txt`；
-2. 构建并推送多架构 Docker 镜像（`linux/amd64`、`linux/arm64`）至 `ghcr.io/<owner>/<repo>`；
-3. 使用 Secrets 解码签名密钥编译 R8 压缩版通用 APK（`PhoneManager-Agent-v2.0.0-release.apk`），并输出 `apksigner` 验签摘要与 `SIGNATURE_CHECKSUM`；
-4. 发布 GitHub Release 并挂载全部产物；随后即可在 PhoneManager 管理后台 **OTA 版本库** 中点击「从 GitHub 同步」自动拉取新版 APK 推送升级。
+```bash
+# Linux / macOS
+./scripts/release.sh --bump patch --dry-run
+./scripts/release.sh --bump patch
+```
+
+`.github/workflows/release.yml`（同时支持 `push tags (v*)`、`release (published)` 与手动 `workflow_dispatch` 三重触发，内置并发锁与防重复触发守卫）将全自动完成：
+1. 编译 1 次前端打包独立静态包 `phonemanager-web-vX.Y.Z.tar.gz`，并将前端内嵌交叉编译产出 **7 架构服务端包**（Linux `amd64`/`arm64`/`armv7`、Windows `amd64`/`arm64`、macOS `amd64`/`arm64`）与 `SHA256SUMS.txt`；
+2. 构建并推送 **3 架构 Docker 镜像**（`linux/amd64`、`linux/arm64`、`linux/arm/v7`）至 `ghcr.io/<owner>/<repo>`；
+3. 使用 Secrets 解码签名密钥编译 R8 压缩版通用 APK（`PhoneManager-Agent-vX.Y.Z-release.apk`），校验 0 `.so` 并输出 `apksigner` 验签摘要与 `SIGNATURE_CHECKSUM`；
+4. 自动创建/更新 GitHub Release 并挂载全部产物；随后已部署服务端自动检测到新 Release 并按策略下发升级。
+
+### 5.3 管理后台「Agent 源码自动同步编译」云端兜底配置
+
+若服务端运行在无本地 Android SDK 的轻量容器且希望启用 **「OTA 版本中心 → 源码自动构建 → GitHub Actions 云端编译模式」**，请确保：
+1. 仓库已包含 `.github/workflows/build-agent-source.yml` 并配置了上述 4 个 Android 签名 Secrets；
+2. 在后台「OTA 自动同步策略」中填写具备 `Actions: Read and write` 与 `Contents: Read`（经典 PAT 为 `repo` + `workflow`）权限的 GitHub Token，后台即可按需触发云端编译并自动拉回签名 APK 入库推送。
 
 ---
 

@@ -1,0 +1,148 @@
+name: Build Agent From Source (Cloud Fallback)
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch_or_ref:
+        description: "Git branch, tag, or commit SHA to compile"
+        required: false
+        default: "main"
+        type: string
+      version_name:
+        description: "Injected Android versionName (e.g. 2.1.0-dev.a1b2c3d)"
+        required: true
+        type: string
+      version_code:
+        description: "Injected monotonically increasing Android versionCode"
+        required: true
+        type: string
+      build_id:
+        description: "Unique build correlation ID for artifact retrieval (agent-source-build-<build_id>)"
+        required: true
+        type: string
+      server_url:
+        description: "Optional embedded default server URL (leave empty for generic OTA APK)"
+        required: false
+        default: ""
+        type: string
+      enrollment_token:
+        description: "Optional embedded default enrollment token"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-agent:
+    name: Compile Signed R8 Android Agent APK (${{ inputs.build_id }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch_or_ref || 'main' }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Android Release Keystore from Secrets
+        id: keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            KS_PATH="${RUNNER_TEMP}/phonemanager-v2.keystore"
+            echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KS_PATH}"
+            echo "keystore_file=${KS_PATH}" >> "$GITHUB_OUTPUT"
+            echo "signed_with_release_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 is not configured; falling back to debug keystore."
+            echo "keystore_file=" >> "$GITHUB_OUTPUT"
+            echo "signed_with_release_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build R8 Release APK
+        working-directory: android
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          AGENT_SERVER_URL: ${{ inputs.server_url }}
+          AGENT_ENROLLMENT_TOKEN: ${{ inputs.enrollment_token }}
+          ANDROID_KEYSTORE_FILE: ${{ steps.keystore.outputs.keystore_file }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            "-PversionName=${VERSION_NAME}" \
+            "-PversionCode=${VERSION_CODE}" \
+            "-PagentServerUrl=${AGENT_SERVER_URL}" \
+            "-PagentEnrollmentToken=${AGENT_ENROLLMENT_TOKEN}" \
+            --no-daemon
+
+      - name: Verify zero .so & extract SIGNATURE_CHECKSUM
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+          BUILD_ID: ${{ inputs.build_id }}
+          SIGNED_RELEASE: ${{ steps.keystore.outputs.signed_with_release_key }}
+        run: |
+          mkdir -p dist-source-build
+          RAW_APK="$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          if [ -z "${RAW_APK}" ]; then
+            echo "::error::Release APK was not produced!"
+            exit 1
+          fi
+
+          OUT_APK="dist-source-build/PhoneManager-Agent-v${VERSION_NAME}-release.apk"
+          cp "${RAW_APK}" "${OUT_APK}"
+
+          if unzip -l "${OUT_APK}" | grep -q '\.so$'; then
+            echo "::error::APK must not bundle native .so libraries!"
+            exit 1
+          fi
+
+          APK_SIZE="$(du -h "${OUT_APK}" | awk '{print $1}')"
+          APK_SHA256="$(sha256sum "${OUT_APK}" | awk '{print $1}')"
+
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [ -n "${APKSIGNER}" ]; then
+            CERT_INFO="$("${APKSIGNER}" verify --print-certs "${OUT_APK}")"
+            CERT_SHA256_HEX="$(echo "${CERT_INFO}" | grep -m1 'certificate SHA-256 digest:' | awk '{print $NF}')"
+            SIGNATURE_CHECKSUM="$(python3 -c 'import sys,base64; print(base64.urlsafe_b64encode(bytes.fromhex(sys.argv[1])).decode().rstrip("="))' "${CERT_SHA256_HEX}")"
+          else
+            CERT_SHA256_HEX="unknown"
+            SIGNATURE_CHECKSUM="unknown"
+          fi
+
+          cat > dist-source-build/android-signature-info.txt << EOF
+          Build ID           : ${BUILD_ID}
+          APK File           : PhoneManager-Agent-v${VERSION_NAME}-release.apk
+          Version Name       : ${VERSION_NAME}
+          Version Code       : ${VERSION_CODE}
+          APK Size           : ${APK_SIZE}
+          APK File SHA-256   : ${APK_SHA256}
+          Release Key Signed : ${SIGNED_RELEASE}
+          Cert SHA-256 (HEX) : ${CERT_SHA256_HEX}
+          SIGNATURE_CHECKSUM : ${SIGNATURE_CHECKSUM}
+          EOF
+
+          cat dist-source-build/android-signature-info.txt
+
+      - name: Upload source-build APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-source-build-${{ inputs.build_id }}
+          path: |
+            dist-source-build/PhoneManager-Agent-v${{ inputs.version_name }}-release.apk
+            dist-source-build/android-signature-info.txt
+          retention-days: 7

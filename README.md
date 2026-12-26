@@ -106,9 +106,10 @@
 
 ---
 
-### 8. 开箱直连 `PikachuCN/PhoneManagerV2` 自动同步与全网自动 OTA 升级
+### 8. 开箱直连 `PikachuCN/PhoneManagerV2` 自动同步、源码自动编译与全网自动 OTA 升级
 
 - **零配置 GitHub Release 同步**：服务端默认绑定 `PikachuCN/PhoneManagerV2`，定时轮询最新 Release APK、纯 Go 解析二进制 `AndroidManifest.xml`、自动提取 `android-signature-info.txt` 中的 `SIGNATURE_CHECKSUM` 并自动设为生效版本。
+- **Agent 源码自动同步编译（极速迭代双引擎）**：在后台「OTA 版本中心 → **源码自动构建**」支持精准监听 `android/` 目录新提交（定时轮询 / 手动触发 / GitHub Push Webhook HMAC-SHA256 验签），自动单调递增 `versionCode`、使用后台托管固定企业 Keystore 签名编译（**有 JDK 17 + Android SDK 时本机/Builder 容器极速直编，30MB 轻量容器自动回退 GitHub Actions 云端编译**），产物默认入库并激活 `beta` 灰度通道，测试机验证稳定后点击 **「晋升正式版」** 一键推广至 `stable` 全网！
 - **全自动静默升级与 3 次失败熔断**：支持按通道（`stable`/`beta`）、分组与「仅 WiFi 免流」自动为存量手机排程升级；单机连续失败 3 次自动熔断切入 `manual` 通道，杜绝异常机型反复耗流。
 
 ![GitHub 自动同步与全网手机自动 OTA 升级中心](docs/images/ui-ota.png)
@@ -169,15 +170,29 @@ chmod +x ./scripts/build-all.sh
 .\scripts\build-android.ps1 -NonInteractive -ClearServerUrl
 ```
 
-### 2. 生成企业固定签名密钥（支持 GitHub 自动发版与开箱扫码激活 DO）
+### 2. 生成企业固定签名密钥 & 一键发布全平台全架构 Release
 
 ```powershell
+# 1) 首次发版前生成固定企业签名密钥（输出 SIGNATURE_CHECKSUM 与 GitHub Secrets）
 .\scripts\generate-keystore.ps1   # Linux/macOS: ./scripts/generate-keystore.sh
+
+# 2) 一键引导发版（展示最新 Tag 与未发版提交清单，推送 Annotated Tag 触发全平台矩阵构建）
+.\scripts\release.ps1             # 交互式选择 patch / minor / major / beta / 自定义版本
+.\scripts\release.ps1 -Bump patch # 免交互快速发布补丁版
+.\scripts\release.ps1 -Bump patch -DryRun  # 演练模式（不改动 Git）
 ```
 
-脚本将生成受 `.gitignore` 保护的固定签名密钥，并直接输出：
-1. **Android Enterprise 开箱扫码 `SIGNATURE_CHECKSUM`**（URL-safe Base64 SHA-256）；
-2. **GitHub Actions Secrets**（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）——配置后每次 `git push origin v2.x.x` 即可全自动编译发布多架构 GHCR 镜像、三平台服务端包与签名 APK！
+```bash
+# Linux / macOS
+./scripts/release.sh --bump patch
+./scripts/release.sh --version v2.1.0 --dry-run
+```
+
+推送 `v*` Tag（或在 GitHub 手动发布 Release / 触发 Workflow）后，`.github/workflows/release.yml` 自动产出：
+- **7 架构一体化单二进制服务端**（`CGO_ENABLED=0` 内嵌前端）：`linux-amd64`、`linux-arm64`、`linux-armv7`、`windows-amd64`、`windows-arm64`、`darwin-amd64`、`darwin-arm64`；
+- **独立管理后台静态部署包**：`phonemanager-web-vX.Y.Z.tar.gz`（含 `dist/` + `deploy/nginx.conf`，支持前后端分离托管）；
+- **3 架构 GHCR 容器镜像**：`linux/amd64`、`linux/arm64`、`linux/arm/v7`（另有可选 `Dockerfile.builder` + `docker compose --profile builder up -d --build phonemanager-builder` 内置 Android SDK 35 支持容器内直编）；
+- **签名 R8 通用 Android Agent APK**（~298 KB，0 `.so`）+ `android-signature-info.txt` + `SHA256SUMS.txt`。
 
 ---
 
@@ -240,7 +255,8 @@ PhoneManagerV2/
 ├── web/                        # Ant Design Pro V6 管理后台 (仿真设备墙, USB/远程 WebADB, 无障碍桌面, 代理与 OTA 中心)
 ├── android/                    # ~298 KB 零臃肿原生 Kotlin Agent (单线程 NIO 蜂窝强绑定, 六层保活, 双轨企业模式, 防失联回退)
 ├── deploy/                     # config.example.yaml, Nginx HTTPS/WebSocket 反代模板, Linux systemd 服务单元
-├── scripts/                    # 全栈构建 (build-all.*), Android 快捷地址注入构建 (build-android.*), 企业签名生成 (generate-keystore.*)
+├── scripts/                    # 全栈构建 (build-all.*), Android 地址注入构建 (build-android.*), 一键发版 (release.*), 签名生成 (generate-keystore.*)
 ├── docs/                       # 使用说明书、部署手册、协议规范、MCMS V5 集成指南与高清架构/界面配图 (docs/images/)
-└── .github/workflows/          # CI 自动化测试 (ci.yml) 与 v* Tag 多架构镜像 + 签名 APK 自动发版流水线 (release.yml)
+├── Dockerfile / Dockerfile.builder # ~30MB 生产多架构镜像 & 可选内置 JDK17+Android SDK 35 源码直编镜像
+└── .github/workflows/          # CI 校验 (ci.yml)、全平台全架构发版 (release.yml) 与云端源码编译 (build-agent-source.yml)
 ```

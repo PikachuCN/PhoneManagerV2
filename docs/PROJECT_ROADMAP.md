@@ -112,7 +112,20 @@ flowchart LR
 
 ---
 
-### M6：后期演进与生态扩展规划（v2.2+）
+### M5.8（第三阶段增强 v2.2）：一键全架构发版矩阵与后台 Agent 源码自动同步编译闭环（✅ 已完成）
+
+**核心目标**：实现跨平台一键发版全架构产出，并在管理后台内置「Android Agent 源码自动同步 + 双引擎编译 + Keystore 托管 + Beta 灰度一键晋升」极速迭代闭环。
+
+- **交付清单**：
+  - **一键发版脚本（`scripts/release.ps1` / `.sh`）**：支持 `patch` / `minor` / `major` / `beta` / 自定义版本号、未发版中文提交预览、工作区洁净检查、`-DryRun` 演练与 Annotated Tag 推送；
+  - **全平台全架构 Release 流水线（`.github/workflows/release.yml`）**：支持 `push tags` / `release published` / `workflow_dispatch` 三重触发（防循环守卫），一次产出 **7 架构一体化服务端**（Linux amd64/arm64/armv7、Windows amd64/arm64、macOS amd64/arm64）、**独立管理后台静态包**（`phonemanager-web-vX.Y.Z.tar.gz`）、**3 架构 GHCR 镜像**（`amd64`/`arm64`/`arm/v7`）及签名 R8 Agent APK；
+  - **可选源码直编镜像（`Dockerfile.builder` & `docker-compose --profile builder`）与云端编译工作流（`.github/workflows/build-agent-source.yml`）**：默认 30 MB 极简镜像不变，同时支持容器内直编或轻量容器无缝回退 GitHub Actions 云编译；
+  - **服务端源码自动构建引擎与密钥托管**：精准监测 `android/` 目录增量提交（定时轮询 / 手动 / HMAC-SHA256 Webhook）、单调递增 `versionCode`、Keystore 上传与一键生成、实时流式构建日志与任务取消、`beta` → `stable` 一键晋升正式版；
+  - **前端「源码自动构建（极速迭代）」Tab**：环境/签名自检条、双列策略配置与 Webhook 复制、密钥管理弹窗、自动轮询构建流水表、深色终端实时日志抽屉及「晋升正式版」快捷操作。
+
+---
+
+### M6：后期演进与生态扩展规划（v2.3+）
 
 | 演进方向 | 规划内容 |
 | :--- | :--- |
