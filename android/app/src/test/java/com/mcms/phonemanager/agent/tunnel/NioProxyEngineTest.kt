@@ -15,6 +15,7 @@ import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Live loopback end-to-end tests verifying [NioProxyEngine] single-thread Selector +
@@ -140,6 +141,7 @@ class NioProxyEngineTest {
             val received = ByteArrayOutputStream(payloadSize + 1)
             val replyLatch = CountDownLatch(1)
             val doneLatch = CountDownLatch(1)
+            val bytesOutOnFinalChunk = AtomicLong(-1L)
 
             val stream = serverSmux.openStream(object : SmuxSession.StreamListener {
                 override fun onData(stream: SmuxStream, data: ByteArray, offset: Int, length: Int) {
@@ -147,7 +149,10 @@ class NioProxyEngineTest {
                         received.write(data, offset, length)
                         stream.consume(length)
                         if (received.size() >= 1) replyLatch.countDown()
-                        if (received.size() >= 1 + payloadSize) doneLatch.countDown()
+                        if (received.size() >= 1 + payloadSize) {
+                            bytesOutOnFinalChunk.compareAndSet(-1L, engine.proxyBytesOut.get())
+                            doneLatch.countDown()
+                        }
                     }
                 }
                 override fun onRemoteFin(stream: SmuxStream) {}
@@ -173,8 +178,18 @@ class NioProxyEngineTest {
             val allBytes = received.toByteArray()
             val echoed = allBytes.copyOfRange(1, allBytes.size)
             assertArrayEquals(expectedPayload, echoed)
-            assertTrue(engine.proxyBytesIn.get() >= payloadSize)
-            assertTrue(engine.proxyBytesOut.get() >= payloadSize)
+            assertTrue(
+                "Expected proxyBytesIn (${engine.proxyBytesIn.get()}) >= $payloadSize",
+                engine.proxyBytesIn.get() >= payloadSize
+            )
+            assertTrue(
+                "Expected proxyBytesOut on final chunk (${bytesOutOnFinalChunk.get()}) >= $payloadSize",
+                bytesOutOnFinalChunk.get() >= payloadSize
+            )
+            assertTrue(
+                "Expected proxyBytesOut (${engine.proxyBytesOut.get()}) >= $payloadSize",
+                engine.proxyBytesOut.get() >= payloadSize
+            )
             stream.close()
         } finally {
             engine.shutdown()

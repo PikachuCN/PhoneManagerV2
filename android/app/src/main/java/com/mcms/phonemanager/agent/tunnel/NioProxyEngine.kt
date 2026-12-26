@@ -477,13 +477,21 @@ class NioProxyEngine(
                 val readBytes = ch.read(buf)
                 if (readBytes > 0) {
                     lastActivityMs = System.currentTimeMillis()
+                    if (!isAdb) {
+                        // Account outbound bytes before handing the frame to Smux so consumers
+                        // observing the delivered frame always see consistent traffic counters.
+                        proxyBytesOut.addAndGet(readBytes.toLong())
+                    }
                     val written = stream.tryWrite(buf.array(), 0, readBytes)
                     if (written < 0) {
+                        if (!isAdb) {
+                            proxyBytesOut.addAndGet(-readBytes.toLong())
+                        }
                         closeQuietly()
                         return
                     }
-                    if (!isAdb) {
-                        proxyBytesOut.addAndGet(written.toLong())
+                    if (!isAdb && written != readBytes) {
+                        proxyBytesOut.addAndGet((written - readBytes).toLong())
                     }
                     if (stream.availableSendWindow() <= 0 && key.isValid) {
                         key.interestOps(key.interestOps() and SelectionKey.OP_READ.inv())

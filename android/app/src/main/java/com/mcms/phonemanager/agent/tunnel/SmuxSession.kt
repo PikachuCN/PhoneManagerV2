@@ -396,7 +396,13 @@ class SmuxStream internal constructor(
                 if (closed || localFinSent || session.isClosed()) return -1
                 val inflight = numWritten - peerConsumed
                 val avail = if (inflight >= peerWindow) 0 else (peerWindow - inflight).toInt()
-                if (avail <= 0) 0 else minOf(length - totalSent, session.maxFrameSize, avail)
+                val take = if (avail <= 0) 0 else minOf(length - totalSent, session.maxFrameSize, avail)
+                if (take > 0) {
+                    // Reserve peer send window before transmitting so a fast/synchronous CMD_UPD
+                    // cannot advance peerConsumed past numWritten and cause UInt underflow.
+                    numWritten += take.toUInt()
+                }
+                take
             }
             if (chunkLen <= 0) break
 
@@ -404,9 +410,6 @@ class SmuxStream internal constructor(
             if (!ok) {
                 close()
                 return -1
-            }
-            synchronized(stateLock) {
-                numWritten += chunkLen.toUInt()
             }
             totalSent += chunkLen
         }

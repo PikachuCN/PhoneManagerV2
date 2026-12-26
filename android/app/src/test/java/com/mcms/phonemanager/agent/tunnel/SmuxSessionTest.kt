@@ -203,4 +203,52 @@ class SmuxSessionTest {
         assertEquals(0, client.activeStreamCount())
         assertEquals(0, server.activeStreamCount())
     }
+
+    @Test
+    fun `synchronous CMD_UPD during tryWrite never underflows availableSendWindow`() {
+        val clientTx = RecordingTransport()
+        val serverTx = RecordingTransport()
+
+        val serverReceived = ByteArrayOutputStream()
+        val windowUpdates = AtomicInteger(0)
+        val minWindowSeen = AtomicInteger(Int.MAX_VALUE)
+
+        val server = SmuxSession(
+            transport = serverTx,
+            isClient = false,
+            onIncomingStream = { st ->
+                st.setListener(object : SmuxSession.StreamListener {
+                    override fun onData(stream: SmuxStream, data: ByteArray, offset: Int, length: Int) {
+                        serverReceived.write(data, offset, length)
+                        // Consuming synchronously inside onData triggers CMD_UPD while sender's tryWrite is still on stack
+                        stream.consume(length)
+                    }
+                    override fun onRemoteFin(stream: SmuxStream) {}
+                })
+            }
+        )
+        val client = SmuxSession(transport = clientTx, isClient = true)
+        clientTx.peer = server
+        serverTx.peer = client
+
+        val cStream = client.openStream(object : SmuxSession.StreamListener {
+            override fun onData(stream: SmuxStream, data: ByteArray, offset: Int, length: Int) {}
+            override fun onWindowUpdated(stream: SmuxStream) {
+                windowUpdates.incrementAndGet()
+                val avail = stream.availableSendWindow()
+                minWindowSeen.accumulateAndGet(avail, ::minOf)
+            }
+            override fun onRemoteFin(stream: SmuxStream) {}
+        })
+
+        val payload = ByteArray(300_000) { ((it * 11 + 3) and 0xFF).toByte() }
+        val sent = cStream.tryWrite(payload)
+        assertEquals(payload.size, sent)
+        assertArrayEquals(payload, serverReceived.toByteArray())
+        assertTrue("Expected at least one synchronous CMD_UPD callback", windowUpdates.get() >= 1)
+        assertEquals(SmuxSession.DEFAULT_MAX_STREAM_BUFFER, minWindowSeen.get())
+        // Remaining bytes below updThreshold stay counted in-flight until next CMD_UPD
+        val expectedUnreported = payload.size - (SmuxSession.DEFAULT_MAX_FRAME_SIZE + 2 * SmuxSession.DEFAULT_UPD_THRESHOLD)
+        assertEquals(SmuxSession.DEFAULT_MAX_STREAM_BUFFER - expectedUnreported, cStream.availableSendWindow())
+    }
 }
