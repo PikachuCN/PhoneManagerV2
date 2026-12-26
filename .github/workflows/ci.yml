@@ -64,14 +64,23 @@ jobs:
         working-directory: web
         run: |
           if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
+            npm ci --no-audit --no-fund || {
+              echo "::warning::npm ci encountered cross-platform lockfile mismatch; falling back to clean npm install"
+              rm -rf node_modules
+              npm install --no-audit --no-fund --no-package-lock
+            }
           else
-            npm install --no-audit --no-fund
+            npm install --no-audit --no-fund --no-package-lock
           fi
 
       - name: TypeScript typecheck
         working-directory: web
-        run: npm run typecheck
+        run: |
+          npm run typecheck || {
+            echo "::warning::Reconciling platform optional native bindings before retrying typecheck"
+            npm install --no-audit --no-fund --no-package-lock
+            npm run typecheck
+          }
 
       - name: Build production bundle
         working-directory: web

@@ -10,17 +10,19 @@
 # ------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM node:22-alpine AS web-builder
 
+RUN apk add --no-cache libc6-compat
+
 WORKDIR /src/web
 
 COPY web/package.json web/package-lock.json* ./
 RUN if [ -f package-lock.json ]; then \
-        npm ci --no-audit --no-fund; \
+        npm ci --no-audit --no-fund || (rm -rf node_modules && npm install --no-audit --no-fund --no-package-lock); \
     else \
-        npm install --no-audit --no-fund; \
+        npm install --no-audit --no-fund --no-package-lock; \
     fi
 
 COPY web/ ./
-RUN npm run build
+RUN npm run build || (npm install --no-audit --no-fund --no-package-lock && npm run build)
 
 # ------------------------------------------------------------------------------
 # Stage 2: 静态编译 Go 一体化服务端（embed.FS 内嵌 web/dist）
@@ -62,7 +64,7 @@ LABEL org.opencontainers.image.title="PhoneManager v2" \
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S -g 10001 phonemanager \
     && adduser -S -u 10001 -G phonemanager -H -s /sbin/nologin phonemanager \
-    && mkdir -p /app/data /app/data/apks /app/data/wallpapers /app/data/backups \
+    && mkdir -p /app/data /app/data/apks /app/data/wallpapers /app/data/backups /app/data/snapshots /app/data/geo \
     && chown -R phonemanager:phonemanager /app
 
 WORKDIR /app

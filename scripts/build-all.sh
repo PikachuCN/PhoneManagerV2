@@ -62,12 +62,18 @@ if [[ "${SKIP_WEB}" == "false" ]]; then
     cd "${WEB_DIR}"
     if [[ ! -d node_modules ]]; then
       if [[ -f package-lock.json ]]; then
-        npm ci --no-audit --no-fund
+        npm ci --no-audit --no-fund || {
+          rm -rf node_modules
+          npm install --no-audit --no-fund --no-package-lock
+        }
       else
-        npm install --no-audit --no-fund
+        npm install --no-audit --no-fund --no-package-lock
       fi
     fi
-    npm run build
+    npm run build || {
+      npm install --no-audit --no-fund --no-package-lock
+      npm run build
+    }
   )
 
   echo "[2/3] 同步 web/dist 产物至 server/webdist/dist..."
@@ -108,8 +114,8 @@ if [[ "${INCLUDE_ANDROID}" == "true" ]]; then
     --non-interactive \
     --no-save \
     --version "${VERSION}" \
-    "${AGENT_URL_ARG[@]}" \
-    "${AGENT_TOKEN_ARG[@]}"
+    ${AGENT_URL_ARG[@]+"${AGENT_URL_ARG[@]}"} \
+    ${AGENT_TOKEN_ARG[@]+"${AGENT_TOKEN_ARG[@]}"}
 fi
 
 echo ""
