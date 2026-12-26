@@ -1,0 +1,786 @@
+import {
+  AndroidOutlined,
+  BellOutlined,
+  BulbOutlined,
+  CameraOutlined,
+  DesktopOutlined,
+  EyeOutlined,
+  GlobalOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+  ThunderboltFilled,
+  UnorderedListOutlined,
+  WifiOutlined,
+} from '@ant-design/icons';
+import { PageContainer } from '@ant-design/pro-components';
+import { history, useAccess } from '@umijs/max';
+import {
+  Button,
+  Empty,
+  Input,
+  Segmented,
+  Select,
+  Space,
+  Spin,
+  Switch,
+  Tag,
+  Tooltip,
+  Typography,
+  message,
+} from 'antd';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  buildDeviceSnapshotUrl,
+  captureDeviceSnapshot,
+  captureWallSnapshots,
+  getDeviceWall,
+  sendDeviceCommand,
+} from '@/services/device';
+import { listDeviceGroups } from '@/services/deviceGroup';
+import { formatRelativeTime } from '@/utils/format';
+
+type WallSize = 'compact' | 'standard' | 'large';
+
+const SIZE_WIDTH_MAP: Record<WallSize, number> = {
+  compact: 184,
+  standard: 224,
+  large: 272,
+};
+
+const SignalBars: React.FC<{ strength?: number; ready?: boolean }> = ({ strength, ready }) => {
+  const level = useMemo(() => {
+    if (!ready) return 1;
+    if (strength == null || strength === 0) return 3;
+    // dBm (例如 -75) 或 0-4 格或百分比
+    if (strength < 0) {
+      if (strength >= -80) return 4;
+      if (strength >= -95) return 3;
+      if (strength >= -108) return 2;
+      return 1;
+    }
+    if (strength <= 4) return Math.max(1, strength);
+    return Math.min(4, Math.max(1, Math.ceil(strength / 25)));
+  }, [strength, ready]);
+
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'flex-end', gap: 1.5, height: 10 }}>
+      {[1, 2, 3, 4].map((bar) => (
+        <span
+          key={bar}
+          style={{
+            width: 2.2,
+            height: 2.5 + bar * 1.9,
+            borderRadius: 1,
+            background: bar <= level ? (ready ? '#38bdf8' : '#94a3b8') : 'rgba(148,163,184,0.28)',
+          }}
+        />
+      ))}
+    </span>
+  );
+};
+
+const DeviceWallPage: React.FC = () => {
+  const access = useAccess();
+  const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
+  const [items, setItems] = useState<API.DeviceWallItem[]>([]);
+  const [summary, setSummary] = useState({ total: 0, online: 0, withSnapshot: 0, cellularReady: 0 });
+  const [loading, setLoading] = useState(false);
+  const [capturingAll, setCapturingAll] = useState(false);
+  const [capturingId, setCapturingId] = useState<number | null>(null);
+
+  // 筛选与巡检参数
+  const [groupId, setGroupId] = useState<number | undefined>();
+  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline' | 'cellular'>('all');
+  const [keyword, setKeyword] = useState('');
+  const [wallSize, setWallSize] = useState<WallSize>('standard');
+  const [darkNoc, setDarkNoc] = useState<boolean>(false);
+  const [pollSec, setPollSec] = useState<number>(0);
+  const [bustTick, setBustTick] = useState<number>(() => Date.now());
+  const [failedImages, setFailedImages] = useState<Record<number, boolean>>({});
+
+  useEffect(() => {
+    listDeviceGroups()
+      .then((g) => setGroups(Array.isArray(g) ? g : []))
+      .catch(() => {});
+  }, []);
+
+  const loadWall = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const params: Record<string, any> = {};
+        if (groupId) params.groupId = groupId;
+        if (keyword.trim()) params.keyword = keyword.trim();
+        if (statusFilter === 'online') params.online = 'true';
+        if (statusFilter === 'offline') params.online = 'false';
+        if (statusFilter === 'cellular') params.cellularReady = 'true';
+
+        const res = await getDeviceWall(params);
+        const list = Array.isArray(res) ? res : res?.list || [];
+        setItems(list);
+        if (res?.summary) {
+          setSummary(res.summary);
+        } else {
+          setSummary({
+            total: list.length,
+            online: list.filter((d) => d.isOnline).length,
+            withSnapshot: list.filter((d) => d.hasSnapshot).length,
+            cellularReady: list.filter((d) => d.cellularReady).length,
+          });
+        }
+        setFailedImages({});
+        setBustTick(Date.now());
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [groupId, keyword, statusFilter],
+  );
+
+  useEffect(() => {
+    loadWall();
+  }, [loadWall]);
+
+  useEffect(() => {
+    if (!pollSec || pollSec <= 0) return;
+    const timer = window.setInterval(() => {
+      loadWall(true);
+    }, pollSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [pollSec, loadWall]);
+
+  const handleCaptureAll = async () => {
+    setCapturingAll(true);
+    try {
+      const visibleOnlineIds = items.filter((d) => d.isOnline).map((d) => d.id);
+      const res = await captureWallSnapshots({
+        deviceIds: visibleOnlineIds.length > 0 ? visibleOnlineIds : undefined,
+        groupId,
+        maxWidth: 360,
+        quality: 55,
+      });
+      message.success(
+        `已向 ${res?.dispatched ?? 0} 台在线手机下发低流量抓拍指令（跳过离线 ${res?.skippedOffline ?? 0} 台）`,
+      );
+      window.setTimeout(() => loadWall(true), 1800);
+    } finally {
+      setCapturingAll(false);
+    }
+  };
+
+  const handleCaptureSingle = async (dev: API.DeviceWallItem) => {
+    if (!dev.isOnline) {
+      message.warning('设备当前离线，无法抓拍新画面');
+      return;
+    }
+    setCapturingId(dev.id);
+    try {
+      await captureDeviceSnapshot(dev.id, { maxWidth: 360, quality: 55 });
+      message.success(`已向「${dev.name}」发送截屏指令`);
+      window.setTimeout(() => loadWall(true), 1500);
+    } finally {
+      setCapturingId(null);
+    }
+  };
+
+  const handleRing = async (dev: API.DeviceWallItem) => {
+    await sendDeviceCommand(dev.id, 'ring');
+    message.success(`已向「${dev.name}」下发响铃找机`);
+  };
+
+  const minColWidth = SIZE_WIDTH_MAP[wallSize];
+
+  return (
+    <PageContainer
+      title="仿真手机设备墙"
+      subTitle="9:19.5 仿真机身矩阵巡检大屏 — 有截图实时呈现手机画面，无截图自动优雅降级为数字基础信息屏（空闲 0 流量开销）"
+      extra={[
+        <Button
+          key="list"
+          icon={<UnorderedListOutlined />}
+          onClick={() => history.push('/devices/list')}
+        >
+          切换列表视图
+        </Button>,
+        <Button
+          key="refresh"
+          icon={<ReloadOutlined />}
+          loading={loading}
+          onClick={() => loadWall()}
+        >
+          刷新状态
+        </Button>,
+        <Button
+          key="capture"
+          type="primary"
+          icon={<CameraOutlined />}
+          loading={capturingAll}
+          onClick={handleCaptureAll}
+        >
+          一键抓拍全墙画面
+        </Button>,
+      ]}
+    >
+      {/* 顶部高密度巡检控制栏 */}
+      <div
+        style={{
+          background: '#ffffff',
+          border: '1px solid #e2e8f0',
+          borderRadius: 12,
+          padding: '12px 16px',
+          marginBottom: 16,
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+        }}
+      >
+        <Space wrap size={8}>
+          <Tag color="blue" style={{ padding: '3px 10px', borderRadius: 999, margin: 0 }}>
+            总设备 <b>{summary.total}</b>
+          </Tag>
+          <Tag color="green" style={{ padding: '3px 10px', borderRadius: 999, margin: 0 }}>
+            在线 <b>{summary.online}</b>
+          </Tag>
+          <Tag color="cyan" style={{ padding: '3px 10px', borderRadius: 999, margin: 0 }}>
+            4G/5G 就绪 <b>{summary.cellularReady}</b>
+          </Tag>
+          <Tag color="purple" style={{ padding: '3px 10px', borderRadius: 999, margin: 0 }}>
+            已获画面 <b>{summary.withSnapshot}</b>
+          </Tag>
+
+          <Select
+            allowClear
+            placeholder="全部分组"
+            style={{ width: 145 }}
+            value={groupId}
+            onChange={setGroupId}
+            options={groups.map((g) => ({ label: g.name, value: g.id }))}
+          />
+          <Select
+            style={{ width: 125 }}
+            value={statusFilter}
+            onChange={setStatusFilter}
+            options={[
+              { label: '全部状态', value: 'all' },
+              { label: '仅在线设备', value: 'online' },
+              { label: '仅离线设备', value: 'offline' },
+              { label: '仅 4G 就绪', value: 'cellular' },
+            ]}
+          />
+          <Input.Search
+            allowClear
+            placeholder="搜索名称 / 资产号 / IP / 型号"
+            style={{ width: 220 }}
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            onSearch={() => loadWall()}
+          />
+        </Space>
+
+        <Space wrap size={10}>
+          <Segmented
+            size="middle"
+            value={wallSize}
+            onChange={(v) => setWallSize(v as WallSize)}
+            options={[
+              { label: '紧凑巡检', value: 'compact' },
+              { label: '标准机身', value: 'standard' },
+              { label: '高清大屏', value: 'large' },
+            ]}
+          />
+          <Select
+            style={{ width: 126 }}
+            value={pollSec}
+            onChange={setPollSec}
+            options={[
+              { label: '手动刷新', value: 0 },
+              { label: '15秒自动巡检', value: 15 },
+              { label: '30秒自动巡检', value: 30 },
+              { label: '60秒自动巡检', value: 60 },
+            ]}
+          />
+          <Tooltip title="切换深色机房监控背景">
+            <Space size={4}>
+              <BulbOutlined style={{ color: darkNoc ? '#facc15' : '#64748b' }} />
+              <Switch
+                size="small"
+                checked={darkNoc}
+                onChange={setDarkNoc}
+                checkedChildren="深色"
+                unCheckedChildren="浅色"
+              />
+            </Space>
+          </Tooltip>
+        </Space>
+      </div>
+
+      {/* 手机机身平铺矩阵区 */}
+      <div className={`pm-wall-stage ${darkNoc ? 'is-dark' : 'is-light'}`}>
+        <Spin spinning={loading}>
+          {items.length === 0 ? (
+            <div style={{ padding: '72px 0' }}>
+              <Empty
+                description={
+                  <span style={{ color: darkNoc ? '#94a3b8' : undefined }}>
+                    当前筛选条件下暂无业务手机
+                  </span>
+                }
+              />
+            </div>
+          ) : (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: `repeat(auto-fill, minmax(${minColWidth}px, 1fr))`,
+                gap: wallSize === 'compact' ? 14 : 20,
+              }}
+            >
+              {items.map((dev) => {
+                const showScreenshot = Boolean(dev.hasSnapshot && !failedImages[dev.id]);
+                const assetLabel = dev.mcmsAssetCode || dev.assetCode;
+                const modelLabel =
+                  dev.marketName || `${dev.brand || ''} ${dev.model || ''}`.trim() || 'Android 终端';
+                const carrierLabel =
+                  dev.carrier ||
+                  dev.publicIpIsp ||
+                  (dev.cellularReady ? '4G/5G' : dev.wifiSsid ? 'WiFi' : '待命');
+                const battery = dev.batteryLevel ?? 0;
+                const batteryColor =
+                  battery <= 20 ? '#ef4444' : dev.isCharging ? '#22c55e' : '#e2e8f0';
+
+                return (
+                  <div
+                    key={dev.id}
+                    className={`pm-phone-bezel ${dev.isOnline ? '' : 'is-offline'}`}
+                  >
+                    <div className="pm-phone-screen">
+                      {/* 顶部听筒微槽 */}
+                      <div className="pm-phone-notch" />
+
+                      {/* 手机顶部仿真状态栏 */}
+                      <div className="pm-phone-statusbar">
+                        <Space size={5}>
+                          <span className={dev.isOnline ? 'pm-online-dot' : 'pm-offline-dot'} />
+                          <span
+                            style={{
+                              color: '#e2e8f0',
+                              fontWeight: 500,
+                              maxWidth: 78,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {carrierLabel}
+                          </span>
+                        </Space>
+
+                        <Space size={5}>
+                          {dev.isEnterpriseMode && (
+                            <span
+                              style={{
+                                background: 'rgba(139, 92, 246, 0.85)',
+                                color: '#fff',
+                                padding: '1px 4px',
+                                borderRadius: 4,
+                                fontSize: 9,
+                                fontWeight: 700,
+                              }}
+                            >
+                              DO
+                            </span>
+                          )}
+                          <SignalBars strength={dev.signalStrength} ready={dev.cellularReady} />
+                          <span style={{ color: batteryColor, fontWeight: 600 }}>
+                            {dev.batteryLevel != null ? `${dev.batteryLevel}%` : '--'}
+                            {dev.isCharging && (
+                              <ThunderboltFilled style={{ color: '#4ade80', marginLeft: 1 }} />
+                            )}
+                          </span>
+                        </Space>
+                      </div>
+
+                      {/* 悬停快捷操作浮层 */}
+                      <div className="pm-phone-hover-actions">
+                        <Tooltip title="即时抓拍单张画面">
+                          <Button
+                            size="small"
+                            type="primary"
+                            ghost
+                            loading={capturingId === dev.id}
+                            icon={<CameraOutlined />}
+                            onClick={() => handleCaptureSingle(dev)}
+                          />
+                        </Tooltip>
+                        {access.canRemoteControl && (
+                          <Tooltip title="打开双通道远程控制台">
+                            <Button
+                              size="small"
+                              type="primary"
+                              icon={<DesktopOutlined />}
+                              onClick={() => history.push(`/devices/${dev.id}/remote`)}
+                            />
+                          </Tooltip>
+                        )}
+                        <Tooltip title="响铃找机">
+                          <Button
+                            size="small"
+                            icon={<BellOutlined />}
+                            onClick={() => handleRing(dev)}
+                          />
+                        </Tooltip>
+                        <Tooltip title="查看设备详情">
+                          <Button
+                            size="small"
+                            icon={<EyeOutlined />}
+                            onClick={() => history.push(`/devices/${dev.id}`)}
+                          />
+                        </Tooltip>
+                      </div>
+
+                      {/* 主屏幕内容：有截图铺满展示 WebP vs 无截图展示高对比数字基础信息屏 */}
+                      {showScreenshot ? (
+                        <div style={{ position: 'relative', flex: 1, overflow: 'hidden' }}>
+                          <img
+                            src={buildDeviceSnapshotUrl(dev, bustTick)}
+                            alt={dev.name}
+                            onError={() =>
+                              setFailedImages((prev) => ({ ...prev, [dev.id]: true }))
+                            }
+                            onClick={() =>
+                              access.canRemoteControl
+                                ? history.push(`/devices/${dev.id}/remote`)
+                                : history.push(`/devices/${dev.id}`)
+                            }
+                            style={{
+                              width: '100%',
+                              height: '100%',
+                              objectFit: 'cover',
+                              cursor: 'pointer',
+                              display: 'block',
+                            }}
+                          />
+
+                          {!dev.isOnline && (
+                            <div
+                              style={{
+                                position: 'absolute',
+                                top: 8,
+                                right: 8,
+                                background: 'rgba(15, 23, 42, 0.82)',
+                                color: '#fbbf24',
+                                fontSize: 10,
+                                padding: '2px 7px',
+                                borderRadius: 999,
+                                border: '1px solid rgba(251, 191, 36, 0.35)',
+                              }}
+                            >
+                              离线前画面
+                            </div>
+                          )}
+
+                          {/* 底部磨砂信息浮层 */}
+                          <div
+                            style={{
+                              position: 'absolute',
+                              left: 6,
+                              right: 6,
+                              bottom: 4,
+                              padding: '7px 9px',
+                              borderRadius: 12,
+                              background: 'rgba(15, 23, 42, 0.78)',
+                              backdropFilter: 'blur(8px)',
+                              border: '1px solid rgba(255, 255, 255, 0.12)',
+                            }}
+                          >
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 4,
+                              }}
+                            >
+                              <Typography.Text
+                                ellipsis
+                                style={{ color: '#f8fafc', fontWeight: 600, fontSize: 12 }}
+                              >
+                                {dev.name || modelLabel}
+                              </Typography.Text>
+                              {assetLabel && (
+                                <span
+                                  className="pm-mono"
+                                  style={{
+                                    fontSize: 10,
+                                    color: '#93c5fd',
+                                    background: 'rgba(37, 99, 235, 0.28)',
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {assetLabel}
+                                </span>
+                              )}
+                            </div>
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                fontSize: 10.5,
+                                color: '#cbd5e1',
+                                marginTop: 3,
+                              }}
+                            >
+                              <span className="pm-mono">{dev.publicIp || '待探测 IP'}</span>
+                              <span style={{ color: '#94a3b8' }}>
+                                {dev.snapshotAt ? formatRelativeTime(dev.snapshotAt) : '实时'}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        /* 无截图优雅降级：仿真数字基础信息屏 */
+                        <div
+                          onClick={() => history.push(`/devices/${dev.id}`)}
+                          style={{
+                            flex: 1,
+                            padding: wallSize === 'compact' ? '8px 9px 4px' : '12px 12px 6px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'space-between',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {/* 设备头部标识 */}
+                          <div>
+                            <div
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 4,
+                              }}
+                            >
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  padding: '1.5px 6px',
+                                  borderRadius: 999,
+                                  background: dev.isOnline
+                                    ? 'rgba(34, 197, 94, 0.18)'
+                                    : 'rgba(148, 163, 184, 0.16)',
+                                  color: dev.isOnline ? '#4ade80' : '#94a3b8',
+                                  border: `1px solid ${
+                                    dev.isOnline
+                                      ? 'rgba(34, 197, 94, 0.35)'
+                                      : 'rgba(148, 163, 184, 0.25)'
+                                  }`,
+                                }}
+                              >
+                                {dev.isOnline ? '在线运行' : '当前离线'}
+                              </span>
+                              {assetLabel && (
+                                <span
+                                  className="pm-mono"
+                                  style={{
+                                    fontSize: 10,
+                                    color: '#93c5fd',
+                                    background: 'rgba(30, 58, 138, 0.55)',
+                                    padding: '1px 6px',
+                                    borderRadius: 4,
+                                  }}
+                                >
+                                  {assetLabel}
+                                </span>
+                              )}
+                            </div>
+
+                            <div
+                              style={{
+                                marginTop: 8,
+                                fontWeight: 700,
+                                fontSize: wallSize === 'compact' ? 13 : 14.5,
+                                color: '#f8fafc',
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {dev.name || `设备 #${dev.id}`}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: '#94a3b8',
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              <AndroidOutlined style={{ color: '#38bdf8', marginRight: 4 }} />
+                              {modelLabel}
+                              {dev.groupName ? ` · ${dev.groupName}` : ''}
+                            </div>
+                          </div>
+
+                          {/* 中部核心公网出口 IP 卡片 */}
+                          <div
+                            style={{
+                              background: 'rgba(30, 41, 59, 0.68)',
+                              border: '1px solid rgba(56, 189, 248, 0.22)',
+                              borderRadius: 11,
+                              padding: wallSize === 'compact' ? '7px 8px' : '9px 10px',
+                              margin: '6px 0',
+                            }}
+                          >
+                            <div
+                              style={{
+                                fontSize: 10,
+                                color: '#7dd3fc',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                              }}
+                            >
+                              <span>
+                                <GlobalOutlined style={{ marginRight: 4 }} />
+                                4G/5G 出口 IP
+                              </span>
+                              {dev.cellularReady && <span style={{ color: '#34d399' }}>蜂窝就绪</span>}
+                            </div>
+                            <div
+                              className="pm-mono"
+                              style={{
+                                fontSize: wallSize === 'compact' ? 12 : 13,
+                                fontWeight: 600,
+                                color: '#f8fafc',
+                                marginTop: 3,
+                                wordBreak: 'break-all',
+                              }}
+                            >
+                              {dev.publicIp || '待上报公网 IP'}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 10.5,
+                                color: '#94a3b8',
+                                marginTop: 2,
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {[dev.publicIpLocation, dev.publicIpIsp || dev.carrier]
+                                .filter(Boolean)
+                                .join(' · ') || '离线 GeoIP / 纯真库待解析'}
+                            </div>
+                          </div>
+
+                          {/* 2x2 状态微指标网格 */}
+                          <div
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '1fr 1fr',
+                              gap: 5,
+                              fontSize: 10.5,
+                            }}
+                          >
+                            <div
+                              style={{
+                                background: 'rgba(15, 23, 42, 0.58)',
+                                border: '1px solid rgba(148, 163, 184, 0.14)',
+                                borderRadius: 8,
+                                padding: '5px 7px',
+                              }}
+                            >
+                              <div style={{ color: '#64748b', fontSize: 9.5 }}>SOCKS5 端口</div>
+                              <div className="pm-mono" style={{ color: '#e2e8f0', fontWeight: 600 }}>
+                                {dev.proxyPort ? `:${dev.proxyPort}` : '统一 :1080'}
+                              </div>
+                            </div>
+                            <div
+                              style={{
+                                background: 'rgba(15, 23, 42, 0.58)',
+                                border: '1px solid rgba(148, 163, 184, 0.14)',
+                                borderRadius: 8,
+                                padding: '5px 7px',
+                              }}
+                            >
+                              <div style={{ color: '#64748b', fontSize: 9.5 }}>电量 / 温度</div>
+                              <div style={{ color: '#e2e8f0', fontWeight: 600 }}>
+                                {dev.batteryLevel != null ? `${dev.batteryLevel}%` : '-'}
+                                {dev.batteryTemp ? ` · ${dev.batteryTemp.toFixed(0)}°C` : ''}
+                              </div>
+                            </div>
+                            <div
+                              style={{
+                                background: 'rgba(15, 23, 42, 0.58)',
+                                border: '1px solid rgba(148, 163, 184, 0.14)',
+                                borderRadius: 8,
+                                padding: '5px 7px',
+                              }}
+                            >
+                              <div style={{ color: '#64748b', fontSize: 9.5 }}>远控就绪</div>
+                              <div style={{ color: '#cbd5e1' }}>
+                                {dev.accessibilityEnabled
+                                  ? '无障碍已开'
+                                  : dev.adbdListening
+                                  ? 'WebADB'
+                                  : '基础心跳'}
+                              </div>
+                            </div>
+                            <div
+                              style={{
+                                background: 'rgba(15, 23, 42, 0.58)',
+                                border: '1px solid rgba(148, 163, 184, 0.14)',
+                                borderRadius: 8,
+                                padding: '5px 7px',
+                              }}
+                            >
+                              <div style={{ color: '#64748b', fontSize: 9.5 }}>Agent 版本</div>
+                              <div className="pm-mono" style={{ color: '#cbd5e1' }}>
+                                v{dev.agentVersionName || '2.0.0'}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div
+                            style={{
+                              textAlign: 'center',
+                              fontSize: 10,
+                              color: '#64748b',
+                              marginTop: 4,
+                            }}
+                          >
+                            {dev.isOnline ? (
+                              <span>
+                                <WifiOutlined style={{ marginRight: 4, color: '#38bdf8' }} />
+                                悬停可抓拍画面或一键远控
+                              </span>
+                            ) : (
+                              <span>
+                                <SafetyCertificateOutlined style={{ marginRight: 4 }} />
+                                最近心跳 {formatRelativeTime(dev.lastHeartbeatAt)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 底部全面屏手势横条 */}
+                      <div className="pm-phone-homebar" />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Spin>
+      </div>
+    </PageContainer>
+  );
+};
+
+export default DeviceWallPage;

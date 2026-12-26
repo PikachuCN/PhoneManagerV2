@@ -8,6 +8,21 @@ export function getServerInfo() {
   return apiGet<API.ServerInfo>('/api/v1/system/server-info');
 }
 
+export function getGeoStatus() {
+  return apiGet<API.GeoDBStatus>('/api/v1/system/geo-status');
+}
+
+export function downloadGeoDb(target: 'all' | 'country' | 'asn' | 'qqwry' = 'all') {
+  return apiPost<API.GeoDBStatus>('/api/v1/system/geo-download', { target });
+}
+
+export function uploadGeoDb(kind: 'country' | 'asn' | 'qqwry', file: File) {
+  const fd = new FormData();
+  fd.append('kind', kind);
+  fd.append('file', file);
+  return apiPost<API.GeoDBStatus>('/api/v1/system/geo-upload', fd);
+}
+
 export function purgeSystemData(payload: { confirm: string; retentionDays?: number }) {
   return apiPost('/api/v1/system/purge', payload);
 }

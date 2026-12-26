@@ -1,4 +1,12 @@
-import { apiDelete, apiGet, apiPost } from './api';
+import { apiDelete, apiGet, apiPost, apiPut } from './api';
+
+export function getOtaAutomationConfig() {
+  return apiGet<API.OtaAutomationConfig>('/api/v1/ota/automation-config');
+}
+
+export function updateOtaAutomationConfig(data: Partial<API.OtaAutomationConfig>) {
+  return apiPut<API.OtaAutomationConfig>('/api/v1/ota/automation-config', data);
+}
 
 export function listApkReleases(params?: Record<string, any>) {
   return apiGet<API.ApkRelease[]>('/api/v1/ota/releases', params);

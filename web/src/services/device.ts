@@ -1,7 +1,51 @@
-import { apiDelete, apiGet, apiPost, apiPut } from './api';
+import { apiDelete, apiGet, apiPost, apiPut, getToken } from './api';
 
 export function listDevices(params?: Record<string, any>) {
   return apiGet<API.PageData<API.Device>>('/api/v1/devices', params);
+}
+
+export function getDeviceWall(params?: Record<string, any>) {
+  return apiGet<API.DeviceWallResponse>('/api/v1/devices/wall', params);
+}
+
+export function captureWallSnapshots(payload?: {
+  deviceIds?: number[];
+  groupId?: number;
+  maxWidth?: number;
+  quality?: number;
+}) {
+  return apiPost<{
+    requested: number;
+    dispatched: number;
+    skippedOffline: number;
+    throttled: number;
+  }>('/api/v1/devices/wall/capture', {
+    maxWidth: 360,
+    quality: 55,
+    ...payload,
+  });
+}
+
+export function captureDeviceSnapshot(
+  id: number | string,
+  payload?: { maxWidth?: number; quality?: number },
+) {
+  return apiPost(`/api/v1/devices/${id}/snapshot`, {
+    maxWidth: 360,
+    quality: 55,
+    ...payload,
+  });
+}
+
+export function buildDeviceSnapshotUrl(item: API.DeviceWallItem, bustKey?: number | string): string {
+  const base = item.snapshotUrl || `/api/v1/devices/${item.id}/snapshot`;
+  const token = getToken();
+  const sp = new URLSearchParams();
+  if (token) sp.set('token', token);
+  const ts = bustKey ? `${item.snapshotAt || ''}_${bustKey}` : item.snapshotAt || '';
+  if (ts) sp.set('t', String(ts));
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}${sp.toString()}`;
 }
 
 export function getDeviceById(id: number | string) {

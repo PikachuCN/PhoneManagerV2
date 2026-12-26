@@ -1,5 +1,11 @@
 import { apiDelete, apiGet, apiPost } from './api';
 
+export function getBootstrapStatus() {
+  return apiGet<API.BootstrapStatus>('/api/v1/auth/bootstrap-status', undefined, {
+    silent: true,
+  });
+}
+
 export function loginByPassword(username: string, password: string) {
   return apiPost<API.LoginResult>('/api/v1/auth/login', { username, password });
 }

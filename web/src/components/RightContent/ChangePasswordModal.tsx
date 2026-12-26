@@ -1,3 +1,4 @@
+import { useModel } from '@umijs/max';
 import { Form, Input, Modal, message } from 'antd';
 import React, { useState } from 'react';
 import { changePassword } from '@/services/auth';
@@ -8,6 +9,7 @@ interface Props {
 }
 
 const ChangePasswordModal: React.FC<Props> = ({ open, onClose }) => {
+  const { initialState, setInitialState } = useModel('@@initialState');
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
 
@@ -17,6 +19,18 @@ const ChangePasswordModal: React.FC<Props> = ({ open, onClose }) => {
     try {
       await changePassword(values.oldPassword, values.newPassword);
       message.success('密码已更新');
+      if (initialState?.fetchUserInfo) {
+        const freshUser = await initialState.fetchUserInfo();
+        if (freshUser) {
+          setInitialState((s) => ({ ...s, currentUser: freshUser }));
+        }
+      } else {
+        setInitialState((s) =>
+          s?.currentUser
+            ? { ...s, currentUser: { ...s.currentUser, mustChangePassword: false } }
+            : s,
+        );
+      }
       form.resetFields();
       onClose();
     } finally {

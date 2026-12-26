@@ -13,6 +13,26 @@ body,
   padding-inline: 24px;
 }
 
+/* 消除侧边栏菜单点击后残留的 :focus 高亮框与伪选中视觉，确保跨菜单切换清爽干净 */
+.ant-menu-item:focus,
+.ant-menu-item:focus:not(:focus-visible),
+.ant-menu-submenu-title:focus,
+.ant-menu-submenu-title:focus:not(:focus-visible),
+.ant-pro-base-menu-inline-item-title:focus {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.ant-menu-light .ant-menu-item:not(.ant-menu-item-selected):focus-visible,
+.ant-menu-light .ant-menu-submenu-title:focus-visible {
+  outline: none !important;
+  background-color: transparent;
+}
+
+.ant-menu-light .ant-menu-submenu:not(.ant-menu-submenu-selected) > .ant-menu-submenu-title {
+  color: rgba(0, 0, 0, 0.88);
+}
+
 .pm-mono {
   font-family: 'Cascadia Code', 'JetBrains Mono', 'Fira Code', Consolas, Monaco, monospace;
 }
@@ -47,6 +67,159 @@ body,
   align-items: center;
   justify-content: center;
   position: relative;
+}
+
+/* ================= 仿真手机平铺「设备墙」样式 ================= */
+@keyframes pmPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.65);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(34, 197, 94, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0);
+  }
+}
+
+.pm-wall-stage {
+  border-radius: 14px;
+  padding: 18px;
+  transition: background-color 0.25s ease, border-color 0.25s ease;
+}
+
+.pm-wall-stage.is-light {
+  background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+  border: 1px solid #e2e8f0;
+}
+
+.pm-wall-stage.is-dark {
+  background: radial-gradient(circle at 15% 10%, #111827 0%, #070b14 70%);
+  border: 1px solid #1e293b;
+}
+
+.pm-phone-bezel {
+  position: relative;
+  aspect-ratio: 9 / 19.5;
+  border-radius: 26px;
+  padding: 7px;
+  background: linear-gradient(145deg, #334155 0%, #0f172a 55%, #1e293b 100%);
+  box-shadow:
+    0 12px 28px -6px rgba(15, 23, 42, 0.28),
+    inset 0 1px 1px rgba(255, 255, 255, 0.22);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease;
+  user-select: none;
+}
+
+.pm-phone-bezel:hover {
+  transform: translateY(-4px);
+  box-shadow:
+    0 20px 38px -8px rgba(22, 119, 255, 0.32),
+    0 0 0 1.5px rgba(56, 189, 248, 0.55),
+    inset 0 1px 1px rgba(255, 255, 255, 0.3);
+}
+
+.pm-phone-bezel.is-offline {
+  opacity: 0.86;
+  background: linear-gradient(145deg, #475569 0%, #1e293b 100%);
+}
+
+/* 机身右侧音量与电源微凸按键 */
+.pm-phone-bezel::after {
+  content: '';
+  position: absolute;
+  right: -2.5px;
+  top: 24%;
+  width: 2.5px;
+  height: 36px;
+  background: #475569;
+  border-radius: 0 2px 2px 0;
+  box-shadow: 0 50px 0 0 #475569;
+}
+
+.pm-phone-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 20px;
+  overflow: hidden;
+  background: linear-gradient(165deg, #0f172a 0%, #111c33 52%, #0b1120 100%);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+}
+
+.pm-phone-notch {
+  width: 46px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  margin: 5px auto 0;
+  z-index: 3;
+}
+
+.pm-phone-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 5px;
+  font-size: 10.5px;
+  line-height: 1;
+  z-index: 3;
+  background: linear-gradient(180deg, rgba(8, 12, 22, 0.78) 0%, rgba(8, 12, 22, 0) 100%);
+}
+
+.pm-online-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  animation: pmPulse 2.2s infinite;
+}
+
+.pm-offline-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #64748b;
+}
+
+.pm-phone-hover-actions {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 34px;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.pm-phone-bezel:hover .pm-phone-hover-actions {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.pm-phone-homebar {
+  width: 34%;
+  height: 3.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.32);
+  margin: 4px auto 6px;
+  z-index: 3;
 }
 
 /* 滚动条精细化 */

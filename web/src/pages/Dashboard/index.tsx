@@ -86,6 +86,9 @@ const DashboardPage: React.FC = () => {
         <Button key="refresh" icon={<ReloadOutlined />} loading={loading} onClick={load}>
           刷新大盘
         </Button>,
+        <Button key="wall" onClick={() => history.push('/devices/wall')}>
+          仿真设备墙
+        </Button>,
         <Button key="provision" type="primary" onClick={() => history.push('/devices/provision')}>
           新机入库配机
         </Button>,

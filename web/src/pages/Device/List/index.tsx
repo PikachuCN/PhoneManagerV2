@@ -1,4 +1,5 @@
 import {
+  AppstoreOutlined,
   BellOutlined,
   DeleteOutlined,
   DesktopOutlined,
@@ -274,6 +275,11 @@ const DeviceListPage: React.FC = () => {
           <div style={{ color: '#64748b' }}>
             v{r.agentVersionName || '-'}
             {r.memoryUsedMb ? ` · ${r.memoryUsedMb}MB` : ''}
+            {r.agentChannel === 'manual' && (
+              <Tag color="orange" style={{ marginLeft: 4, fontSize: 10 }}>
+                手动/熔断
+              </Tag>
+            )}
           </div>
         </div>
       ),
@@ -471,6 +477,13 @@ const DeviceListPage: React.FC = () => {
           </Space>
         )}
         toolBarRender={() => [
+          <Button
+            key="wall"
+            icon={<AppstoreOutlined />}
+            onClick={() => history.push('/devices/wall')}
+          >
+            仿真设备墙
+          </Button>,
           access.canProvision && (
             <Button
               key="provision"

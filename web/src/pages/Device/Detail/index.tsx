@@ -62,6 +62,7 @@ import {
   queryDeviceApps,
   resetDeviceSecret,
   sendDeviceCommand,
+  updateDevice,
   updateEnterprisePolicy,
 } from '@/services/device';
 import {
@@ -245,7 +246,7 @@ const DeviceDetailPage: React.FC = () => {
   return (
     <PageContainer
       loading={loading}
-      onBack={() => history.push('/devices')}
+      onBack={() => history.push('/devices/list')}
       title={
         <Space>
           <Badge status={device?.isOnline ? 'success' : 'default'} />
@@ -324,8 +325,27 @@ const DeviceDetailPage: React.FC = () => {
                         {formatSizeMB(device?.totalRamMb)} /{' '}
                         {device?.totalStorageGb ? `${device.totalStorageGb} GB` : '-'}
                       </Descriptions.Item>
-                      <Descriptions.Item label="Agent 版本 / 内存">
-                        v{device?.agentVersionName || '-'} ({device?.memoryUsedMb ? `${device.memoryUsedMb} MB` : '-'})
+                      <Descriptions.Item label="Agent 版本 / 升级通道">
+                        <Space size={6}>
+                          <span>v{device?.agentVersionName || '-'}</span>
+                          <Select
+                            size="small"
+                            style={{ width: 112 }}
+                            value={device?.agentChannel || 'stable'}
+                            disabled={!access.canEditDevice}
+                            onChange={async (ch) => {
+                              if (!id) return;
+                              await updateDevice(id, { agentChannel: ch });
+                              message.success(`OTA 通道已切换为 ${ch}`);
+                              loadDetail();
+                            }}
+                            options={[
+                              { label: 'stable 通道', value: 'stable' },
+                              { label: 'beta 通道', value: 'beta' },
+                              { label: 'manual 熔断/手动', value: 'manual' },
+                            ]}
+                          />
+                        </Space>
                       </Descriptions.Item>
                       <Descriptions.Item label="本地 WiFi / IP">
                         {device?.wifiSsid || '-'} ({device?.localIp || '-'})

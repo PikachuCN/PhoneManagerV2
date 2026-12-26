@@ -36,6 +36,16 @@ declare namespace API {
     updatedAt?: string;
   }
 
+  export interface BootstrapStatus {
+    defaultAdminActive: boolean;
+    defaultUsername?: string;
+    defaultPassword?: string;
+    passkeyEnabled?: boolean;
+    hasAgentApk?: boolean;
+    latestApkVersion?: string;
+    latestApkDownloadUrl?: string;
+  }
+
   export interface CurrentUser {
     id: number;
     username: string;
@@ -44,6 +54,7 @@ declare namespace API {
     phone?: string;
     status: number; // 1=active, 0=disabled
     isSuperAdmin?: boolean;
+    mustChangePassword?: boolean;
     roleIds?: number[];
     roles?: SysRole[];
     permissions?: string[];
@@ -198,6 +209,23 @@ declare namespace API {
     lastOnlineAt?: string;
     createdAt?: string;
     updatedAt?: string;
+  }
+
+  export interface DeviceWallItem extends Device {
+    hasSnapshot?: boolean;
+    snapshotAt?: string;
+    snapshotUrl?: string;
+    activeStreams?: number;
+  }
+
+  export interface DeviceWallResponse {
+    list: DeviceWallItem[];
+    summary: {
+      total: number;
+      online: number;
+      withSnapshot: number;
+      cellularReady: number;
+    };
   }
 
   export interface DuplicateGroup {
@@ -417,6 +445,48 @@ declare namespace API {
     errorMessage?: string;
     createdAt: string;
     updatedAt?: string;
+  }
+
+  export interface OtaAutomationConfig {
+    githubRepo: string;
+    githubApiBase?: string;
+    githubToken?: string;
+    hasGithubToken?: boolean;
+    clearToken?: boolean;
+    autoSyncEnabled: boolean;
+    syncIntervalMinutes: number;
+    syncIncludePrerelease: boolean;
+    autoActivateOnSync: boolean;
+    autoUpgradeEnabled: boolean;
+    autoUpgradeChannels: string[];
+    autoUpgradeGroupIds: number[];
+    autoUpgradeMode: 'silent' | 'confirm' | string;
+    autoUpgradeAllowMetered: boolean;
+    maxConsecutiveFailures: number;
+    lastSyncAt?: string;
+    lastSyncTag?: string;
+    lastSyncStatus?: string;
+    lastSyncMessage?: string;
+  }
+
+  export interface GeoDBStatus {
+    geoDir?: string;
+    countryLoaded?: boolean;
+    countryPath?: string;
+    countrySize?: number;
+    countryUpdatedAt?: string;
+    asnLoaded?: boolean;
+    asnPath?: string;
+    asnSize?: number;
+    asnUpdatedAt?: string;
+    qqwryLoaded?: boolean;
+    qqwryPath?: string;
+    qqwrySize?: number;
+    qqwryUpdatedAt?: string;
+    qqwryVersion?: string;
+    qqwryRecordCount?: number;
+    message?: string;
+    [key: string]: any;
   }
 
   export interface OtaDashboard {

@@ -40,31 +40,24 @@ export default defineConfig({
       component: './Dashboard',
     },
 
-    // ===== 设备中心 =====
+    // ===== 设备中心（父子 path 彻底分离 + 静态路由前置，根治菜单焦点残留） =====
     {
       name: '设备中心',
       path: '/devices',
       icon: 'MobileOutlined',
       routes: [
+        { path: '/devices', redirect: '/devices/list' },
+        {
+          name: '设备墙',
+          path: '/devices/wall',
+          component: './Device/Wall',
+          access: 'canViewDevice',
+        },
         {
           name: '设备列表',
-          path: '/devices',
+          path: '/devices/list',
           component: './Device/List',
           access: 'canViewDevice',
-        },
-        {
-          name: '设备详情',
-          path: '/devices/:id',
-          component: './Device/Detail',
-          hideInMenu: true,
-          access: 'canViewDevice',
-        },
-        {
-          name: '远程控制台',
-          path: '/devices/:id/remote',
-          component: './Device/RemoteConsole',
-          hideInMenu: true,
-          access: 'canRemoteControl',
         },
         {
           name: '新机配机中心',
@@ -84,6 +77,20 @@ export default defineConfig({
           component: './Device/Groups',
           access: 'canEditDevice',
         },
+        {
+          name: '设备详情',
+          path: '/devices/:id',
+          component: './Device/Detail',
+          hideInMenu: true,
+          access: 'canViewDevice',
+        },
+        {
+          name: '远程控制台',
+          path: '/devices/:id/remote',
+          component: './Device/RemoteConsole',
+          hideInMenu: true,
+          access: 'canRemoteControl',
+        },
       ],
     },
 
@@ -93,6 +100,7 @@ export default defineConfig({
       path: '/proxy',
       icon: 'GlobalOutlined',
       routes: [
+        { path: '/proxy', redirect: '/proxy/endpoints' },
         {
           name: '路由与专属端口',
           path: '/proxy/endpoints',
@@ -114,6 +122,7 @@ export default defineConfig({
       path: '/ota',
       icon: 'CloudUploadOutlined',
       routes: [
+        { path: '/ota', redirect: '/ota/releases' },
         {
           name: 'OTA 版本中心',
           path: '/ota/releases',
@@ -141,6 +150,7 @@ export default defineConfig({
       path: '/integration',
       icon: 'ApiOutlined',
       routes: [
+        { path: '/integration', redirect: '/integration/mcms' },
         {
           name: 'MCMS V5 资产同步',
           path: '/integration/mcms',
@@ -162,6 +172,7 @@ export default defineConfig({
       path: '/system',
       icon: 'SettingOutlined',
       routes: [
+        { path: '/system', redirect: '/system/users' },
         {
           name: '用户管理',
           path: '/system/users',

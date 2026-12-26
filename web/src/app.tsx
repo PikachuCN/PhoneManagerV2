@@ -1,6 +1,6 @@
 import { history } from '@umijs/max';
 import type { RunTimeLayoutConfig } from '@umijs/max';
-import { ConfigProvider } from 'antd';
+import { Alert, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import React from 'react';
 import RightContent from './components/RightContent';
@@ -100,6 +100,25 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
       if (!getToken() && window.location.pathname !== LOGIN_PATH) {
         history.push(LOGIN_PATH);
       }
+    },
+    childrenRender: (children) => {
+      const showDefaultPwdWarning =
+        window.location.pathname !== LOGIN_PATH &&
+        Boolean(initialState?.currentUser?.mustChangePassword);
+      return (
+        <>
+          {showDefaultPwdWarning && (
+            <Alert
+              banner
+              closable
+              type="warning"
+              showIcon
+              message="安全提醒：当前管理员账号仍在使用初始默认密码（admin123），请点击右上角头像菜单「修改登录密码」及时更新（修改后登录页默认密码提示将同步永久关闭）。"
+            />
+          )}
+          {children}
+        </>
+      );
     },
     footerRender: () => (
       <div
