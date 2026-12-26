@@ -1,0 +1,1077 @@
+package com.mcms.phonemanager.agent.core
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import com.mcms.phonemanager.agent.AgentApp
+import com.mcms.phonemanager.agent.R
+import com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
+import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
+import com.mcms.phonemanager.agent.tunnel.CellularNetworkBinder
+import com.mcms.phonemanager.agent.tunnel.NioProxyEngine
+import com.mcms.phonemanager.agent.tunnel.TunnelClient
+import com.mcms.phonemanager.agent.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalTime
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Layer 1 Keep-Alive & Central Orchestrator Service (`foregroundServiceType="dataSync|specialUse"`).
+ *
+ * Coordinates:
+ * - One-time token enrollment -> per-device `deviceSecret`
+ * - Persistent Smux v2 reverse tunnel ([TunnelClient])
+ * - Single-thread NIO proxy engine ([NioProxyEngine]) + forced 4G/5G [CellularNetworkBinder]
+ * - Adaptive [PowerPolicy] telemetry heartbeats + [RingLogBuffer] batch upload
+ * - Remote command execution, OTA upgrade state machine, Enterprise Policy enforcement,
+ *   and on-demand [AgentAccessibilityService] bridging.
+ */
+class CoreManageService : Service(), TunnelClient.TunnelListener {
+
+    data class UiSnapshot(
+        val enrolled: Boolean,
+        val tunnelState: String,
+        val statusDetail: String,
+        val cellularReady: Boolean,
+        val accessibilityEnabled: Boolean,
+        val batteryWhitelisted: Boolean,
+        val enterpriseMode: Boolean,
+        val deviceName: String,
+        val assetCode: String,
+        val deviceUuid: String,
+        val serverUrl: String,
+        val activeConnections: Int,
+        val enrolling: Boolean
+    )
+
+    companion object {
+        private const val CHANNEL_ID = "pm2_core_channel"
+        private const val NOTIF_ID = 2001
+        private const val ACTION_NOTIF_DISMISSED = "com.mcms.phonemanager.agent.NOTIF_DISMISSED"
+        private const val ACTION_TRIGGER_ENROLL = "com.mcms.phonemanager.agent.TRIGGER_ENROLL"
+        private const val ACTION_RECONNECT = "com.mcms.phonemanager.agent.RECONNECT"
+        private const val ACTION_UNBIND = "com.mcms.phonemanager.agent.UNBIND"
+
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        private val instanceRef = AtomicReference<CoreManageService?>(null)
+        private val uiListeners = CopyOnWriteArrayList<(UiSnapshot) -> Unit>()
+
+        fun start(context: Context, triggerEnroll: Boolean = false) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, CoreManageService::class.java).apply {
+                if (triggerEnroll) action = ACTION_TRIGGER_ENROLL
+            }
+            try {
+                appCtx.startForegroundService(intent)
+            } catch (e: Exception) {
+                RingLogBuffer.w("CoreSvc", "startForegroundService fallback: ${e.message}")
+                try {
+                    appCtx.startService(intent)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        fun requestReconnect(context: Context) {
+            val svc = instanceRef.get()
+            if (svc != null) {
+                svc.triggerEnrollOrConnect()
+            } else {
+                start(context, triggerEnroll = true)
+            }
+        }
+
+        fun requestUnbind(context: Context) {
+            AgentConfig.clearEnrollment(context)
+            val svc = instanceRef.get()
+            if (svc != null) {
+                svc.handleUnbind()
+            } else {
+                val intent = Intent(context.applicationContext, CoreManageService::class.java).apply {
+                    action = ACTION_UNBIND
+                }
+                try {
+                    context.applicationContext.startService(intent)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        fun notifyPackageInstalled(packageName: String) {
+            instanceRef.get()?.otaManager?.onPackageInstalled(packageName)
+        }
+
+        fun addUiListener(listener: (UiSnapshot) -> Unit) {
+            uiListeners.add(listener)
+        }
+
+        fun removeUiListener(listener: (UiSnapshot) -> Unit) {
+            uiListeners.remove(listener)
+        }
+
+        fun getInstance(): CoreManageService? = instanceRef.get()
+
+        fun buildSnapshot(context: Context): UiSnapshot {
+            val svc = instanceRef.get()
+            val enrolled = AgentConfig.isEnrolled(context)
+            val tunnelState = svc?.tunnelClient?.currentState()
+                ?: if (enrolled) TunnelClient.STATE_DISCONNECTED else TunnelClient.STATE_DISCONNECTED
+            return UiSnapshot(
+                enrolled = enrolled,
+                tunnelState = tunnelState,
+                statusDetail = svc?.lastStatusDetail ?: "",
+                cellularReady = svc?.cellularBinder?.isCellularReady() ?: false,
+                accessibilityEnabled = AgentAccessibilityService.isEnabledInSettings(context),
+                batteryWhitelisted = OemKeepAliveHelper.isIgnoringBatteryOptimizations(context),
+                enterpriseMode = EnterprisePolicyManager.isDeviceOwner(context),
+                deviceName = AgentConfig.getDeviceName(context).ifBlank { "${Build.BRAND} ${Build.MODEL}".trim() },
+                assetCode = AgentConfig.getAssetCode(context),
+                deviceUuid = AgentConfig.getDeviceUuid(context),
+                serverUrl = AgentConfig.getServerUrl(context),
+                activeConnections = svc?.proxyEngine?.activeConnections?.get() ?: 0,
+                enrolling = svc?.enrollingFlag?.get() ?: false
+            )
+        }
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val enrollingFlag = AtomicBoolean(false)
+
+    @Volatile private var lastStatusDetail: String = ""
+    @Volatile private var serverOverrideIntervalMs: Long = 0L
+
+    private lateinit var cellularBinder: CellularNetworkBinder
+    private lateinit var proxyEngine: NioProxyEngine
+    private lateinit var tunnelClient: TunnelClient
+    internal lateinit var otaManager: OtaUpgradeManager
+
+    private var heartbeatJob: Job? = null
+    private var notifDismissReceiver: BroadcastReceiver? = null
+    private var defaultNetCallback: ConnectivityManager.NetworkCallback? = null
+    private var silentAudioTrack: AudioTrack? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instanceRef.set(this)
+
+        ensureForegroundNotification("正在启动托管服务...")
+        registerNotifDismissReceiver()
+
+        val httpClient = AgentApp.httpClient()
+        cellularBinder = CellularNetworkBinder(this).apply {
+            addStateListener { ready ->
+                publishUiSnapshot()
+                if (ready && tunnelClient.isConnected()) {
+                    serviceScope.launch { sendHeartbeatNow() }
+                }
+            }
+            start()
+        }
+
+        proxyEngine = NioProxyEngine(cellularBinder).apply {
+            start()
+        }
+
+        tunnelClient = TunnelClient(httpClient, proxyEngine, serviceScope, this)
+
+        otaManager = OtaUpgradeManager(this, httpClient, serviceScope) { taskId, state, msg ->
+            if (tunnelClient.isConnected()) {
+                serviceScope.launch { sendHeartbeatNow() }
+            }
+            RingLogBuffer.i("OTA", "State callback task#$taskId [$state] $msg")
+        }.apply {
+            register()
+        }
+
+        registerDefaultNetworkMonitor()
+        KeepAliveJobService.scheduleAll(this)
+        WakeupAlarmReceiver.scheduleNext(this)
+
+        if (EnterprisePolicyManager.isDeviceOwner(this)) {
+            EnterprisePolicyManager.applyPostProvisioningDefaults(this)
+        }
+        syncSilentKeepAliveAudio()
+
+        RingLogBuffer.i("CoreSvc", "CoreManageService created (v${DeviceInfoCollector.getAgentVersionName(this)})")
+        publishUiSnapshot()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureForegroundNotification(buildNotificationSummary())
+
+        when (intent?.action) {
+            ACTION_UNBIND -> handleUnbind()
+            ACTION_RECONNECT -> triggerEnrollOrConnect()
+            ACTION_TRIGGER_ENROLL -> triggerEnrollOrConnect()
+            else -> {
+                if (!tunnelClient.isConnected() && !enrollingFlag.get()) {
+                    triggerEnrollOrConnect()
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        RingLogBuffer.w("CoreSvc", "CoreManageService destroying")
+        heartbeatJob?.cancel()
+        AgentAccessibilityService.getInstance()?.stopRemoteSession()
+        RingFinder.stop()
+        stopSilentKeepAliveAudio()
+        unregisterDefaultNetworkMonitor()
+        unregisterNotifDismissReceiver()
+        otaManager.unregister()
+        tunnelClient.stop()
+        proxyEngine.shutdown()
+        cellularBinder.stop()
+        serviceScope.cancel()
+        instanceRef.compareAndSet(this, null)
+        super.onDestroy()
+    }
+
+    /** Public method invoked by MainActivity's enrollment form. */
+    fun enrollWithCredentials(
+        serverUrl: String,
+        enrollmentToken: String,
+        onComplete: (success: Boolean, message: String) -> Unit
+    ) {
+        val cleanUrl = AgentConfig.normalizeUrl(serverUrl)
+        val cleanToken = enrollmentToken.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank()) {
+            onComplete(false, "请填写服务器地址和注册口令")
+            return
+        }
+        AgentConfig.setServerUrl(this, cleanUrl)
+        AgentConfig.setEnrollmentToken(this, cleanToken)
+        serviceScope.launch {
+            val (ok, msg) = performEnrollment(cleanUrl, cleanToken)
+            withContext(Dispatchers.Main) {
+                onComplete(ok, msg)
+            }
+        }
+    }
+
+    /** Public method invoked by MainActivity's "检查更新" button. */
+    fun checkForUpdateManually(onResult: (hasUpdate: Boolean, message: String, release: JSONObject?) -> Unit) {
+        serviceScope.launch {
+            try {
+                val data = otaManager.checkLatestRelease("stable")
+                if (data == null) {
+                    withContext(Dispatchers.Main) { onResult(false, "当前已是最新版本", null) }
+                    return@launch
+                }
+                val hasUpdate = data.optBoolean("hasUpdate", false)
+                val vName = data.optString("versionName", "")
+                val vCode = data.optInt("versionCode", 0)
+                val curCode = DeviceInfoCollector.getAgentVersionCode(this@CoreManageService)
+                if (hasUpdate || vCode > curCode) {
+                    withContext(Dispatchers.Main) {
+                        onResult(true, "发现新版本 v$vName (code=$vCode)", data)
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        onResult(false, "当前已是最新版本 (v${DeviceInfoCollector.getAgentVersionName(this@CoreManageService)})", null)
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    onResult(false, "检查更新失败: ${e.message}", null)
+                }
+            }
+        }
+    }
+
+    fun startManualOtaInstall(releaseData: JSONObject) {
+        val taskJson = JSONObject(releaseData.toString()).apply {
+            if (!has("mode")) put("mode", "silent")
+            if (!has("allowMetered")) put("allowMetered", true)
+        }
+        otaManager.startTask(taskJson)
+    }
+
+    private fun handleUnbind() {
+        heartbeatJob?.cancel()
+        AgentAccessibilityService.getInstance()?.stopRemoteSession()
+        tunnelClient.stop()
+        lastStatusDetail = "已解除绑定"
+        updateNotification("未绑定 · 等待配机")
+        publishUiSnapshot()
+    }
+
+    private fun triggerEnrollOrConnect() {
+        val serverUrl = AgentConfig.getServerUrl(this)
+        if (serverUrl.isBlank()) {
+            lastStatusDetail = "未配置服务器地址"
+            publishUiSnapshot()
+            return
+        }
+        val secret = AgentConfig.getDeviceSecret(this)
+        if (secret.isNotBlank()) {
+            tunnelClient.start(serverUrl, AgentConfig.getDeviceUuid(this), secret)
+            publishUiSnapshot()
+            return
+        }
+        val token = AgentConfig.getEnrollmentToken(this)
+        if (token.isNotBlank()) {
+            serviceScope.launch {
+                performEnrollment(serverUrl, token)
+            }
+        } else {
+            lastStatusDetail = "等待输入注册口令"
+            publishUiSnapshot()
+        }
+    }
+
+    private suspend fun performEnrollment(serverUrl: String, token: String): Pair<Boolean, String> {
+        if (!enrollingFlag.compareAndSet(false, true)) {
+            return Pair(false, "正在注册中，请稍候")
+        }
+        lastStatusDetail = "正在向服务器注册..."
+        publishUiSnapshot()
+        try {
+            val payload = DeviceInfoCollector.buildEnrollPayload(this, token)
+            val url = "$serverUrl/api/v1/agent/enroll"
+            val req = Request.Builder()
+                .url(url)
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+                .build()
+
+            AgentApp.httpClient().newCall(req).execute().use { resp ->
+                val raw = resp.body?.string() ?: ""
+                if (!resp.isSuccessful) {
+                    val errMsg = try {
+                        JSONObject(raw).optString("message", "HTTP ${resp.code}")
+                    } catch (_: Exception) {
+                        "HTTP ${resp.code}"
+                    }
+                    lastStatusDetail = "注册失败: $errMsg"
+                    RingLogBuffer.e("Enroll", "Enroll failed: $errMsg")
+                    return Pair(false, errMsg)
+                }
+
+                val root = JSONObject(raw)
+                val code = root.optInt("code", -1)
+                if (code != 0) {
+                    val msg = root.optString("message", "注册被拒绝 (code=$code)")
+                    lastStatusDetail = "注册失败: $msg"
+                    RingLogBuffer.e("Enroll", "Enroll rejected: $msg")
+                    return Pair(false, msg)
+                }
+
+                val data = root.optJSONObject("data")
+                    ?: return Pair(false, "服务端响应缺少 data")
+                val secret = data.optString("deviceSecret", "")
+                if (secret.isBlank()) {
+                    return Pair(false, "服务端未签发 deviceSecret")
+                }
+
+                val hbMs = data.optLong("heartbeatIntervalMs", 0L)
+                if (hbMs > 0L) serverOverrideIntervalMs = PowerPolicy.clampServerOverride(hbMs)
+
+                AgentConfig.saveEnrollment(
+                    context = this,
+                    serverUrl = serverUrl,
+                    deviceSecret = secret,
+                    deviceId = data.optLong("deviceId", 0L),
+                    deviceName = data.optString("name", data.optString("deviceName", "")),
+                    assetCode = data.optString("assetCode", ""),
+                    groupId = data.optLong("groupId", 0L),
+                    groupName = data.optString("groupName", "")
+                )
+
+                RingLogBuffer.i("Enroll", "Enrolled successfully (deviceId=${data.optLong("deviceId", 0L)})")
+                lastStatusDetail = "注册成功，正在建立隧道..."
+                tunnelClient.start(serverUrl, AgentConfig.getDeviceUuid(this), secret)
+                return Pair(true, "绑定成功")
+            }
+        } catch (e: Exception) {
+            val msg = e.message ?: e.javaClass.simpleName
+            lastStatusDetail = "网络异常: $msg"
+            RingLogBuffer.e("Enroll", "Enroll exception: $msg")
+            return Pair(false, msg)
+        } finally {
+            enrollingFlag.set(false)
+            publishUiSnapshot()
+        }
+    }
+
+    // --- TunnelClient.TunnelListener ---
+
+    override fun onTunnelStateChanged(state: String, reason: String) {
+        lastStatusDetail = when (state) {
+            TunnelClient.STATE_CONNECTED -> "隧道在线"
+            TunnelClient.STATE_CONNECTING -> "正在连接隧道..."
+            else -> if (reason.isNotBlank()) "已断开 ($reason)" else "等待连接"
+        }
+        updateNotification(buildNotificationSummary())
+        publishUiSnapshot()
+
+        if (state == TunnelClient.STATE_CONNECTED) {
+            startHeartbeatLoop()
+        } else {
+            heartbeatJob?.cancel()
+            AgentAccessibilityService.getInstance()?.stopRemoteSession()
+        }
+    }
+
+    override fun onAuthRejected(httpCode: Int) {
+        // If server revoked our secret and we still have an enrollment token, attempt re-enroll once
+        val token = AgentConfig.getEnrollmentToken(this)
+        val serverUrl = AgentConfig.getServerUrl(this)
+        if (httpCode == 401 && token.isNotBlank() && serverUrl.isNotBlank()) {
+            RingLogBuffer.w("CoreSvc", "Secret rejected (401); trying re-enroll with token")
+            serviceScope.launch {
+                performEnrollment(serverUrl, token)
+            }
+        }
+    }
+
+    override fun onControlMessage(type: String, id: String, payload: JSONObject) {
+        when (type) {
+            "heartbeat_ack" -> handleHeartbeatAck(payload)
+            "command" -> handleRemoteCommand(id, payload)
+            "acc_session_start" -> handleAccSessionStart(payload)
+            "acc_session_stop" -> handleAccSessionStop()
+            "acc_cmd" -> handleAccCommand(payload)
+            else -> RingLogBuffer.d("CoreSvc", "Unhandled control message type=$type")
+        }
+    }
+
+    // --- Heartbeat & Log Flush Loop ---
+
+    private fun startHeartbeatLoop() {
+        heartbeatJob?.cancel()
+        heartbeatJob = serviceScope.launch {
+            // Immediate heartbeat upon connection
+            delay(300L)
+            sendHeartbeatNow()
+            flushLogsOverTunnel()
+
+            while (isActive && tunnelClient.isConnected()) {
+                val battery = DeviceInfoCollector.getBatteryExtras(this@CoreManageService)
+                val screenOn = isScreenInteractive()
+                val intervalMs = PowerPolicy.computeReportInterval(
+                    now = LocalTime.now(),
+                    batteryPct = battery.level,
+                    screenOn = screenOn,
+                    charging = battery.isCharging,
+                    serverOverrideMs = serverOverrideIntervalMs
+                )
+                delay(intervalMs)
+                if (!tunnelClient.isConnected()) break
+                val lightMode = !screenOn && !battery.isCharging
+                sendHeartbeatNow(lightMode = lightMode)
+                flushLogsOverTunnel()
+            }
+        }
+    }
+
+    private fun sendHeartbeatNow(
+        preciseLoc: LocationCollector.LocationData? = null,
+        lightMode: Boolean = false
+    ) {
+        if (!tunnelClient.isConnected()) return
+        val hb = DeviceInfoCollector.buildHeartbeatPayload(
+            context = this,
+            cellularBinder = cellularBinder,
+            proxyEngine = proxyEngine,
+            otaManager = otaManager,
+            activeStreams = tunnelClient.activeStreamCount(),
+            preciseLocation = preciseLoc,
+            lightMode = lightMode
+        )
+        tunnelClient.sendControlMessage("heartbeat", id = hb.optLong("heartbeatSeq").toString(), payload = hb)
+        publishUiSnapshot()
+    }
+
+    private fun flushLogsOverTunnel() {
+        if (!tunnelClient.isConnected()) return
+        val batch = RingLogBuffer.drainUploadBatch(40)
+        if (batch.isEmpty()) return
+
+        val entries = JSONArray()
+        for (item in batch) {
+            entries.put(
+                JSONObject().apply {
+                    put("level", item.level)
+                    put("tag", item.tag)
+                    put("message", if (item.repeatCount > 1) "${item.message} (x${item.repeatCount})" else item.message)
+                    put("logTimeMs", item.timestampMs)
+                }
+            )
+        }
+        val payload = JSONObject().apply {
+            put("sentAtMs", System.currentTimeMillis())
+            put("entries", entries)
+        }
+        val bytes = payload.toString().toByteArray(Charsets.UTF_8).size.toLong()
+        val sent = tunnelClient.sendControlMessage("logs", payload = payload)
+        if (sent) {
+            TrafficStatsTracker.recordLogBytes(bytes)
+        } else {
+            RingLogBuffer.requeueFailedBatch(batch)
+        }
+    }
+
+    private fun handleHeartbeatAck(payload: JSONObject) {
+        val intervalMs = payload.optLong("heartbeatIntervalMs", 0L)
+        if (intervalMs > 0L) {
+            serverOverrideIntervalMs = PowerPolicy.clampServerOverride(intervalMs)
+        }
+
+        // Optional metadata refresh from server (e.g. MCMS asset code or device rename)
+        AgentConfig.updateDeviceMeta(
+            context = this,
+            deviceName = payload.optString("deviceName", "").ifBlank { null },
+            assetCode = payload.optString("assetCode", payload.optString("mcmsAssetCode", "")).ifBlank { null }
+        )
+
+        // Remote config sync
+        val rc = payload.optJSONObject("remoteConfig")
+        if (rc != null) {
+            val hash = rc.optString("hash", "")
+            val values = rc.optJSONObject("values")
+            if (hash.isNotBlank() && values != null) {
+                AgentConfig.saveRemoteConfig(this, hash, values)
+                syncSilentKeepAliveAudio()
+                RingLogBuffer.i("Config", "Synced remote config (hash=${hash.take(10)}, keys=${values.length()})")
+            }
+        }
+
+        // Enterprise policy push (Device Owner only)
+        val ep = payload.optJSONObject("enterprisePolicy")
+        if (ep != null && ep.length() > 0 && EnterprisePolicyManager.isDeviceOwner(this)) {
+            EnterprisePolicyManager.applyPolicy(this, ep)
+        }
+
+        // Hash-mismatch app list upload
+        if (payload.optBoolean("requestAppList", false)) {
+            serviceScope.launch { uploadInstalledApps() }
+        }
+
+        // Pending queued commands
+        val cmds = payload.optJSONArray("pendingCommands")
+        if (cmds != null && cmds.length() > 0) {
+            for (i in 0 until cmds.length()) {
+                val cmdObj = cmds.optJSONObject(i) ?: continue
+                handleRemoteCommand(cmdObj.optString("commandId", ""), cmdObj)
+            }
+        }
+        publishUiSnapshot()
+    }
+
+    // --- Remote Command Executor ---
+
+    private fun handleRemoteCommand(envelopeId: String, wrapper: JSONObject) {
+        val commandId = wrapper.optString("commandId", envelopeId)
+        val commandType = wrapper.optString("commandType", wrapper.optString("type", "")).lowercase()
+        val payload = wrapper.optJSONObject("payload") ?: wrapper
+
+        RingLogBuffer.i("Command", "Executing cmd#$commandId type=$commandType")
+
+        serviceScope.launch {
+            var success = true
+            var message = "ok"
+            var data: JSONObject? = null
+            try {
+                when (commandType) {
+                    "ring", "find_phone" -> {
+                        val dur = payload.optInt("durationSec", payload.optInt("duration", 30))
+                        RingFinder.ring(this@CoreManageService, dur, serviceScope)
+                        message = "ringing for ${dur}s"
+                    }
+                    "stop_ring" -> {
+                        RingFinder.stop()
+                        message = "ring stopped"
+                    }
+                    "locate", "precise_location", "get_location" -> {
+                        val loc = LocationCollector.getPreciseLocation(this@CoreManageService, 25_000L)
+                        if (loc != null) {
+                            sendHeartbeatNow(preciseLoc = loc)
+                            data = JSONObject()
+                                .put("latitude", loc.latitude)
+                                .put("longitude", loc.longitude)
+                                .put("accuracy", loc.accuracy)
+                                .put("provider", loc.provider)
+                            message = "located (${loc.latitude}, ${loc.longitude})"
+                        } else {
+                            success = false
+                            message = "无法获取精确定位（请检查定位权限与开关）"
+                        }
+                    }
+                    "refresh_apps", "sync_apps", "get_apps", "query_installed_apps" -> {
+                        val count = uploadInstalledApps()
+                        data = JSONObject().put("count", count)
+                        message = "uploaded $count apps"
+                    }
+                    "ota_upgrade", "install_apk", "upgrade", "push_ota" -> {
+                        otaManager.startTask(payload)
+                        message = "ota task started"
+                    }
+                    "ota_approve", "approve_install" -> {
+                        otaManager.approveInstall(payload.optLong("taskId", 0L))
+                        message = "ota install approved"
+                    }
+                    "wallpaper", "set_wallpaper" -> {
+                        val imgUrl = payload.optString("imageUrl", payload.optString("url", payload.optString("imagePath", "")))
+                        if (imgUrl.isBlank()) throw IllegalArgumentException("Missing wallpaper URL")
+                        WallpaperHelper.applyFromUrl(this@CoreManageService, AgentApp.httpClient(), imgUrl)
+                        message = "wallpaper updated"
+                    }
+                    "enterprise_policy", "apply_enterprise_policy" -> {
+                        val res = EnterprisePolicyManager.applyPolicy(this@CoreManageService, payload)
+                        success = res.optBoolean("applied", false)
+                        message = res.optString("errors", res.optString("reason", if (success) "applied" else "failed"))
+                        data = res
+                    }
+                    "lock", "lock_screen" -> {
+                        val locked = EnterprisePolicyManager.lockNow(this@CoreManageService) ||
+                            (AgentAccessibilityService.getInstance()?.performGlobalKey("lock_screen") == true)
+                        success = locked
+                        message = if (locked) "screen locked" else "需要企业模式或无障碍服务支持"
+                    }
+                    "open_wireless_adb", "enable_adb_guide", "wireless_adb" -> {
+                        OemKeepAliveHelper.openWirelessDebuggingSettings(this@CoreManageService)
+                        val port = DeviceInfoCollector.scanLocalAdbPort()
+                        data = JSONObject().put("adbdPort", port).put("adbdListening", port > 0)
+                        message = if (port > 0) "adbd listening on $port" else "已打开开发者选项页面"
+                    }
+                    "scan_adb" -> {
+                        val port = DeviceInfoCollector.scanLocalAdbPort()
+                        data = JSONObject().put("adbdPort", port).put("adbdListening", port > 0)
+                        message = if (port > 0) "adbd port=$port" else "adbd not listening"
+                    }
+                    "refresh_ip", "probe_ip" -> {
+                        val ip = probeCellularPublicIp()
+                        if (ip != null) {
+                            data = JSONObject().put("publicIp", ip)
+                            sendHeartbeatNow()
+                            message = "publicIp=$ip"
+                        } else {
+                            success = false
+                            message = "公网 IP 探测失败"
+                        }
+                    }
+                    "refresh_config" -> {
+                        AgentConfig.saveRemoteConfig(this@CoreManageService, "", JSONObject())
+                        sendHeartbeatNow()
+                        message = "config refresh requested"
+                    }
+                    "reconnect" -> {
+                        tunnelClient.reconnectNow()
+                        message = "reconnecting"
+                    }
+                    "heartbeat", "ping" -> {
+                        sendHeartbeatNow()
+                        message = "pong"
+                    }
+                    else -> {
+                        success = false
+                        message = "unsupported command: $commandType"
+                    }
+                }
+            } catch (e: Exception) {
+                success = false
+                message = e.message ?: e.javaClass.simpleName
+                RingLogBuffer.e("Command", "cmd#$commandId ($commandType) failed: $message")
+            }
+
+            sendCommandAck(commandId, success, message, data)
+        }
+    }
+
+    private suspend fun sendCommandAck(
+        commandId: String,
+        success: Boolean,
+        message: String,
+        data: JSONObject?
+    ) {
+        if (commandId.isBlank()) return
+        val ack = JSONObject().apply {
+            put("commandId", commandId)
+            put("success", success)
+            put("message", message)
+            if (data != null) put("data", data)
+        }
+        val sentOverTunnel = tunnelClient.sendControlMessage("command_ack", id = commandId, payload = ack)
+        if (!sentOverTunnel) {
+            // HTTP fallback when tunnel momentarily dropped
+            try {
+                val baseUrl = AgentConfig.getServerUrl(this)
+                if (baseUrl.isBlank()) return
+                val req = Request.Builder()
+                    .url("$baseUrl/api/v1/agent/command-ack")
+                    .header("X-Device-UUID", AgentConfig.getDeviceUuid(this))
+                    .header("X-Device-Secret", AgentConfig.getDeviceSecret(this))
+                    .post(ack.toString().toRequestBody(JSON_MEDIA))
+                    .build()
+                AgentApp.httpClient().newCall(req).execute().close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private suspend fun uploadInstalledApps(): Int = withContext(Dispatchers.IO) {
+        val baseUrl = AgentConfig.getServerUrl(this@CoreManageService)
+        if (baseUrl.isBlank()) return@withContext 0
+        val hash = PackageListCollector.computeHash(this@CoreManageService)
+        val apps = PackageListCollector.collectAppsJson(this@CoreManageService)
+        val body = JSONObject().apply {
+            put("appListHash", hash)
+            put("apps", apps)
+        }
+        val req = Request.Builder()
+            .url("$baseUrl/api/v1/agent/apps")
+            .header("X-Device-UUID", AgentConfig.getDeviceUuid(this@CoreManageService))
+            .header("X-Device-Secret", AgentConfig.getDeviceSecret(this@CoreManageService))
+            .post(body.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        AgentApp.httpClient().newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                RingLogBuffer.w("Apps", "Upload apps HTTP ${resp.code}")
+                return@withContext 0
+            }
+        }
+        RingLogBuffer.i("Apps", "Uploaded ${apps.length()} installed apps (hash=${hash.take(10)})")
+        apps.length()
+    }
+
+    private suspend fun probeCellularPublicIp(): String? = withContext(Dispatchers.IO) {
+        val configured = AgentConfig.getRemoteString(
+            this@CoreManageService,
+            "net.publicIpApiUrls",
+            "https://4.ipw.cn,https://myip.ipip.net/s,https://api.ipify.org"
+        )
+        val endpoints = configured.split(",").map { it.trim() }.filter { it.startsWith("http") }
+            .ifEmpty { listOf("https://4.ipw.cn", "https://api.ipify.org") }
+        val cellularNet = cellularBinder.getActiveCellularNetwork()
+        val client = if (cellularNet != null) {
+            AgentApp.httpClient().newBuilder()
+                .socketFactory(cellularNet.socketFactory)
+                .build()
+        } else {
+            AgentApp.httpClient()
+        }
+        for (ep in endpoints) {
+            try {
+                val req = Request.Builder().url(ep).get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val ip = resp.body?.string()?.trim() ?: ""
+                        if (ip.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))) {
+                            AgentConfig.saveCachedPublicIp(this@CoreManageService, ip, ep)
+                            return@withContext ip
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        null
+    }
+
+    // --- Accessibility Remote Session Bridge ---
+
+    private val accEmitter = object : AgentAccessibilityService.FrameEmitter {
+        override fun onAccFrame(framePayload: JSONObject) {
+            serviceScope.launch {
+                tunnelClient.sendControlMessage("acc_frame", payload = framePayload)
+            }
+        }
+
+        override fun onAccState(statePayload: JSONObject) {
+            serviceScope.launch {
+                tunnelClient.sendControlMessage("acc_state", payload = statePayload)
+            }
+        }
+
+        override fun onAccTree(treePayload: JSONObject) {
+            serviceScope.launch {
+                tunnelClient.sendControlMessage("acc_tree", payload = treePayload)
+            }
+        }
+    }
+
+    private fun handleAccSessionStart(payload: JSONObject) {
+        val acc = AgentAccessibilityService.getInstance()
+        if (acc == null) {
+            tunnelClient.sendControlMessage(
+                "acc_state",
+                payload = JSONObject()
+                    .put("enabled", false)
+                    .put("streaming", false)
+                    .put("adbdPort", DeviceInfoCollector.scanLocalAdbPort())
+                    .put("message", "手机未开启 PhoneManager 无障碍服务")
+            )
+            return
+        }
+        val fps = payload.optInt("fps", 3)
+        val quality = payload.optInt("quality", 60)
+        val maxWidth = payload.optInt("maxWidth", 540)
+        acc.startRemoteSession(accEmitter, fps, quality, maxWidth)
+    }
+
+    private fun handleAccSessionStop() {
+        AgentAccessibilityService.getInstance()?.stopRemoteSession()
+    }
+
+    private fun handleAccCommand(payload: JSONObject) {
+        val acc = AgentAccessibilityService.getInstance()
+        if (acc == null) {
+            tunnelClient.sendControlMessage(
+                "acc_state",
+                payload = JSONObject()
+                    .put("enabled", false)
+                    .put("streaming", false)
+                    .put("message", "无障碍服务未开启")
+            )
+            return
+        }
+        val result = acc.handleCommand(payload)
+        if (!result.optBoolean("ok", true)) {
+            tunnelClient.sendControlMessage(
+                "acc_state",
+                payload = JSONObject()
+                    .put("enabled", true)
+                    .put("streaming", true)
+                    .put("message", result.optString("error", "command failed"))
+            )
+        }
+    }
+
+    // --- Layer 6 Optional Remote-Controlled Ultra-Small Silent KeepAlive ---
+
+    private fun syncSilentKeepAliveAudio() {
+        if (AgentConfig.isSilentKeepAliveEnabled(this)) {
+            startSilentKeepAliveAudio()
+        } else {
+            stopSilentKeepAliveAudio()
+        }
+    }
+
+    private fun startSilentKeepAliveAudio() {
+        if (silentAudioTrack != null) return
+        try {
+            val sampleRate = 8000
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_8BIT
+            ).coerceAtLeast(1024)
+            val silence = ByteArray(minBuf) { 128.toByte() } // 8-bit unsigned PCM zero-amplitude silence
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_8BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(silence.size)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            track.write(silence, 0, silence.size)
+            track.setLoopPoints(0, silence.size, -1)
+            track.setVolume(0f)
+            track.play()
+            silentAudioTrack = track
+            RingLogBuffer.i("KeepAlive", "Silent ultra-low-memory keep-alive enabled via remote config")
+        } catch (e: Exception) {
+            RingLogBuffer.w("KeepAlive", "Silent keep-alive skipped: ${e.message}")
+        }
+    }
+
+    private fun stopSilentKeepAliveAudio() {
+        silentAudioTrack?.let {
+            try {
+                it.stop()
+                it.release()
+            } catch (_: Exception) {
+            }
+        }
+        silentAudioTrack = null
+    }
+
+    // --- Foreground Notification & System Monitors ---
+
+    private fun ensureForegroundNotification(contentText: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "PhoneManager 企业托管服务",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            setShowBadge(false)
+            enableLights(false)
+            enableVibration(false)
+        }
+        nm.createNotificationChannel(channel)
+
+        val notif = buildNotification(contentText)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIF_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    private fun updateNotification(contentText: String) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildNotification(contentText))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun buildNotification(contentText: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPi = PendingIntent.getActivity(
+            this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val dismissPi = PendingIntent.getBroadcast(
+            this,
+            1,
+            Intent(ACTION_NOTIF_DISMISSED).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val modeLabel = if (EnterprisePolicyManager.isDeviceOwner(this)) "企业专机" else "标准模式"
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_shield_status)
+            .setContentTitle("PhoneManager · $modeLabel")
+            .setContentText(contentText)
+            .setOngoing(true)
+            .setContentIntent(contentPi)
+            .setDeleteIntent(dismissPi)
+            .build()
+    }
+
+    private fun buildNotificationSummary(): String {
+        if (!AgentConfig.isEnrolled(this)) return "未绑定 · 请打开客户端完成配置"
+        val tunnelLabel = when (tunnelClient.currentState()) {
+            TunnelClient.STATE_CONNECTED -> "在线"
+            TunnelClient.STATE_CONNECTING -> "连接中"
+            else -> "重连中"
+        }
+        val cellLabel = if (cellularBinder.isCellularReady()) "4G/5G就绪" else "无移动网络"
+        return "$tunnelLabel · $cellLabel"
+    }
+
+    private fun registerNotifDismissReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == ACTION_NOTIF_DISMISSED) {
+                    updateNotification(buildNotificationSummary())
+                }
+            }
+        }
+        val filter = IntentFilter(ACTION_NOTIF_DISMISSED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(receiver, filter)
+        }
+        notifDismissReceiver = receiver
+    }
+
+    private fun unregisterNotifDismissReceiver() {
+        notifDismissReceiver?.let {
+            try { unregisterReceiver(it) } catch (_: Exception) {}
+        }
+        notifDismissReceiver = null
+    }
+
+    private fun registerDefaultNetworkMonitor() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = cm.getNetworkCapabilities(network)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                    otaManager.onWifiAvailable()
+                }
+                if (AgentConfig.isEnrolled(this@CoreManageService) && !tunnelClient.isConnected()) {
+                    tunnelClient.reconnectNow()
+                }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            defaultNetCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterDefaultNetworkMonitor() {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        defaultNetCallback?.let {
+            try { cm.unregisterNetworkCallback(it) } catch (_: Exception) {}
+        }
+        defaultNetCallback = null
+    }
+
+    private fun isScreenInteractive(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isInteractive
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun publishUiSnapshot() {
+        if (uiListeners.isEmpty()) return
+        val snapshot = buildSnapshot(this)
+        for (listener in uiListeners) {
+            try {
+                listener(snapshot)
+            } catch (_: Exception) {
+            }
+        }
+    }
+}

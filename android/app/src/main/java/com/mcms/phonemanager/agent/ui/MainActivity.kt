@@ -1,0 +1,412 @@
+package com.mcms.phonemanager.agent.ui
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.admin.DevicePolicyManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.view.WindowInsetsController
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.mcms.phonemanager.agent.R
+import com.mcms.phonemanager.agent.core.AgentConfig
+import com.mcms.phonemanager.agent.core.CoreManageService
+import com.mcms.phonemanager.agent.core.DeviceInfoCollector
+import com.mcms.phonemanager.agent.core.OemKeepAliveHelper
+import com.mcms.phonemanager.agent.core.RingLogBuffer
+import com.mcms.phonemanager.agent.enterprise.EnterpriseAdminReceiver
+import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
+import com.mcms.phonemanager.agent.tunnel.TunnelClient
+
+/**
+ * Ultra-clean, zero-bloat single-screen native [Activity] (NO AppCompat, NO Material, NO ConstraintLayout).
+ *
+ * Lifecycle discipline:
+ * - Registers in-process state listener strictly in [onStart] and unregisters in [onStop].
+ * - Never leaks Activity context to any singleton or background service.
+ * - Enrollment form automatically collapses & locks once bound to prevent employee tampering.
+ * - Long-pressing the version row opens a compact ops diagnostics / unbind dialog.
+ */
+class MainActivity : Activity() {
+
+    private lateinit var tvDeviceTitle: TextView
+    private lateinit var tvDeviceSubtitle: TextView
+    private lateinit var viewStatusDot: View
+    private lateinit var tvOnlineStatus: TextView
+    private lateinit var tvModeBadge: TextView
+
+    private lateinit var cardEnroll: LinearLayout
+    private lateinit var etServerUrl: EditText
+    private lateinit var etEnrollToken: EditText
+    private lateinit var btnConnect: Button
+    private lateinit var tvEnrollError: TextView
+
+    private lateinit var rowKeepAlive: LinearLayout
+    private lateinit var tvKeepAliveBadge: TextView
+
+    private lateinit var rowAccessibility: LinearLayout
+    private lateinit var tvAccessibilityBadge: TextView
+
+    private lateinit var rowCellular: LinearLayout
+    private lateinit var tvCellularBadge: TextView
+
+    private lateinit var rowVersion: LinearLayout
+    private lateinit var tvVersionDesc: TextView
+    private lateinit var tvVersionBadge: TextView
+
+    private lateinit var tvFooterHint: TextView
+
+    private val stateListener: (CoreManageService.UiSnapshot) -> Unit = { snap ->
+        runOnUiThread { renderSnapshot(snap) }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureLightStatusBar()
+        setContentView(R.layout.activity_main)
+
+        bindViews()
+        handleEnterpriseProvisioningIntent(intent)
+        setupInteractions()
+        requestEssentialPermissionsIfNeeded()
+
+        if (AgentConfig.getServerUrl(this).isNotBlank()) {
+            CoreManageService.start(this)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        handleEnterpriseProvisioningIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        CoreManageService.addUiListener(stateListener)
+        renderSnapshot(CoreManageService.buildSnapshot(this))
+    }
+
+    override fun onStop() {
+        CoreManageService.removeUiListener(stateListener)
+        super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureLightStatusBar() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                window.statusBarColor = Color.parseColor("#F4F6FA")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.insetsController?.setSystemBarsAppearance(
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                )
+            } else {
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun bindViews() {
+        tvDeviceTitle = findViewById(R.id.tv_device_title)
+        tvDeviceSubtitle = findViewById(R.id.tv_device_subtitle)
+        viewStatusDot = findViewById(R.id.view_status_dot)
+        tvOnlineStatus = findViewById(R.id.tv_online_status)
+        tvModeBadge = findViewById(R.id.tv_mode_badge)
+
+        cardEnroll = findViewById(R.id.card_enroll)
+        etServerUrl = findViewById(R.id.et_server_url)
+        etEnrollToken = findViewById(R.id.et_enroll_token)
+        btnConnect = findViewById(R.id.btn_connect)
+        tvEnrollError = findViewById(R.id.tv_enroll_error)
+
+        rowKeepAlive = findViewById(R.id.row_keepalive)
+        tvKeepAliveBadge = findViewById(R.id.tv_keepalive_badge)
+
+        rowAccessibility = findViewById(R.id.row_accessibility)
+        tvAccessibilityBadge = findViewById(R.id.tv_accessibility_badge)
+
+        rowCellular = findViewById(R.id.row_cellular)
+        tvCellularBadge = findViewById(R.id.tv_cellular_badge)
+
+        rowVersion = findViewById(R.id.row_version)
+        tvVersionDesc = findViewById(R.id.tv_version_desc)
+        tvVersionBadge = findViewById(R.id.tv_version_badge)
+
+        tvFooterHint = findViewById(R.id.tv_footer_hint)
+
+        // Pre-fill server URL / token if injected via BuildConfig or USB provisioning
+        val savedUrl = AgentConfig.getServerUrl(this)
+        if (savedUrl.isNotBlank()) etServerUrl.setText(savedUrl)
+        val savedToken = AgentConfig.getEnrollmentToken(this)
+        if (savedToken.isNotBlank()) etEnrollToken.setText(savedToken)
+    }
+
+    private fun handleEnterpriseProvisioningIntent(intent: Intent?) {
+        if (intent?.action == DevicePolicyManager.ACTION_PROVISIONING_SUCCESSFUL) {
+            val extras = EnterpriseAdminReceiver.extractAdminExtras(intent)
+            EnterpriseAdminReceiver.applyProvisioningExtras(this, extras)
+            if (EnterprisePolicyManager.isDeviceOwner(this)) {
+                EnterprisePolicyManager.applyPostProvisioningDefaults(this)
+            }
+            CoreManageService.start(this, triggerEnroll = true)
+        }
+    }
+
+    private fun setupInteractions() {
+        btnConnect.setOnClickListener {
+            val url = etServerUrl.text?.toString()?.trim() ?: ""
+            val token = etEnrollToken.text?.toString()?.trim() ?: ""
+            if (url.isBlank() || token.isBlank()) {
+                showEnrollError("请填写服务器地址和设备注册口令")
+                return@setOnClickListener
+            }
+            tvEnrollError.visibility = View.GONE
+            btnConnect.isEnabled = false
+            btnConnect.text = "正在连接..."
+
+            AgentConfig.setServerUrl(this, url)
+            AgentConfig.setEnrollmentToken(this, token)
+            CoreManageService.start(this, triggerEnroll = false)
+
+            // Wait briefly for service instance if just starting
+            val svc = CoreManageService.getInstance()
+            if (svc != null) {
+                svc.enrollWithCredentials(url, token) { ok, msg ->
+                    btnConnect.isEnabled = true
+                    btnConnect.text = "连接并启动"
+                    if (!ok) {
+                        showEnrollError(msg)
+                    } else {
+                        tvEnrollError.visibility = View.GONE
+                        Toast.makeText(this, "设备绑定成功", Toast.LENGTH_SHORT).show()
+                    }
+                    renderSnapshot(CoreManageService.buildSnapshot(this))
+                }
+            } else {
+                CoreManageService.start(this, triggerEnroll = true)
+                btnConnect.postDelayed({
+                    btnConnect.isEnabled = true
+                    btnConnect.text = "连接并启动"
+                    renderSnapshot(CoreManageService.buildSnapshot(this))
+                }, 1500L)
+            }
+        }
+
+        rowKeepAlive.setOnClickListener {
+            if (!OemKeepAliveHelper.isIgnoringBatteryOptimizations(this)) {
+                OemKeepAliveHelper.requestBatteryWhitelist(this)
+            } else {
+                val opened = OemKeepAliveHelper.openOemAutoStart(this)
+                if (!opened) {
+                    OemKeepAliveHelper.openAppDetails(this)
+                }
+            }
+        }
+
+        rowAccessibility.setOnClickListener {
+            OemKeepAliveHelper.openAccessibilitySettings(this)
+        }
+
+        rowCellular.setOnClickListener {
+            val snap = CoreManageService.buildSnapshot(this)
+            if (snap.cellularReady) {
+                Toast.makeText(this, "4G/5G 代理网卡运行正常", Toast.LENGTH_SHORT).show()
+            } else {
+                OemKeepAliveHelper.openMobileNetworkSettings(this)
+            }
+        }
+
+        rowVersion.setOnClickListener {
+            val svc = CoreManageService.getInstance()
+            if (svc == null || !AgentConfig.isEnrolled(this)) {
+                Toast.makeText(this, "请先绑定服务器后再检查更新", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            tvVersionBadge.text = "检查中..."
+            svc.checkForUpdateManually { hasUpdate, msg, release ->
+                tvVersionBadge.text = "检查更新"
+                if (hasUpdate && release != null) {
+                    val notes = release.optString("releaseNotes", "").ifBlank { "包含性能优化与稳定性修复" }
+                    AlertDialog.Builder(this)
+                        .setTitle(msg)
+                        .setMessage(notes)
+                        .setPositiveButton("立即更新") { _, _ ->
+                            svc.startManualOtaInstall(release)
+                            Toast.makeText(this, "已开始后台下载更新", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("暂不更新", null)
+                        .show()
+                } else {
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        val openOpsDialog = View.OnLongClickListener {
+            showDiagnosticDialog()
+            true
+        }
+        rowVersion.setOnLongClickListener(openOpsDialog)
+        tvFooterHint.setOnLongClickListener(openOpsDialog)
+    }
+
+    private fun renderSnapshot(snap: CoreManageService.UiSnapshot) {
+        val displayTitle = if (snap.assetCode.isNotBlank()) {
+            "${snap.deviceName} · ${snap.assetCode}"
+        } else {
+            snap.deviceName
+        }
+        tvDeviceTitle.text = displayTitle
+        tvDeviceSubtitle.text = "UUID: ${snap.deviceUuid}"
+
+        // Online indicator dot & text
+        when {
+            !snap.enrolled -> {
+                viewStatusDot.setBackgroundResource(R.drawable.dot_amber)
+                tvOnlineStatus.text = "未绑定"
+                tvOnlineStatus.setTextColor(Color.parseColor("#B45309"))
+            }
+            snap.tunnelState == TunnelClient.STATE_CONNECTED -> {
+                viewStatusDot.setBackgroundResource(R.drawable.dot_green)
+                val connSuffix = if (snap.activeConnections > 0) " (${snap.activeConnections}流)" else ""
+                tvOnlineStatus.text = "运行正常$connSuffix"
+                tvOnlineStatus.setTextColor(Color.parseColor("#15803D"))
+            }
+            snap.tunnelState == TunnelClient.STATE_CONNECTING || snap.enrolling -> {
+                viewStatusDot.setBackgroundResource(R.drawable.dot_amber)
+                tvOnlineStatus.text = "连接中"
+                tvOnlineStatus.setTextColor(Color.parseColor("#B45309"))
+            }
+            else -> {
+                viewStatusDot.setBackgroundResource(R.drawable.dot_red)
+                tvOnlineStatus.text = "重连中"
+                tvOnlineStatus.setTextColor(Color.parseColor("#B91C1C"))
+            }
+        }
+
+        // Enterprise vs Standard badge
+        if (snap.enterpriseMode) {
+            tvModeBadge.text = "企业专机 (Device Owner)"
+            tvModeBadge.setBackgroundResource(R.drawable.pill_enterprise)
+            tvModeBadge.setTextColor(Color.parseColor("#1D4ED8"))
+        } else {
+            tvModeBadge.text = "标准模式"
+            tvModeBadge.setBackgroundResource(R.drawable.pill_standard)
+            tvModeBadge.setTextColor(Color.parseColor("#475569"))
+        }
+
+        // Collapse & lock enrollment form once bound
+        cardEnroll.visibility = if (snap.enrolled) View.GONE else View.VISIBLE
+
+        // Health row 1: Battery & OEM Keep-Alive
+        applyPill(tvKeepAliveBadge, snap.batteryWhitelisted, "已就绪", "去开启")
+
+        // Health row 2: Accessibility Service
+        applyPill(tvAccessibilityBadge, snap.accessibilityEnabled, "已开启", "去开启")
+
+        // Health row 3: 4G/5G Cellular Proxy NIC
+        applyPill(tvCellularBadge, snap.cellularReady, "已就绪", "未就绪")
+
+        // Health row 4: Agent Version
+        val verName = DeviceInfoCollector.getAgentVersionName(this)
+        val verCode = DeviceInfoCollector.getAgentVersionCode(this)
+        tvVersionDesc.text = "当前版本 v$verName ($verCode)"
+    }
+
+    private fun applyPill(view: TextView, ready: Boolean, okText: String, warnText: String) {
+        if (ready) {
+            view.text = okText
+            view.setBackgroundResource(R.drawable.pill_ok)
+            view.setTextColor(Color.parseColor("#15803D"))
+        } else {
+            view.text = warnText
+            view.setBackgroundResource(R.drawable.pill_warn)
+            view.setTextColor(Color.parseColor("#B45309"))
+        }
+    }
+
+    private fun showEnrollError(msg: String) {
+        tvEnrollError.text = msg
+        tvEnrollError.visibility = View.VISIBLE
+    }
+
+    private fun showDiagnosticDialog() {
+        val snap = CoreManageService.buildSnapshot(this)
+        val logs = RingLogBuffer.snapshot(30)
+        val sb = StringBuilder()
+        sb.append("服务器: ").append(snap.serverUrl.ifBlank { "(未配置)" }).append('\n')
+        sb.append("UUID: ").append(snap.deviceUuid).append('\n')
+        sb.append("状态: ").append(snap.tunnelState)
+        if (snap.statusDetail.isNotBlank()) sb.append(" · ").append(snap.statusDetail)
+        sb.append("\n4G网卡: ").append(if (snap.cellularReady) "就绪" else "未就绪")
+            .append(" | 企业模式: ").append(if (snap.enterpriseMode) "是" else "否")
+            .append("\n\n--- 最近诊断日志 (${logs.size}) ---\n")
+        for (entry in logs) {
+            sb.append(entry.formatLine()).append('\n')
+        }
+
+        val tv = TextView(this).apply {
+            text = sb.toString()
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#1F2937"))
+            setPadding(40, 28, 40, 20)
+            setTextIsSelectable(true)
+        }
+        val scroll = ScrollView(this).apply { addView(tv) }
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("运维诊断")
+            .setView(scroll)
+            .setPositiveButton("关闭", null)
+            .setNeutralButton("立即重连") { _, _ ->
+                CoreManageService.requestReconnect(this)
+                Toast.makeText(this, "已触发隧道重连", Toast.LENGTH_SHORT).show()
+            }
+
+        if (snap.enrolled) {
+            builder.setNegativeButton("解除绑定") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("确认解除绑定？")
+                    .setMessage("解绑后将断开与管理后台的隧道连接，需重新输入注册口令。")
+                    .setPositiveButton("确认解绑") { _, _ ->
+                        CoreManageService.requestUnbind(this)
+                        renderSnapshot(CoreManageService.buildSnapshot(this))
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        }
+        builder.show()
+    }
+
+    private fun requestEssentialPermissionsIfNeeded() {
+        if (EnterprisePolicyManager.isDeviceOwner(this)) return
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.READ_PHONE_STATE)
+        }
+        if (needed.isNotEmpty()) {
+            try {
+                requestPermissions(needed.toTypedArray(), 2001)
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
