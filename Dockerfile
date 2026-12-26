@@ -57,7 +57,7 @@ FROM alpine:3.21
 
 LABEL org.opencontainers.image.title="PhoneManager v2" \
       org.opencontainers.image.description="Enterprise Business Phone Management Platform (Go + Ant Design Pro V6)" \
-      org.opencontainers.image.source="https://github.com/phonemanager/phonemanager"
+      org.opencontainers.image.source="https://github.com/PikachuCN/PhoneManagerV2"
 
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -S -g 10001 phonemanager \

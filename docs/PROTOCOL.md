@@ -192,6 +192,7 @@ Agent 建立 Smux 会话后立即主动打开 `sid = 3` 奇数流，首字节写
 | `acc_frame` | Agent -> Server | Android 11+ `takeScreenshot` 缩放编码后的 WebP 屏幕帧（`{format:"webp", width, height, data:"<b64>", ts}`） |
 | `acc_tree` | Agent -> Server | 精简 UI 节点树快照 JSON（`{width, height, nodes:[...]}`） |
 | `acc_state` | Agent -> Server | 无障碍服务状态反馈（`{enabled, streaming, adbdPort, message}`） |
+| `snapshot_result` | Agent -> Server | 响应 `capture_snapshot` 指令回传的单帧轻量设备墙缩略图（`{format:"webp", width, height, data:"<b64>", ts, error?}`，无需维持连续远控流） |
 
 ---
 

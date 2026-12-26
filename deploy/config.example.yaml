@@ -15,7 +15,8 @@ server:
   tunnelTlsKey: ""
   # Gin 运行模式：release | debug | test
   ginMode: "release"
-  # 运行数据目录（存放 SQLite 数据库、上传的 APK、壁纸、备份与自动生成的 .jwt_secret）
+  # 运行数据目录（存放 SQLite 数据库、上传/同步的 APK、壁纸、备份、设备墙快照 snapshots/、
+  #               离线 IP 归属地数据库 geo/[country.mmdb, GeoLite2-ASN.mmdb, qqwry.dat] 与 .jwt_secret）
   dataDir: "./data"
 
 database:
@@ -53,9 +54,11 @@ socks5:
   stickyTtlSeconds: 1800
 
 github:
-  # 可选：配置 GitHub 仓库（如 "your-org/PhoneManager"）后，后台 OTA 页可一键同步 GitHub Release APK
-  repo: ""
-  # 私有仓库需填写具备 Contents/Releases 只读权限的 GitHub Personal Access Token
+  # 默认开箱绑定官方仓库 PikachuCN/PhoneManagerV2：
+  # 服务端启动后自动定时轮询最新 GitHub Release APK、提取 SIGNATURE_CHECKSUM 并按策略激活/自动升级
+  # （细粒度自动同步周期、预发布通道、全网自动升级与 3 次失败熔断策略可在后台「OTA 版本中心」可视化配置，持久化于 system_settings）
+  repo: "PikachuCN/PhoneManagerV2"
+  # 私有仓库或高频调用需填写具备 Contents/Releases 只读权限的 GitHub Personal Access Token
   token: ""
   apiBase: "https://api.github.com"
 

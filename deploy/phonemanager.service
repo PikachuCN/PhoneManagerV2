@@ -1,6 +1,6 @@
 [Unit]
 Description=PhoneManager v2 Enterprise Business Phone Management Server
-Documentation=https://github.com/phonemanager/phonemanager
+Documentation=https://github.com/PikachuCN/PhoneManagerV2
 After=network-online.target
 Wants=network-online.target
 

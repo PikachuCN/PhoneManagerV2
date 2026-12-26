@@ -10,12 +10,12 @@ PhoneManager v2 采用**单镜像一体化交付 + 全新代际隔离**设计，
 
 | 模块目录 | 技术栈 | 核心职责 | 归属边界 |
 | :--- | :--- | :--- | :--- |
-| `server/` | Go 1.24+、`Gin`、`GORM v2`、`xtaci/smux` v2、`glebarez/sqlite` | 单二进制一体化服务端（`embed.FS` 内嵌前端）、三库存储、RBAC+分组行级隔离、PM-Tunnel 反向隧道、双模 SOCKS5、远程 WebADB/无障碍 WS 网关、OTA、MCMS 同步与对外 OpenAPI | 后端源码独立维护，严禁引入 CGO 依赖 |
-| `web/` | `@umijs/max` 4（Ant Design Pro V6）、React 18、TypeScript 5、`antd` 5、`@yume-chan/adb` | 企业管理后台、USB WebADB 一键配机与企业二维码生成、远程 WebADB/Scrcpy 投屏、无障碍远程桌面、代理中转中心、OTA 与 RBAC 管理 | 静态构建输出至 `web/dist` 供 Go 嵌入 |
-| `android/` | Kotlin 原生 Android（`com.mcms.phonemanager.agent`）、`minSdk=26`、`targetSdk=35` | 极简一屏客户端、纯 Kotlin Smux v2、单线程 NIO 4G/5G 蜂窝出口、六层保活、按需无障碍远控、可选 Device Owner 企业模式与三级降级 OTA | 零臃肿依赖、零 `.so` 原生库、开启 R8 压缩 |
+| `server/` | Go 1.24+、`Gin`、`GORM v2`、`xtaci/smux` v2、`glebarez/sqlite` | 单二进制一体化服务端（`embed.FS` 内嵌前端）、三库存储、RBAC+分组行级隔离、PM-Tunnel 反向隧道、双模 SOCKS5、远程 WebADB/无障碍 WS 网关、设备墙低带宽快照中心（`SnapshotStore`）、`OwnCore.Ping` 公网 IP 竞速与离线 GeoIP/纯真 `qqwry.dat` 解析、直连 `PikachuCN/PhoneManagerV2` 自动 OTA、MCMS 同步与 OpenAPI | 后端源码独立维护，严禁引入 CGO 依赖 |
+| `web/` | `@umijs/max` 4（Ant Design Pro V6）、React 18、TypeScript 5、`antd` 5、`@yume-chan/adb` | 企业管理后台、首次启动智能登录引导、仿真手机平铺「设备墙」（`/devices/wall`）、USB WebADB 一键配机与企业二维码生成、远程 WebADB/Scrcpy 投屏、无障碍远程桌面、代理中转中心、GitHub 自动 OTA 与 RBAC 管理 | 静态构建输出至 `web/dist` 供 Go 嵌入 |
+| `android/` | Kotlin 原生 Android（`com.mcms.phonemanager.agent`）、`minSdk=26`、`targetSdk=35` | ~290 KB 极简一屏客户端、纯 Kotlin Smux v2、单线程 NIO 4G/5G 蜂窝出口、蜂窝公网 IP 竞速探测、六层保活、按需无障碍远控与单帧快照、可选 Device Owner 企业模式、升级地址保留与连败 5 次自动回退原服务器 | 零臃肿依赖、零 `.so` 原生库、开启 R8 压缩 |
 | `deploy/` | YAML / Nginx / Systemd | `config.example.yaml`、HTTPS/WebSocket 反代配置、Linux systemd 服务单元 | 生产部署模板，不含任何真实密钥 |
-| `docs/` | Markdown | 架构协议（`PROTOCOL.md`）、部署手册（`DEPLOYMENT.md`）、MCMS 对接契约（`MCMS_V5_INTEGRATION.md`）、规划路线图（`PROJECT_ROADMAP.md`） | 与代码同步演进 |
-| `scripts/` | PowerShell / Bash | 本地全栈一体化构建（`build-all.*`）、Android 固定企业签名密钥与 QR `SIGNATURE_CHECKSUM` 生成（`generate-keystore.*`） | 跨平台 Windows/Linux 支持 |
+| `docs/` | Markdown & PNG | 使用与配置说明书（`USER_MANUAL.md`）、架构协议（`PROTOCOL.md`）、部署手册（`DEPLOYMENT.md`）、MCMS 对接契约（`MCMS_V5_INTEGRATION.md`）、路线图（`PROJECT_ROADMAP.md`）与配图（`images/`） | 与代码同步演进 |
+| `scripts/` | PowerShell / Bash | 本地全栈一体化构建（`build-all.*`）、Android 交互式/传参快捷打包（`build-android.*`）、固定企业签名密钥与 QR `SIGNATURE_CHECKSUM` 生成（`generate-keystore.*`） | 跨平台 Windows/Linux 支持 |
 | `.github/` & 根目录 | Docker / Compose / GitHub Actions | `Dockerfile`、`docker-compose.yml`、`ci.yml`、`release.yml`、`.gitignore`、`README.md`、`AGENTS.md` | 容器化与全自动发版基础设施 |
 
 ---
@@ -93,11 +93,16 @@ npm run typecheck
 npm run build
 ```
 
-### Android Agent
+### Android Agent（含快捷注入服务器地址或打空地址通用包）
 ```powershell
+# 交互式记忆打包 / 传参注入服务器地址打包 / 打空地址通用包
+.\scripts\build-android.ps1
+.\scripts\build-android.ps1 -ServerUrl "http://127.0.0.1:5000" -EnrollmentToken "PM-DEFAULT-ENROLL-2026"
+.\scripts\build-android.ps1 -NonInteractive -ClearServerUrl
+
+# 直接调用 Gradle 测试与构建
 cd android
-.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon
-.\gradlew.bat assembleRelease --no-daemon
+.\gradlew.bat testDebugUnitTest testReleaseUnitTest assembleRelease --no-daemon
 ```
 
 ### 全栈一体化构建（前端编译 + 内嵌 Go 单二进制）

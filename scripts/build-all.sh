@@ -19,13 +19,19 @@ DIST_DIR="${ROOT_DIR}/dist"
 
 SKIP_WEB=false
 INCLUDE_ANDROID=false
+AGENT_URL_ARG=()
+AGENT_TOKEN_ARG=()
 
-for arg in "$@"; do
-  case "${arg}" in
-    --skip-web) SKIP_WEB=true ;;
-    --with-android) INCLUDE_ANDROID=true ;;
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --skip-web) SKIP_WEB=true; shift ;;
+    --with-android) INCLUDE_ANDROID=true; shift ;;
+    --agent-server-url) AGENT_URL_ARG=(--server-url "${2:-}"); shift 2 ;;
+    --agent-server-url=*) AGENT_URL_ARG=(--server-url "${1#*=}"); shift ;;
+    --agent-enrollment-token) AGENT_TOKEN_ARG=(--enrollment-token "${2:-}"); shift 2 ;;
+    --agent-enrollment-token=*) AGENT_TOKEN_ARG=(--enrollment-token "${1#*=}"); shift ;;
     *)
-      echo "[错误] 未知参数：${arg}（支持 --skip-web / --with-android）" >&2
+      echo "[错误] 未知参数：$1（支持 --skip-web / --with-android / --agent-server-url / --agent-enrollment-token）" >&2
       exit 1
       ;;
   esac
@@ -97,31 +103,13 @@ echo "[成功] 服务端产物：${OUT_BINARY} ($(du -h "${OUT_BINARY}" | awk '{
 if [[ "${INCLUDE_ANDROID}" == "true" ]]; then
   echo ""
   echo "[附加] 构建 Android Agent Release APK (R8 压缩)..."
-  VER_NAME="${VERSION#v}"
-  BASE_VER="${VER_NAME%%-*}"
-  IFS='.' read -r MAJOR MINOR PATCH <<< "${BASE_VER}"
-  MAJOR="${MAJOR:-2}"
-  MINOR="${MINOR:-0}"
-  PATCH="${PATCH:-0}"
-  VER_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
-
-  (
-    cd "${ANDROID_DIR}"
-    chmod +x gradlew
-    ./gradlew assembleRelease \
-      -PversionName="${VER_NAME}" \
-      -PversionCode="${VER_CODE}" \
-      --no-daemon
-  )
-
-  RAW_APK="$(find "${ANDROID_DIR}/app/build/outputs/apk/release" -name '*.apk' | head -n 1)"
-  if [[ -z "${RAW_APK}" ]]; then
-    echo "[错误] 未找到编译产出的 Release APK" >&2
-    exit 1
-  fi
-  APK_OUT="${DIST_DIR}/PhoneManager-Agent-${VERSION}-release.apk"
-  cp "${RAW_APK}" "${APK_OUT}"
-  echo "[成功] Android Agent 产物：${APK_OUT} ($(du -h "${APK_OUT}" | awk '{print $1}'))"
+  chmod +x "${SCRIPT_DIR}/build-android.sh"
+  "${SCRIPT_DIR}/build-android.sh" \
+    --non-interactive \
+    --no-save \
+    --version "${VERSION}" \
+    "${AGENT_URL_ARG[@]}" \
+    "${AGENT_TOKEN_ARG[@]}"
 fi
 
 echo ""

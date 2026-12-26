@@ -18,7 +18,7 @@
 
 services:
   phonemanager:
-    image: ${PM_IMAGE:-ghcr.io/phonemanager/phonemanager:latest}
+    image: ${PM_IMAGE:-ghcr.io/pikachucn/phonemanagerv2:latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -63,8 +63,8 @@ services:
       PM_SOCKS5_POOL_MAX: ${PM_SOCKS5_POOL_MAX:-10100}
       PM_SOCKS5_STICKY_TTL: ${PM_SOCKS5_STICKY_TTL:-1800}
 
-      # 可选：GitHub Release APK 自动同步 & 高德地图逆地理编码
-      PM_GITHUB_REPO: ${PM_GITHUB_REPO:-}
+      # 开箱即用 GitHub Release APK 自动同步 (默认绑定 PikachuCN/PhoneManagerV2) & 高德地图逆地理编码
+      PM_GITHUB_REPO: ${PM_GITHUB_REPO:-PikachuCN/PhoneManagerV2}
       PM_GITHUB_TOKEN: ${PM_GITHUB_TOKEN:-}
       PM_AMAP_KEY: ${PM_AMAP_KEY:-}
     volumes:

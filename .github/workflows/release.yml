@@ -214,6 +214,8 @@ jobs:
       - name: Build R8-shrunk universal Release APK
         working-directory: android
         env:
+          AGENT_SERVER_URL: ${{ vars.AGENT_SERVER_URL || '' }}
+          AGENT_ENROLLMENT_TOKEN: ${{ vars.AGENT_ENROLLMENT_TOKEN || '' }}
           ANDROID_KEYSTORE_FILE: ${{ steps.keystore.outputs.keystore_file }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}

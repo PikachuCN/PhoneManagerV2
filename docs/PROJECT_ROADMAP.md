@@ -98,7 +98,21 @@ flowchart LR
 
 ---
 
-### M6：后期演进与生态扩展规划（v2.1+）
+### M5.5（第二阶段增强 v2.1）：仿真设备墙、GitHub 全自动 OTA、OwnCore IP 引擎与图文文档（✅ 已完成）
+
+**核心目标**：面向真实 GitHub 仓库（`PikachuCN/PhoneManagerV2`）开箱运维、机房可视化大屏巡检、精准 4G 公网 IP 识别与防失联升级体验进行全方位产品化打磨。
+
+- **交付清单**：
+  - **零门槛首次登录与安全改密引导**：启动控制台初始凭据横幅、`GET /api/v1/auth/bootstrap-status` 智能引导卡片（改密后永久隐藏）、登录后顶部改密提醒；
+  - **仿真手机平铺「设备墙」（`/devices/wall`）与菜单焦点修复**：根治父子 `/devices` 路由 key 冲突与点击焦点残留；构建 9:19.5 仿真手机矩阵大屏（有截图实时渲染 WebP 画面、无截图优雅降级数字基础信息屏、按需 ~12 KB 单帧抓拍空闲 0 开销、三档机身尺寸与深色机房模式）；
+  - **`OwnCore.Ping` 公网 IP 竞速与离线归属地引擎**：多源纯文本公网 IP 并发竞速（严拒 HTML 劫持与 `100.64.0.0/10` CGNAT）、Android 端强绑定蜂窝 `SocketFactory` 探测真实 SIM IP、服务端防私网覆盖 `PublicIPPreference`、离线 `country.mmdb` / `GeoLite2-ASN.mmdb` / 纯真 `qqwry.dat` 在线镜像热更新；
+  - **开箱直连 `PikachuCN/PhoneManagerV2` 全自动 OTA**：定时轮询下载 Release APK、自动提取 `SIGNATURE_CHECKSUM`、自动激活并按通道/仅 WiFi 自动升级已配手机，内置连续失败 3 次自动切换 `manual` 通道熔断保护；
+  - **Android 双轨打包与防失联回退**：`scripts/build-android.ps1`/`.sh` 交互记忆 `local.properties` 或打空地址通用包；升级保留本地地址，新地址连续 5 次不可达自动回退原已验证服务器；
+  - **产品级图文 `README.md` 与 `docs/USER_MANUAL.md`**：架构视觉图、7 张真实运行高清截图、分步操作教程与全量配置参数字典。
+
+---
+
+### M6：后期演进与生态扩展规划（v2.2+）
 
 | 演进方向 | 规划内容 |
 | :--- | :--- |

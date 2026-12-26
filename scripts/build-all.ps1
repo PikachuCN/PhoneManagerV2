@@ -18,7 +18,9 @@ param(
     [string]$TargetOS = "",
     [string]$TargetArch = "",
     [switch]$SkipWeb,
-    [switch]$IncludeAndroid
+    [switch]$IncludeAndroid,
+    [string]$AgentServerUrl,
+    [string]$AgentEnrollmentToken
 )
 
 $ErrorActionPreference = "Stop"
@@ -142,30 +144,18 @@ Write-Host "[成功] 服务端产物：$OutBinary ($binMB MB)" -ForegroundColor 
 if ($IncludeAndroid) {
     Write-Host ""
     Write-Host "[附加] 构建 Android Agent Release APK (R8 压缩)..." -ForegroundColor Yellow
-    $verName = $Version.TrimStart('v')
-    $baseVer = ($verName -split '-')[0]
-    $parts = $baseVer -split '\.'
-    $major = if ($parts.Count -ge 1 -and $parts[0] -match '^\d+$') { [int]$parts[0] } else { 2 }
-    $minor = if ($parts.Count -ge 2 -and $parts[1] -match '^\d+$') { [int]$parts[1] } else { 0 }
-    $patch = if ($parts.Count -ge 3 -and $parts[2] -match '^\d+$') { [int]$parts[2] } else { 0 }
-    $verCode = $major * 10000 + $minor * 100 + $patch
-
-    Push-Location $AndroidDir
-    try {
-        .\gradlew.bat assembleRelease "-PversionName=$verName" "-PversionCode=$verCode" --no-daemon
-        if ($LASTEXITCODE -ne 0) { throw "Android Agent Release 构建失败" }
+    $androidArgs = @{
+        Version        = $Version
+        NonInteractive = $true
+        NoSave         = $true
     }
-    finally {
-        Pop-Location
+    if ($PSBoundParameters.ContainsKey("AgentServerUrl")) {
+        $androidArgs["ServerUrl"] = $AgentServerUrl
     }
-
-    $apkSrc = Get-ChildItem (Join-Path $AndroidDir "app\build\outputs\apk\release") -Filter "*.apk" | Select-Object -First 1
-    if (-not $apkSrc) { throw "未找到编译产出的 Release APK" }
-
-    $apkOut = Join-Path $DistDir "PhoneManager-Agent-$Version-release.apk"
-    Copy-Item -Path $apkSrc.FullName -Destination $apkOut -Force
-    $apkMB = [math]::Round((Get-Item $apkOut).Length / 1MB, 2)
-    Write-Host "[成功] Android Agent 产物：$apkOut ($apkMB MB)" -ForegroundColor Green
+    if ($PSBoundParameters.ContainsKey("AgentEnrollmentToken")) {
+        $androidArgs["EnrollmentToken"] = $AgentEnrollmentToken
+    }
+    & (Join-Path $PSScriptRoot "build-android.ps1") @androidArgs
 }
 
 Write-Host ""

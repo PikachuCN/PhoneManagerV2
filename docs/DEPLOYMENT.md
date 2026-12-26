@@ -24,13 +24,13 @@
    ```bash
    mkdir -p /opt/phonemanager/data && cd /opt/phonemanager
    cat > .env << 'EOF'
-   PM_IMAGE=ghcr.io/<your-org>/phonemanager:latest
+   PM_IMAGE=ghcr.io/pikachucn/phonemanagerv2:latest
    PM_EXTERNAL_URL=https://pm.example.com
    PM_JWT_SECRET=请替换为至少32位随机安全字符串
    PM_WEBAUTHN_RPID=pm.example.com
    PM_WEBAUTHN_ORIGIN=https://pm.example.com
    PM_SOCKS5_PUBLIC_HOST=proxy.example.com
-   PM_GITHUB_REPO=<your-org>/PhoneManager
+   PM_GITHUB_REPO=PikachuCN/PhoneManagerV2
    PM_AMAP_KEY=
    EOF
    ```
