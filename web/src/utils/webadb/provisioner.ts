@@ -57,11 +57,36 @@ export async function runUsbProvisionWorkflow(
       const headers: Record<string, string> = {};
       const token = getToken();
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const resp = await fetch(options.apkDownloadUrl, { headers });
+      const sep = options.apkDownloadUrl.includes('?') ? '&' : '?';
+      const jsonUrl = `${options.apkDownloadUrl}${sep}format=base64`;
+      const resp = await fetch(jsonUrl, { headers });
       if (!resp.ok) {
         throw new Error(`下载最新 Agent APK 失败 (HTTP ${resp.status})，请先在 OTA 版本中心上传或同步 APK，或手动选择本地 APK`);
       }
-      apkBytes = new Uint8Array(await resp.arrayBuffer());
+      const ct = resp.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const body = await resp.json();
+        const b64: string = body?.data?.base64 || '';
+        if (!b64) {
+          throw new Error(body?.message || '服务端返回的 Agent APK 数据为空');
+        }
+        const binStr = atob(b64.replace(/\s+/g, ''));
+        apkBytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          apkBytes[i] = binStr.charCodeAt(i);
+        }
+      } else {
+        apkBytes = new Uint8Array(await resp.arrayBuffer());
+      }
+      if (
+        apkBytes.byteLength < 10_000 ||
+        apkBytes[0] !== 0x50 ||
+        apkBytes[1] !== 0x4b
+      ) {
+        throw new Error(
+          `获取到的 Agent APK 文件无效 (${apkBytes.byteLength} 字节)，可能被浏览器下载器插件拦截，可改用「本地 APK 文件」推送`,
+        );
+      }
     } else {
       throw new Error('未找到可用的 Agent APK，请先在 OTA 版本中心发布版本或选择本地 APK 文件');
     }

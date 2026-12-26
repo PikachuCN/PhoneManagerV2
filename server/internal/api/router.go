@@ -419,6 +419,10 @@ func (s *Server) registerSPA(r *gin.Engine) {
 				info, statErr := f.Stat()
 				_ = f.Close()
 				if statErr == nil && !info.IsDir() {
+					if strings.HasPrefix(cleaned, "scrcpy/") {
+						c.Header("Content-Type", "text/plain; charset=utf-8")
+						c.Header("X-Content-Type-Options", "nosniff")
+					}
 					if strings.HasPrefix(cleaned, "static/") || strings.HasSuffix(cleaned, ".js") || strings.HasSuffix(cleaned, ".css") {
 						c.Header("Cache-Control", "public, max-age=31536000, immutable")
 					}

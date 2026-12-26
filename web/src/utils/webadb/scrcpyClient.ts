@@ -1,10 +1,15 @@
 import type { Adb } from '@yume-chan/adb';
-import { AdbScrcpyClient, AdbScrcpyOptionsLatest } from '@yume-chan/adb-scrcpy';
+import {
+  AdbScrcpyClient,
+  AdbScrcpyExitedError,
+  AdbScrcpyOptionsLatest,
+} from '@yume-chan/adb-scrcpy';
 import {
   AndroidKeyCode,
   AndroidKeyEventAction,
   AndroidMotionEventAction,
   AndroidMotionEventButton,
+  ScrcpyInstanceId,
 } from '@yume-chan/scrcpy';
 import { TinyH264Decoder } from '@yume-chan/scrcpy-decoder-tinyh264';
 import {
@@ -24,6 +29,7 @@ export interface ScrcpyClientHandle {
   readonly width: number;
   readonly height: number;
   readonly decoderName: string;
+  readonly controlEnabled: boolean;
   injectTouch(action: number, x: number, y: number): Promise<void>;
   injectKey(keyCode: number, action?: number): Promise<void>;
   injectText(text: string): Promise<void>;
@@ -38,6 +44,84 @@ export interface ScrcpyClientHandle {
   stats(): { rendered: number; skipped: number };
 }
 
+function formatScrcpyError(err: any): Error {
+  if (err instanceof AdbScrcpyExitedError) {
+    const lines = (err.output || []).map((l) => l.trim()).filter(Boolean);
+    const joined = lines.join('\n');
+    let hint = '';
+    if (/SecurityException|INJECT_EVENTS|permission/i.test(joined)) {
+      hint =
+        '（检测到系统权限拦截：小米/HyperOS 请开启「开发者选项 → USB 调试（安全设置）」；OPPO/Realme 请开启「禁止权限监控」）';
+    } else if (/ClassNotFoundException|NoClassDefFoundError/i.test(joined)) {
+      hint = '（手机端 scrcpy-server.jar 加载异常，请重新点击启动投屏以覆盖推送）';
+    } else if (/MediaCodec|CodecException|configure/i.test(joined)) {
+      hint = '（手机硬件编码器不支持当前分辨率/帧率，请点击「画质参数」将分辨率调低至 720px、帧率调至 30fps 后重试）';
+    }
+    const detail = joined ? `\n手机端日志:\n${lines.slice(-8).join('\n')}` : '';
+    return new Error(`Scrcpy 服务进程提前退出${hint}${detail}`);
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+async function launchScrcpyClientWithFallback(
+  adb: Adb,
+  options: ScrcpyStartOptions,
+) {
+  const buildOpts = (tunnelForward: boolean, control: boolean) =>
+    new AdbScrcpyOptionsLatest({
+      scid: ScrcpyInstanceId.random(),
+      tunnelForward,
+      video: true,
+      audio: false,
+      control,
+      maxSize: options.maxSize ?? 1080,
+      videoBitRate: options.videoBitRate ?? 4_000_000,
+      maxFps: options.maxFps ?? 60,
+      clipboardAutosync: false,
+    });
+
+  // 1. 优先使用默认反向隧道 + 完整触控通道
+  try {
+    const client = await AdbScrcpyClient.start(
+      adb,
+      SCRCPY_DEVICE_PATH,
+      buildOpts(false, true),
+    );
+    return { client, controlEnabled: true };
+  } catch (firstErr: any) {
+    // 2. 回退正向隧道（兼容部分无线 ADB / ROM SELinux 禁用 adb reverse 场景）
+    try {
+      const client = await AdbScrcpyClient.start(
+        adb,
+        SCRCPY_DEVICE_PATH,
+        buildOpts(true, true),
+      );
+      return { client, controlEnabled: true };
+    } catch (secondErr: any) {
+      const outText =
+        secondErr instanceof AdbScrcpyExitedError
+          ? (secondErr.output || []).join('\n')
+          : firstErr instanceof AdbScrcpyExitedError
+          ? (firstErr.output || []).join('\n')
+          : '';
+      // 3. 若因厂商系统限制（如小米未开启「USB 调试（安全设置）」）在初始化控制通道时报 SecurityException，降级为纯看屏模式
+      if (/SecurityException|INJECT_EVENTS|permission/i.test(outText)) {
+        try {
+          const client = await AdbScrcpyClient.start(
+            adb,
+            SCRCPY_DEVICE_PATH,
+            buildOpts(true, false),
+          );
+          return { client, controlEnabled: false };
+        } catch {}
+      }
+      throw formatScrcpyError(
+        secondErr instanceof AdbScrcpyExitedError ? secondErr : firstErr,
+      );
+    }
+  }
+}
+
 export async function startScrcpy(
   adb: Adb,
   canvas: HTMLCanvasElement,
@@ -46,17 +130,7 @@ export async function startScrcpy(
 ): Promise<ScrcpyClientHandle> {
   await pushScrcpyServer(adb, (pct) => onPushProgress?.(pct));
 
-  const scrcpyOpts = new AdbScrcpyOptionsLatest({
-    video: true,
-    audio: false,
-    control: true,
-    maxSize: options.maxSize ?? 1080,
-    videoBitRate: options.videoBitRate ?? 4_000_000,
-    maxFps: options.maxFps ?? 60,
-    clipboardAutosync: false,
-  });
-
-  const client = await AdbScrcpyClient.start(adb, SCRCPY_DEVICE_PATH, scrcpyOpts);
+  const { client, controlEnabled } = await launchScrcpyClientWithFallback(adb, options);
 
   const videoStreamPromise = client.videoStream;
   if (!videoStreamPromise) {
@@ -120,6 +194,9 @@ export async function startScrcpy(
     },
     get decoderName() {
       return decoderName;
+    },
+    get controlEnabled() {
+      return controlEnabled;
     },
 
     async injectTouch(action: number, x: number, y: number) {

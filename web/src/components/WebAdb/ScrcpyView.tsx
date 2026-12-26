@@ -35,6 +35,8 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
   const [err, setErr] = useState('');
   const [deviceSize, setDeviceSize] = useState({ w: 0, h: 0 });
   const [decoderName, setDecoderName] = useState('');
+  const [controlEnabled, setControlEnabled] = useState(true);
+  const [canvasKey, setCanvasKey] = useState(0);
   const [fps, setFps] = useState(0);
 
   const [maxSize, setMaxSize] = useState(1080);
@@ -51,6 +53,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
     }
     setRunning(false);
     setFps(0);
+    setCanvasKey((k) => k + 1);
   }, []);
 
   const start = useCallback(async () => {
@@ -68,12 +71,14 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
       handleRef.current = h;
       setDeviceSize({ w: h.width, h: h.height });
       setDecoderName(h.decoderName);
+      setControlEnabled(h.controlEnabled);
       h.onSizeChanged((w, hh) => setDeviceSize({ w, h: hh }));
       setRunning(true);
     } catch (e: any) {
       const msg = e?.message || String(e);
       setErr(msg);
-      message.error('投屏启动失败: ' + msg);
+      setCanvasKey((k) => k + 1);
+      message.error('投屏启动失败');
     } finally {
       setStarting(false);
     }
@@ -288,8 +293,18 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
           closable
           style={{ marginBottom: 12 }}
           message="Scrcpy 投屏失败"
-          description={err}
+          description={<div style={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 12 }}>{err}</div>}
           onClose={() => setErr('')}
+        />
+      )}
+
+      {running && !controlEnabled && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="当前处于只读看屏模式（手机拒绝了 ADB 触控注入权限）"
+          description="如需鼠标/键盘远程操控，请在手机「开发者选项」中开启「USB 调试（安全设置）」（小米/HyperOS）或「禁止权限监控」（OPPO/Realme），然后重新启动投屏。"
         />
       )}
 
@@ -315,6 +330,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
           <Spin size="large" tip={pushProgress < 100 ? `推送 scrcpy-server (${pushProgress}%)` : '初始化解码器...'} />
         )}
         <canvas
+          key={canvasKey}
           ref={canvasRef}
           tabIndex={0}
           onMouseDown={onMouseDown}

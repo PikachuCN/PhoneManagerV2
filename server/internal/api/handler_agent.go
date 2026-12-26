@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -483,6 +484,20 @@ func (s *Server) handleAgentApkDownload(c *gin.Context) {
 	}
 	if _, err := os.Stat(rel.FilePath); err != nil {
 		NotFound(c, "APK 磁盘文件已丢失")
+		return
+	}
+	if strings.EqualFold(c.Query("format"), "base64") {
+		raw, err := os.ReadFile(rel.FilePath)
+		if err != nil {
+			ServerError(c, "读取 APK 文件失败: "+err.Error())
+			return
+		}
+		OK(c, gin.H{
+			"fileName": rel.FileName,
+			"fileSize": len(raw),
+			"sha256":   rel.Sha256,
+			"base64":   base64.StdEncoding.EncodeToString(raw),
+		})
 		return
 	}
 	c.Header("X-Apk-Sha256", rel.Sha256)
