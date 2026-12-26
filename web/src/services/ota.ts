@@ -28,6 +28,23 @@ export function activateApkRelease(id: number) {
   return apiPost<API.ApkRelease>(`/api/v1/ota/releases/${id}/activate`);
 }
 
+export function promoteApkRelease(
+  id: number,
+  payload?: { targetChannel?: string; triggerAutoUpgrade?: boolean },
+) {
+  return apiPost<{
+    release?: API.ApkRelease;
+    sourceReleaseId?: number;
+    targetChannel?: string;
+    autoUpgradeCreated?: number;
+    autoUpgradeDispatched?: number;
+  }>(`/api/v1/ota/releases/${id}/promote`, {
+    targetChannel: 'stable',
+    triggerAutoUpgrade: true,
+    ...payload,
+  });
+}
+
 export function deleteApkRelease(id: number) {
   return apiDelete(`/api/v1/ota/releases/${id}`);
 }
@@ -62,4 +79,69 @@ export function approveOtaInstall(taskIds: number[]) {
 
 export function listOtaTasks(params?: Record<string, any>) {
   return apiGet<API.PageData<API.OtaTask>>('/api/v1/ota/tasks', params);
+}
+
+// ======================== Agent Source Auto-Build & Managed Keystore ========================
+
+export function getSourceBuildConfig() {
+  return apiGet<API.SourceBuildConfig>('/api/v1/ota/source-build/config');
+}
+
+export function updateSourceBuildConfig(data: Partial<API.SourceBuildConfig>) {
+  return apiPut<API.SourceBuildConfig>('/api/v1/ota/source-build/config', data);
+}
+
+export function getSourceBuildEnv() {
+  return apiGet<API.BuildEnvStatus>('/api/v1/ota/source-build/env');
+}
+
+export function triggerSourceBuild(payload?: {
+  force?: boolean;
+  branch?: string;
+  targetChannel?: string;
+  engine?: string;
+}) {
+  return apiPost<{
+    triggered?: boolean;
+    skipped?: boolean;
+    reason?: string;
+    commitSha?: string;
+    task?: API.AgentBuildTask;
+  }>('/api/v1/ota/source-build/trigger', payload || {});
+}
+
+export function listSourceBuildTasks(params?: Record<string, any>) {
+  return apiGet<API.PageData<API.AgentBuildTask>>('/api/v1/ota/source-build/tasks', params);
+}
+
+export function getSourceBuildTask(id: number, silent = false) {
+  return apiGet<API.AgentBuildTask>(`/api/v1/ota/source-build/tasks/${id}`, undefined, { silent });
+}
+
+export function cancelSourceBuildTask(id: number) {
+  return apiPost(`/api/v1/ota/source-build/tasks/${id}/cancel`);
+}
+
+export function getKeystoreInfo() {
+  return apiGet<API.KeystoreInfo>('/api/v1/ota/keystore');
+}
+
+export function uploadKeystore(formData: FormData) {
+  return apiPost<API.KeystoreInfo>('/api/v1/ota/keystore/upload', formData);
+}
+
+export function generateKeystore(payload?: {
+  alias?: string;
+  storePassword?: string;
+  keyPassword?: string;
+  commonName?: string;
+  organization?: string;
+  orgUnit?: string;
+  locality?: string;
+  state?: string;
+  country?: string;
+  validityDays?: number;
+  force?: boolean;
+}) {
+  return apiPost<API.KeystoreInfo>('/api/v1/ota/keystore/generate', payload || {});
 }

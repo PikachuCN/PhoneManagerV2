@@ -421,10 +421,91 @@ declare namespace API {
     sha256: string;
     signatureChecksum?: string;
     minSdk?: number;
-    source?: 'upload' | 'github' | string;
+    source?: 'upload' | 'github' | 'source_build' | string;
     sourceUrl?: string;
+    sourceCommit?: string;
+    sourceBranch?: string;
+    buildTaskId?: number;
     releaseNotes?: string;
     createdAt: string;
+  }
+
+  export interface SourceBuildConfig {
+    enabled: boolean;
+    engine: 'auto' | 'local' | 'github_actions' | string;
+    repo: string;
+    branch: string;
+    watchPath: string;
+    pollIntervalMinutes: number;
+    targetChannel: 'beta' | 'stable' | string;
+    autoActivate: boolean;
+    autoPushUpgrade: boolean;
+    embedServerUrlMode: 'empty' | 'external_url' | 'custom' | string;
+    customServerUrl?: string;
+    embedEnrollmentToken?: string;
+    webhookSecret?: string;
+    hasWebhookSecret?: boolean;
+    clearWebhookSecret?: boolean;
+    lastCheckedAt?: string;
+    lastBuiltCommit?: string;
+    lastBuildStatus?: string;
+    lastBuildMessage?: string;
+  }
+
+  export interface BuildEnvStatus {
+    localReady: boolean;
+    cloudReady: boolean;
+    recommendedEngine: 'local' | 'github_actions' | 'none' | string;
+    javaPath?: string;
+    javaHome?: string;
+    javaVersion?: string;
+    androidSdkDir?: string;
+    gitPath?: string;
+    apksignerPath?: string;
+    hasGitHubToken?: boolean;
+    keystoreConfigured: boolean;
+    keystoreAlias?: string;
+    keystoreSignatureChecksum?: string;
+    notes?: string[];
+  }
+
+  export interface AgentBuildTask {
+    id: number;
+    triggerType: 'manual' | 'scheduled' | 'webhook' | string;
+    triggerBy?: string;
+    engine: 'local' | 'github_actions' | string;
+    repo?: string;
+    branch?: string;
+    commitSha?: string;
+    commitMessage?: string;
+    targetChannel: 'beta' | 'stable' | string;
+    versionCode?: number;
+    versionName?: string;
+    embedServerUrl?: string;
+    status: 'pending' | 'syncing' | 'building' | 'importing' | 'success' | 'failed' | 'cancelled' | string;
+    stageMessage?: string;
+    releaseId?: number;
+    autoActivated?: boolean;
+    autoUpgradeCount?: number;
+    cloudRunId?: number;
+    cloudRunUrl?: string;
+    durationMs?: number;
+    logText?: string;
+    errorMessage?: string;
+    startedAt?: string;
+    finishedAt?: string;
+    createdAt: string;
+    updatedAt?: string;
+  }
+
+  export interface KeystoreInfo {
+    configured: boolean;
+    alias?: string;
+    subject?: string;
+    certSha256Hex?: string;
+    signatureChecksum?: string;
+    fileSize?: number;
+    updatedAt?: string;
   }
 
   export interface OtaTask {

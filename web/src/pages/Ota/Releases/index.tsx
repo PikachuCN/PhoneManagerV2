@@ -1,13 +1,16 @@
 import {
   AndroidOutlined,
+  ArrowUpOutlined,
   CheckCircleOutlined,
   CloudDownloadOutlined,
+  CodeOutlined,
   DeleteOutlined,
   GithubOutlined,
   QrcodeOutlined,
   RocketOutlined,
   SettingOutlined,
   SyncOutlined,
+  ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
 import {
@@ -55,12 +58,14 @@ import {
   getOtaDashboard,
   listApkReleases,
   listOtaTasks,
+  promoteApkRelease,
   pushOtaUpgrade,
   syncGithubRelease,
   updateOtaAutomationConfig,
   uploadApkRelease,
 } from '@/services/ota';
 import { formatBytes, formatRelativeTime, formatTime } from '@/utils/format';
+import SourceBuildTab from './SourceBuildTab';
 
 const PHASE_MAP: Record<string, { text: string; color: string }> = {
   PENDING: { text: '待下发', color: 'default' },
@@ -272,9 +277,28 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: '来源',
       dataIndex: 'source',
-      width: 90,
+      width: 145,
       render: (_, r) =>
-        r.source === 'github' ? (
+        r.source === 'source_build' ? (
+          <Tooltip
+            title={
+              r.sourceCommit
+                ? `源码编译: ${r.sourceBranch || 'main'}@${r.sourceCommit}`
+                : '后台源码自动构建'
+            }
+          >
+            <Space size={4} wrap>
+              <Tag icon={<CodeOutlined />} color="purple" style={{ marginInlineEnd: 0 }}>
+                源码构建
+              </Tag>
+              {r.sourceCommit && (
+                <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
+                  {r.sourceCommit.slice(0, 7)}
+                </Typography.Text>
+              )}
+            </Space>
+          </Tooltip>
+        ) : r.source === 'github' ? (
           <Tag icon={<GithubOutlined />} color="geekblue">
             GitHub
           </Tag>
@@ -315,13 +339,42 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: '操作',
       valueType: 'option',
-      width: 230,
+      width: 285,
       fixed: 'right',
       render: (_, r) => [
         access.canPushOta && (
           <Button key="push" type="link" size="small" icon={<RocketOutlined />} onClick={() => openPushModal(r)}>
             推送升级
           </Button>
+        ),
+        access.canPushOta && r.channel === 'beta' && r.isAgentPackage !== false && (
+          <Popconfirm
+            key="promote"
+            title={`确认将 v${r.versionName} 晋升为 stable 正式生效版？`}
+            description="晋升后将在 stable 通道激活并按自动升级策略推广全网设备。"
+            onConfirm={async () => {
+              const res = await promoteApkRelease(r.id, {
+                targetChannel: 'stable',
+                triggerAutoUpgrade: true,
+              });
+              const created = res?.autoUpgradeCreated ?? 0;
+              const dispatched = res?.autoUpgradeDispatched ?? 0;
+              message.success(
+                `v${r.versionName} 已晋升为 stable 正式生效版${
+                  created > 0
+                    ? `，已自动创建 ${created} 条升级任务（即时推送 ${dispatched} 台）`
+                    : ''
+                }`,
+              );
+              relActionRef.current?.reload();
+              taskActionRef.current?.reload();
+              loadMeta();
+            }}
+          >
+            <Button type="link" size="small" icon={<ArrowUpOutlined />}>
+              晋升正式版
+            </Button>
+          </Popconfirm>
         ),
         access.canPushOta && !r.isActive && (
           <Button
@@ -629,6 +682,24 @@ const OtaReleasesPage: React.FC = () => {
                 }}
                 columns={taskColumns}
                 pagination={{ defaultPageSize: 20 }}
+              />
+            ),
+          },
+          {
+            key: 'source-build',
+            label: (
+              <Space size={4}>
+                <ThunderboltOutlined />
+                <span>源码自动构建（极速迭代）</span>
+              </Space>
+            ),
+            children: (
+              <SourceBuildTab
+                onReleaseCreated={() => {
+                  relActionRef.current?.reload();
+                  taskActionRef.current?.reload();
+                  loadMeta();
+                }}
               />
             ),
           },
