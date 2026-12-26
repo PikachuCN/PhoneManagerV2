@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/auth"
 	"github.com/phonemanager/phonemanager-server/internal/config"
 	"github.com/phonemanager/phonemanager-server/internal/mcms"
+	"github.com/phonemanager/phonemanager-server/internal/netiputil"
 	"github.com/phonemanager/phonemanager-server/internal/ota"
 	"github.com/phonemanager/phonemanager-server/internal/remote"
 	"github.com/phonemanager/phonemanager-server/internal/socks5"
@@ -42,6 +44,8 @@ type Server struct {
 	cfgCache  *worker.RemoteConfigCache
 	hbProc    *worker.HeartbeatProcessor
 	alertEval *worker.AlertEvaluator
+	geo       *netiputil.GeoResolver
+	snapshots *remote.SnapshotStore
 }
 
 // Dependencies bundles constructed services injected into the HTTP API layer.
@@ -61,9 +65,33 @@ type Dependencies struct {
 	CfgCache  *worker.RemoteConfigCache
 	HbProc    *worker.HeartbeatProcessor
 	AlertEval *worker.AlertEvaluator
+	Geo       *netiputil.GeoResolver
+	Snapshots *remote.SnapshotStore
 }
 
 func NewServer(deps Dependencies) *Server {
+	dataDir := "./data"
+	if deps.Cfg != nil && deps.Cfg.Server.DataDir != "" {
+		dataDir = deps.Cfg.Server.DataDir
+	}
+	geo := deps.Geo
+	if geo == nil {
+		geo = netiputil.NewGeoResolver(filepath.Join(dataDir, "geo"))
+	}
+	snaps := deps.Snapshots
+	if snaps == nil {
+		snaps = remote.NewSnapshotStore(filepath.Join(dataDir, "snapshots"))
+	}
+	if deps.AccHub != nil {
+		deps.AccHub.SetSnapshotStore(snaps)
+	}
+	if deps.HbProc != nil {
+		deps.HbProc.SetGeoResolver(geo)
+	}
+	if deps.PortMgr != nil {
+		deps.PortMgr.SetGeoResolver(geo)
+	}
+
 	return &Server{
 		cfg:       deps.Cfg,
 		buildInfo: deps.BuildInfo,
@@ -82,6 +110,8 @@ func NewServer(deps Dependencies) *Server {
 		cfgCache:  deps.CfgCache,
 		hbProc:    deps.HbProc,
 		alertEval: deps.AlertEval,
+		geo:       geo,
+		snapshots: snaps,
 	}
 }
 
@@ -108,6 +138,7 @@ func (s *Server) Router() *gin.Engine {
 
 	// ---- Public Endpoints ----
 	v1.GET("/system/version", s.handleSystemVersion)
+	v1.GET("/auth/bootstrap-status", s.handleBootstrapStatus)
 	v1.POST("/auth/login", s.handleLogin)
 	v1.POST("/auth/passkeys/login/begin", s.handlePasskeyLoginBegin)
 	v1.POST("/auth/passkeys/login/finish", s.handlePasskeyLoginFinish)
@@ -120,6 +151,7 @@ func (s *Server) Router() *gin.Engine {
 		agent.POST("/heartbeat", s.handleAgentHeartbeatHTTP)
 		agent.POST("/apps", s.handleAgentReportApps)
 		agent.GET("/latest-apk", s.handleAgentLatestApk)
+		agent.GET("/download-latest", s.handleAgentDownloadLatest)
 		agent.GET("/apk-download/:id", s.handleAgentApkDownload)
 		agent.GET("/wallpaper-download/:id", s.handleAgentWallpaperDownload)
 		agent.POST("/command-ack", s.handleAgentCommandAck)
@@ -148,12 +180,17 @@ func (s *Server) Router() *gin.Engine {
 		// Dashboard & System Info
 		authed.GET("/dashboard/overview", s.handleDashboardOverview)
 		authed.GET("/system/server-info", s.RequirePerm("server:view"), s.handleServerInfo)
+		authed.GET("/system/geo-status", s.RequirePerm("server:view", "config:manage"), s.handleGeoStatus)
+		authed.POST("/system/geo-download", s.RequirePerm("config:manage"), s.handleGeoDownload)
+		authed.POST("/system/geo-upload", s.RequirePerm("config:manage"), s.handleGeoUpload)
 		authed.POST("/system/purge", s.RequirePerm("backup:manage"), s.handleGlobalPurge)
 
 		// Devices
 		devs := authed.Group("/devices")
 		{
 			devs.GET("", s.RequirePerm("device:list"), s.handleListDevices)
+			devs.GET("/wall", s.RequirePerm("device:list"), s.handleDevicesWall)
+			devs.POST("/wall/capture", s.RequirePerm("device:list"), s.handleCaptureWallSnapshots)
 			devs.GET("/locations", s.RequirePerm("device:list"), s.handleDeviceLocations)
 			devs.GET("/duplicates", s.RequirePerm("device:list"), s.handleDeviceDuplicates)
 			devs.POST("/sync-from-usb", s.RequirePerm("device:usb:provision"), s.handleSyncFromUSB)
@@ -173,6 +210,8 @@ func (s *Server) Router() *gin.Engine {
 			devs.GET("/:id/apps", s.RequirePerm("device:list"), s.handleDeviceApps)
 			devs.GET("/:id/app-events", s.RequirePerm("device:list"), s.handleDeviceAppEvents)
 			devs.GET("/:id/logs", s.RequirePerm("device:list"), s.handleDeviceLogs)
+			devs.GET("/:id/snapshot", s.RequirePerm("device:list"), s.handleGetDeviceSnapshot)
+			devs.POST("/:id/snapshot", s.RequirePerm("device:list"), s.handleCaptureDeviceSnapshot)
 			devs.POST("/:id/purge", s.RequirePerm("device:delete"), s.handleDevicePurge)
 
 			// Dual-channel Remote Control WebSockets
@@ -222,6 +261,8 @@ func (s *Server) Router() *gin.Engine {
 		// OTA & Releases
 		otaGrp := authed.Group("/ota")
 		{
+			otaGrp.GET("/automation-config", s.RequirePerm("ota:view"), s.handleGetOtaAutomationConfig)
+			otaGrp.PUT("/automation-config", s.RequirePerm("ota:push"), s.handleUpdateOtaAutomationConfig)
 			otaGrp.GET("/releases", s.RequirePerm("ota:view"), s.handleListOtaReleases)
 			otaGrp.POST("/releases", s.RequirePerm("ota:push"), s.handleUploadOtaRelease)
 			otaGrp.DELETE("/releases/:id", s.RequirePerm("ota:push"), s.handleDeleteOtaRelease)

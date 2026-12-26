@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/phonemanager/phonemanager-server/internal/auth"
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/netiputil"
 	"github.com/phonemanager/phonemanager-server/internal/ota"
 )
 
@@ -82,34 +83,75 @@ func (s *Server) handleActivateOtaRelease(c *gin.Context) {
 		NotFound(c, "激活失败: "+err.Error())
 		return
 	}
+	if rel.IsAgentPackage {
+		s.otaSvc.TriggerAutoUpgradeForRelease(rel, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	}
 	OK(c, rel)
+}
+
+func (s *Server) handleGetOtaAutomationConfig(c *gin.Context) {
+	OK(c, s.otaSvc.GetAutomationConfig())
+}
+
+func (s *Server) handleUpdateOtaAutomationConfig(c *gin.Context) {
+	var req ota.AutomationConfig
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "OTA 自动化配置格式错误: "+err.Error())
+		return
+	}
+	saved, err := s.otaSvc.SaveAutomationConfig(req)
+	if err != nil {
+		ServerError(c, "保存 OTA 自动化配置失败: "+err.Error())
+		return
+	}
+	if saved.AutoUpgradeEnabled {
+		var activeRels []model.ApkRelease
+		s.db.Where("is_agent_package = ? AND is_active = ?", true, true).Find(&activeRels)
+		baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+		for i := range activeRels {
+			s.otaSvc.TriggerAutoUpgradeForRelease(&activeRels[i], baseURL)
+		}
+	}
+	OK(c, saved)
 }
 
 func (s *Server) handleSyncGitHubReleases(c *gin.Context) {
 	ua := getUserAccess(c)
 	var req struct {
-		Repo    string `json:"repo"`
-		Token   string `json:"token"`
-		Channel string `json:"channel"`
+		Repo              string `json:"repo"`
+		Token             string `json:"token"`
+		Channel           string `json:"channel"`
+		IncludePrerelease *bool  `json:"includePrerelease"`
 	}
 	_ = c.ShouldBindJSON(&req)
 
+	autoCfg := s.otaSvc.GetAutomationConfig()
 	repo := strings.TrimSpace(req.Repo)
+	if repo == "" {
+		repo = autoCfg.GitHubRepo
+	}
 	if repo == "" {
 		repo = s.cfg.GitHub.Repo
 	}
-	if repo == "" {
-		var setting model.SystemSetting
-		if err := s.db.Where(model.SystemSetting{Key: "github.repo"}).First(&setting).Error; err == nil {
-			repo = strings.TrimSpace(setting.Value)
-		}
-	}
 	token := strings.TrimSpace(req.Token)
-	if token == "" {
-		token = s.cfg.GitHub.Token
+	incPre := autoCfg.SyncIncludePrerelease
+	if req.IncludePrerelease != nil {
+		incPre = *req.IncludePrerelease
+	} else if req.Channel != "" {
+		incPre = req.Channel == "beta"
 	}
 
-	res, err := s.otaSvc.SyncFromGitHub(c.Request.Context(), repo, token, s.cfg.GitHub.APIBase, req.Channel, ua.User.Username)
+	res, err := s.otaSvc.SyncFromGitHubWithOptions(c.Request.Context(), ota.GitHubSyncOptions{
+		Repo:              repo,
+		Token:             token,
+		APIBase:           autoCfg.GitHubAPIBase,
+		Channel:           strings.TrimSpace(req.Channel),
+		IncludePrerelease: incPre,
+		AutoActivate:      autoCfg.AutoActivateOnSync,
+		AutoUpgrade:       autoCfg.AutoUpgradeEnabled,
+		BaseURL:           externalBaseURL(c, s.cfg.Server.ExternalURL),
+		Operator:          ua.User.Username,
+	})
 	if err != nil {
 		BadRequest(c, "同步 GitHub Release 失败: "+err.Error())
 		return
@@ -273,7 +315,7 @@ func wiredRemoteConfigCatalog() []remoteConfigCatalogItem {
 		{Key: "logs.uploadLevel.prod", ValueType: "string", DefaultValue: "info", WiredSince: "2.0.0", Description: "生产模式日志上报最低级别"},
 		{Key: "feature.preciseLocation", ValueType: "bool", DefaultValue: "true", WiredSince: "2.0.0", Description: "是否允许远程下发精确 GPS 定位命令"},
 		{Key: "location.everyNHeartbeats", ValueType: "int", DefaultValue: "3", WiredSince: "2.0.0", Description: "每 N 次心跳采集一次粗略定位与基站信号（1~100）"},
-		{Key: "net.publicIpApiUrls", ValueType: "string", DefaultValue: "https://4.ipw.cn,https://myip.ipip.net/s,https://api.ipify.org", WiredSince: "2.0.0", Description: "公网出口 IP 探测 URL 列表（逗号分隔）"},
+		{Key: "net.publicIpApiUrls", ValueType: "string", DefaultValue: netiputil.DefaultAgentPublicIPConfigValue, WiredSince: "2.0.0", Description: "公网出口 IP 并发竞速纯文本探测 URL 列表（逗号分隔）"},
 		{Key: "net.publicIpRefreshMinMinutes", ValueType: "int", DefaultValue: "60", WiredSince: "2.0.0", Description: "自动刷新公网 IP 的最小间隔（分钟）"},
 		{Key: "keepalive.silentAudio", ValueType: "bool", DefaultValue: "false", WiredSince: "2.0.0", Description: "静音保活兜底开关（仅对激进杀后台 ROM 开启）"},
 		{Key: "accessibility.maxFps", ValueType: "int", DefaultValue: "5", WiredSince: "2.0.0", Description: "无障碍远控截屏默认最高帧率（1~15）"},

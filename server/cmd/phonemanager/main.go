@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/config"
 	"github.com/phonemanager/phonemanager-server/internal/mcms"
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/netiputil"
 	"github.com/phonemanager/phonemanager-server/internal/ota"
 	"github.com/phonemanager/phonemanager-server/internal/remote"
 	"github.com/phonemanager/phonemanager-server/internal/socks5"
@@ -57,17 +60,29 @@ func main() {
 		log.Printf("[boot] webauthn passkey disabled: %v", err)
 	}
 
+	geoResolver := netiputil.NewGeoResolver(filepath.Join(cfg.Server.DataDir, "geo"))
+	defer geoResolver.Close()
+
+	snapshotStore := remote.NewSnapshotStore(filepath.Join(cfg.Server.DataDir, "snapshots"))
+
 	hub := tunnel.NewHub()
 	socksSrv := socks5.NewServer(st.DB, hub, cfg.Socks5)
 	portMgr := socks5.NewPortManager(st.DB, hub, socksSrv, cfg.Socks5)
+	portMgr.SetGeoResolver(geoResolver)
+
 	webAdbGW := remote.NewWebAdbGateway(st.DB, hub)
 	accHub := remote.NewAccessibilityHub(st.DB, hub)
+	accHub.SetSnapshotStore(snapshotStore)
+
 	otaSvc := ota.NewService(st.DB, hub, filepath.Join(cfg.Server.DataDir, "apks"))
+	otaSvc.SetGitHubDefaults(cfg.GitHub.Repo, cfg.GitHub.Token, cfg.GitHub.APIBase)
+
 	mcmsSvc := mcms.NewSyncService(st.DB)
 	cfgCache := worker.NewRemoteConfigCache(st.DB)
 	geocoder := worker.NewGeocoder(st.DB, cfg.AMap.Key)
 	ipIntel := worker.NewIPIntelService(st.DB)
 	hbProc := worker.NewHeartbeatProcessor(st.DB, otaSvc, cfgCache, geocoder, ipIntel, cfg.Server.ExternalURL)
+	hbProc.SetGeoResolver(geoResolver)
 	alertEval := worker.NewAlertEvaluator(st.DB, hub)
 
 	// Wire Tunnel Hub callbacks
@@ -91,6 +106,9 @@ func main() {
 	hub.OnAccMessage = func(sess *tunnel.AgentSession, msg *tunnel.ControlMessage) {
 		accHub.HandleAgentMessage(sess, msg)
 	}
+	hub.OnSnapshot = func(sess *tunnel.AgentSession, payload json.RawMessage) {
+		snapshotStore.HandleSnapshotResult(sess.DeviceID, payload)
+	}
 
 	apiSrv := api.NewServer(api.Dependencies{
 		Cfg:       cfg,
@@ -108,6 +126,8 @@ func main() {
 		CfgCache:  cfgCache,
 		HbProc:    hbProc,
 		AlertEval: alertEval,
+		Geo:       geoResolver,
+		Snapshots: snapshotStore,
 	})
 
 	// Start Dual-Mode SOCKS5 Engine
@@ -129,8 +149,9 @@ func main() {
 		}
 	}
 
-	// Start Background Workers
+	// Start Background Workers (including 10s boot + scheduled PikachuCN/PhoneManagerV2 Auto-OTA sync)
 	sched := worker.NewScheduler(st.DB, cfg, alertEval, geocoder, ipIntel, mcmsSvc)
+	sched.SetOtaService(otaSvc, cfg.Server.ExternalURL)
 	sched.Start()
 
 	httpSrv := &http.Server{
@@ -141,6 +162,7 @@ func main() {
 
 	go func() {
 		log.Printf("[boot] PhoneManager v2 (%s, commit=%s, db=%s) listening on %s", Version, Commit, st.Driver, cfg.Server.HttpAddr)
+		printFirstRunBannerIfDefaultAdmin(st, cfg)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("[http] listen failed: %v", err)
 		}
@@ -163,4 +185,36 @@ func main() {
 		log.Printf("[shutdown] http shutdown error: %v", err)
 	}
 	log.Println("[shutdown] completed cleanly")
+}
+
+func printFirstRunBannerIfDefaultAdmin(st *store.Store, cfg *config.Config) {
+	var admin model.SysUser
+	if err := st.DB.Where("username = ? AND status = 1", "admin").First(&admin).Error; err != nil {
+		return
+	}
+	if !auth.VerifyPassword("admin123", admin.PasswordHash) {
+		return
+	}
+
+	displayURL := strings.TrimSpace(cfg.Server.ExternalURL)
+	if displayURL == "" {
+		addr := strings.TrimSpace(cfg.Server.HttpAddr)
+		if strings.HasPrefix(addr, ":") {
+			displayURL = "http://localhost" + addr
+		} else if strings.HasPrefix(addr, "0.0.0.0:") {
+			displayURL = "http://localhost:" + strings.TrimPrefix(addr, "0.0.0.0:")
+		} else {
+			displayURL = "http://" + addr
+		}
+	}
+
+	banner := fmt.Sprintf(`
+================================================================================
+  PhoneManager v2 首次启动 / 默认管理员引导提示
+  管理后台地址 : %s
+  默认管理员   : admin
+  初始测试密码 : admin123
+  安全提醒     : 请登录后尽快在右上角「修改密码」，改密后本提示与登录页引导将自动隐藏。
+================================================================================`, displayURL)
+	log.Println(banner)
 }

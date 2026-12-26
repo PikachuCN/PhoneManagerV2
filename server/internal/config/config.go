@@ -111,6 +111,7 @@ func Default() *Config {
 			StickyTTLSeconds: 1800,
 		},
 		GitHub: GitHubConfig{
+			Repo:    "PikachuCN/PhoneManagerV2",
 			APIBase: "https://api.github.com",
 		},
 		Retention: RetentionConfig{

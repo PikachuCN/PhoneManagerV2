@@ -48,6 +48,7 @@ const (
 	MsgAccTree         = "acc_tree"
 	MsgAccCmd          = "acc_cmd"
 	MsgAccState        = "acc_state"
+	MsgSnapshotResult  = "snapshot_result"
 )
 
 // ControlMessage is the JSON envelope transported over the 0x03 CONTROL_RPC stream.

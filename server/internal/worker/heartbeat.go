@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/netiputil"
 	"github.com/phonemanager/phonemanager-server/internal/ota"
 	"github.com/phonemanager/phonemanager-server/internal/tunnel"
 	"gorm.io/gorm"
@@ -195,6 +196,7 @@ type HeartbeatProcessor struct {
 	seqGuard    *HeartbeatSeqGuard
 	geocoder    *Geocoder
 	ipIntel     *IPIntelService
+	geo         *netiputil.GeoResolver
 	externalURL string
 }
 
@@ -208,6 +210,11 @@ func NewHeartbeatProcessor(db *gorm.DB, otaSvc *ota.Service, cfgCache *RemoteCon
 		ipIntel:     ipIntel,
 		externalURL: externalURL,
 	}
+}
+
+// SetGeoResolver attaches the offline OwnCore GeoIP/ASN/QQWry resolver for zero-rate-limit IP enrichment.
+func (p *HeartbeatProcessor) SetGeoResolver(geo *netiputil.GeoResolver) {
+	p.geo = geo
 }
 
 // ProcessHeartbeat processes a Control RPC or HTTP heartbeat from a device and returns heartbeat_ack.
@@ -247,8 +254,24 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 	if hb.LocalIP != "" {
 		updates["local_ip"] = hb.LocalIP
 	}
-	if hb.PublicIP != "" {
-		updates["public_ip"] = hb.PublicIP
+	// PublicIPPreference: never overwrite an existing valid public IP with private/loopback/100.64.0.0/10 CGNAT IPs.
+	chosenPublicIP, publicIPChanged := netiputil.SelectPreferredPublicIP(dev.PublicIP, hb.PublicIP)
+	if chosenPublicIP != "" {
+		if publicIPChanged || chosenPublicIP != dev.PublicIP {
+			updates["public_ip"] = chosenPublicIP
+		}
+		if p.geo != nil && (publicIPChanged || dev.PublicIPLocation == "" || dev.PublicIPIsp == "") {
+			geoInfo := p.geo.LookupIP(chosenPublicIP)
+			if geoInfo.LocationDisplay != "" {
+				updates["public_ip_location"] = geoInfo.LocationDisplay
+			}
+			if geoInfo.ISPDisplay != "" {
+				updates["public_ip_isp"] = geoInfo.ISPDisplay
+			}
+			updates["public_ip_risk_score"] = geoInfo.RiskScore
+			updates["public_ip_risk_level"] = geoInfo.RiskLevel
+			updates["public_ip_checked_at"] = now
+		}
 	}
 	if hb.SimState != "" {
 		updates["sim_state"] = hb.SimState
@@ -324,20 +347,30 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 		p.applyTrafficDelta(dev.ID, &hb)
 	}
 
-	// Trigger async AMap reverse geocoding (500m cache) and IP risk intel enrichment
+	// Trigger async AMap reverse geocoding (500m cache) and fallback IP risk intel enrichment
 	if p.geocoder != nil && (hb.Latitude != 0 || hb.Longitude != 0) {
 		p.geocoder.Enqueue(dev.ID, hb.Latitude, hb.Longitude)
 	}
-	if p.ipIntel != nil && hb.PublicIP != "" && (hb.PublicIP != dev.PublicIP || dev.PublicIPCheckedAt == nil) {
-		p.ipIntel.Enqueue(dev.ID, hb.PublicIP)
+	if p.geo == nil && p.ipIntel != nil && chosenPublicIP != "" && (publicIPChanged || dev.PublicIPCheckedAt == nil) {
+		p.ipIntel.Enqueue(dev.ID, chosenPublicIP)
 	}
 
-	// Reconcile pending OTA phase from heartbeat
+	// Reconcile pending OTA phase from heartbeat + trigger Auto-Upgrade if eligible
 	if p.otaSvc != nil {
 		if hb.PendingApk != nil {
 			p.otaSvc.ReconcilePhaseFromHeartbeat(dev.ID, hb.PendingApk.TaskID, hb.PendingApk.Phase, hb.PendingApk.Progress, hb.PendingApk.Error, hb.AgentVersionCode)
 		} else if hb.AgentVersionCode > 0 {
 			p.otaSvc.ReconcilePhaseFromHeartbeat(dev.ID, 0, "", 0, "", hb.AgentVersionCode)
+		}
+		if hb.AgentVersionCode > 0 {
+			dev.AgentVersionCode = hb.AgentVersionCode
+		}
+		justFailed := hb.PendingApk != nil && strings.EqualFold(hb.PendingApk.Phase, "FAILED")
+		if !justFailed {
+			var latestDev model.Device
+			if err := p.db.First(&latestDev, dev.ID).Error; err == nil {
+				p.otaSvc.EnsureAutoUpgradeForDevice(&latestDev, p.externalURL)
+			}
 		}
 	}
 

@@ -22,14 +22,36 @@ const AgentPackageName = "com.mcms.phonemanager.agent"
 // Service orchestrates APK release storage, GitHub sync, OTA upgrade pushing,
 // install approval, and phase reconciliation.
 type Service struct {
-	db     *gorm.DB
-	hub    *tunnel.Hub
-	apkDir string
+	db             *gorm.DB
+	hub            *tunnel.Hub
+	apkDir         string
+	defaultRepo    string
+	defaultToken   string
+	defaultAPIBase string
 }
 
 func NewService(db *gorm.DB, hub *tunnel.Hub, apkDir string) *Service {
 	_ = os.MkdirAll(apkDir, 0o755)
-	return &Service{db: db, hub: hub, apkDir: apkDir}
+	return &Service{
+		db:             db,
+		hub:            hub,
+		apkDir:         apkDir,
+		defaultRepo:    DefaultGitHubRepo,
+		defaultAPIBase: DefaultGitHubAPIBase,
+	}
+}
+
+// SetGitHubDefaults configures fallback GitHub repository credentials from server config.yaml / PM_GITHUB_*.
+func (s *Service) SetGitHubDefaults(repo, token, apiBase string) {
+	if strings.TrimSpace(repo) != "" {
+		s.defaultRepo = strings.TrimSpace(repo)
+	}
+	if strings.TrimSpace(token) != "" {
+		s.defaultToken = strings.TrimSpace(token)
+	}
+	if strings.TrimSpace(apiBase) != "" {
+		s.defaultAPIBase = strings.TrimRight(strings.TrimSpace(apiBase), "/")
+	}
 }
 
 func sanitizeFileName(name string) string {
@@ -412,6 +434,14 @@ func (s *Service) ReconcilePhaseFromHeartbeat(deviceID uint, taskID uint, phase 
 				updates["status"] = 1
 			}
 			_ = s.db.Model(&task).Updates(updates).Error
+
+			// 3-strike consecutive failure circuit breaker -> switch device to "manual" channel
+			if strings.EqualFold(phase, "FAILED") && task.IsAgentUpgrade {
+				cfg := s.getAutomationConfigRaw()
+				if s.consecutiveFailedCount(deviceID, task.TargetVersionCode) >= cfg.MaxConsecutiveFailures {
+					s.tripManualCircuitBreaker(deviceID, task.TargetVersionCode, errMsg)
+				}
+			}
 		}
 	}
 

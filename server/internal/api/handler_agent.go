@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/phonemanager/phonemanager-server/internal/auth"
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/ota"
 	"github.com/phonemanager/phonemanager-server/internal/tunnel"
 	"github.com/phonemanager/phonemanager-server/internal/worker"
 	"gorm.io/gorm"
@@ -410,6 +412,59 @@ func (s *Server) handleAgentLatestApk(c *gin.Context) {
 		"releaseNotes": rel.ReleaseNotes,
 		"downloadUrl":  fmt.Sprintf("%s/api/v1/agent/apk-download/%d", baseURL, rel.ID),
 	})
+}
+
+// handleAgentDownloadLatest streams the latest active (or newest cached) Agent APK binary directly.
+// If no local APK exists yet, performs a fast one-shot sync from PikachuCN/PhoneManagerV2 (or configured repo),
+// and falls back to a 302 redirect to GitHub Releases.
+func (s *Server) handleAgentDownloadLatest(c *gin.Context) {
+	channel := strings.TrimSpace(c.Query("channel"))
+	if channel == "" {
+		channel = "stable"
+	}
+	abi := strings.TrimSpace(c.Query("abi"))
+
+	findLocal := func() (*model.ApkRelease, bool) {
+		if rel, err := s.otaSvc.PickActiveRelease(channel, abi); err == nil && rel != nil {
+			if _, statErr := os.Stat(rel.FilePath); statErr == nil {
+				return rel, true
+			}
+		}
+		var latest model.ApkRelease
+		if err := s.db.Where("is_agent_package = ?", true).Order("version_code DESC").First(&latest).Error; err == nil {
+			if _, statErr := os.Stat(latest.FilePath); statErr == nil {
+				return &latest, true
+			}
+		}
+		return nil, false
+	}
+
+	rel, ok := findLocal()
+	if !ok {
+		syncCtx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+		_, _ = s.otaSvc.SyncFromGitHubAuto(syncCtx, "auto-download", externalBaseURL(c, s.cfg.Server.ExternalURL))
+		cancel()
+		rel, ok = findLocal()
+	}
+
+	if ok && rel != nil {
+		dlName := rel.FileName
+		if dlName == "" {
+			dlName = fmt.Sprintf("PhoneManager-Agent-v%s.apk", rel.VersionName)
+		}
+		c.Header("X-Apk-Sha256", rel.Sha256)
+		c.Header("X-Apk-Version-Name", rel.VersionName)
+		c.Header("X-Apk-Version-Code", strconv.Itoa(rel.VersionCode))
+		c.Header("Content-Type", "application/vnd.android.package-archive")
+		c.FileAttachment(rel.FilePath, dlName)
+		return
+	}
+
+	repo := s.otaSvc.GetAutomationConfig().GitHubRepo
+	if strings.TrimSpace(repo) == "" {
+		repo = ota.DefaultGitHubRepo
+	}
+	c.Redirect(http.StatusFound, fmt.Sprintf("https://github.com/%s/releases/latest", repo))
 }
 
 // handleAgentApkDownload streams the APK binary file with SHA-256 verification header.

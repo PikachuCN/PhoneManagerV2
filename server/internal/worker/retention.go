@@ -8,6 +8,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/config"
 	"github.com/phonemanager/phonemanager-server/internal/mcms"
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/ota"
 	"gorm.io/gorm"
 )
 
@@ -96,13 +97,15 @@ func RunRetentionCleanup(db *gorm.DB, cfg config.RetentionConfig) {
 
 // Scheduler coordinates all background goroutines (alerts, geocoder, IP intel, retention, MCMS sync).
 type Scheduler struct {
-	db        *gorm.DB
-	cfg       *config.Config
-	alerts    *AlertEvaluator
-	geocoder  *Geocoder
-	ipIntel   *IPIntelService
-	mcmsSvc   *mcms.SyncService
-	cancel    context.CancelFunc
+	db          *gorm.DB
+	cfg         *config.Config
+	alerts      *AlertEvaluator
+	geocoder    *Geocoder
+	ipIntel     *IPIntelService
+	mcmsSvc     *mcms.SyncService
+	otaSvc      *ota.Service
+	externalURL string
+	cancel      context.CancelFunc
 }
 
 func NewScheduler(db *gorm.DB, cfg *config.Config, alerts *AlertEvaluator, geocoder *Geocoder, ipIntel *IPIntelService, mcmsSvc *mcms.SyncService) *Scheduler {
@@ -114,6 +117,12 @@ func NewScheduler(db *gorm.DB, cfg *config.Config, alerts *AlertEvaluator, geoco
 		ipIntel:  ipIntel,
 		mcmsSvc:  mcmsSvc,
 	}
+}
+
+// SetOtaService wires scheduled GitHub Release polling & auto-OTA synchronization.
+func (s *Scheduler) SetOtaService(otaSvc *ota.Service, externalURL string) {
+	s.otaSvc = otaSvc
+	s.externalURL = externalURL
 }
 
 func (s *Scheduler) Start() {
@@ -181,6 +190,54 @@ func (s *Scheduler) Start() {
 						if _, err := s.mcmsSvc.SyncNow(ctx, "scheduled"); err != nil {
 							log.Printf("[mcms] scheduled sync error: %v", err)
 						}
+					}
+				}
+			}
+		}()
+	}
+	// Scheduled GitHub Release Auto-OTA sync loop (initial check 10s after boot + periodic SyncIntervalMinutes)
+	if s.otaSvc != nil {
+		go func() {
+			var lastRun time.Time
+			runSync := func() {
+				autoCfg := s.otaSvc.GetAutomationConfig()
+				if !autoCfg.AutoSyncEnabled || autoCfg.GitHubRepo == "" {
+					return
+				}
+				lastRun = time.Now()
+				syncCtx, cancelSync := context.WithTimeout(ctx, 90*time.Second)
+				defer cancelSync()
+				if _, err := s.otaSvc.SyncFromGitHubAuto(syncCtx, "auto-ota", s.externalURL); err != nil {
+					log.Printf("[auto-ota] scheduled github sync notice: %v", err)
+				}
+			}
+
+			bootTimer := time.NewTimer(10 * time.Second)
+			defer bootTimer.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-bootTimer.C:
+				runSync()
+			}
+
+			ticker := time.NewTicker(1 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					autoCfg := s.otaSvc.GetAutomationConfig()
+					if !autoCfg.AutoSyncEnabled || autoCfg.GitHubRepo == "" {
+						continue
+					}
+					interval := time.Duration(autoCfg.SyncIntervalMinutes) * time.Minute
+					if interval < 5*time.Minute {
+						interval = 5 * time.Minute
+					}
+					if lastRun.IsZero() || time.Since(lastRun) >= interval {
+						runSync()
 					}
 				}
 			}

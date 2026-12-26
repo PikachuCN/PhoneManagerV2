@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/netiputil"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm/clause"
 )
@@ -103,7 +104,7 @@ func DefaultRemoteConfigs() []model.AgentRemoteConfig {
 		{GroupID: 0, CfgKey: "logs.uploadLevel.prod", Value: "info", ValueType: "string", Description: "生产模式日志上报最低级别"},
 		{GroupID: 0, CfgKey: "feature.preciseLocation", Value: "true", ValueType: "bool", Description: "是否允许服务端下发精确 GPS 定位命令"},
 		{GroupID: 0, CfgKey: "location.everyNHeartbeats", Value: "3", ValueType: "int", Description: "每 N 次心跳执行一次粗略定位与基站扫描（1~100）"},
-		{GroupID: 0, CfgKey: "net.publicIpApiUrls", Value: "https://4.ipw.cn,https://myip.ipip.net/s,https://api.ipify.org", ValueType: "string", Description: "公网出口 IP 探测 URL 列表（逗号分隔，按序回退）"},
+		{GroupID: 0, CfgKey: "net.publicIpApiUrls", Value: netiputil.DefaultAgentPublicIPConfigValue, ValueType: "string", Description: "公网出口 IP 并发竞速纯文本探测 URL 列表（逗号分隔）"},
 		{GroupID: 0, CfgKey: "net.publicIpRefreshMinMinutes", Value: "60", ValueType: "int", Description: "自动刷新公网出口 IP 的最小间隔（分钟）"},
 		{GroupID: 0, CfgKey: "keepalive.silentAudio", Value: "false", ValueType: "bool", Description: "是否启用极小缓冲静音保活兜底（仅对激进杀后台 ROM 开启）"},
 		{GroupID: 0, CfgKey: "accessibility.maxFps", Value: "5", ValueType: "int", Description: "无障碍远控截屏默认最高帧率（1~15）"},
@@ -234,13 +235,19 @@ func (s *Store) Seed() error {
 		}).Create(&mn).Error
 	}
 
-	// 8. Default global remote configs
+	// 8. Default global remote configs + idempotent upgrade of legacy Stage-1 publicIpApiUrls
 	for _, rc := range DefaultRemoteConfigs() {
 		_ = db.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "group_id"}, {Name: "cfg_key"}},
 			DoNothing: true,
 		}).Create(&rc).Error
 	}
+	_ = db.Model(&model.AgentRemoteConfig{}).
+		Where("group_id = 0 AND cfg_key = ? AND value = ?", "net.publicIpApiUrls", netiputil.LegacyAgentPublicIPConfigValue).
+		Updates(map[string]any{
+			"value":       netiputil.DefaultAgentPublicIPConfigValue,
+			"description": "公网出口 IP 并发竞速纯文本探测 URL 列表（逗号分隔）",
+		}).Error
 
 	return nil
 }

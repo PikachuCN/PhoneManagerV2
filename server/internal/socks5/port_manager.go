@@ -1,14 +1,11 @@
 package socks5
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +13,7 @@ import (
 
 	"github.com/phonemanager/phonemanager-server/internal/config"
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/netiputil"
 	"github.com/phonemanager/phonemanager-server/internal/tunnel"
 	"gorm.io/gorm"
 )
@@ -42,10 +40,12 @@ type PortTestResult struct {
 
 // PortManager dynamically manages dedicated per-device SOCKS5 listeners (port pool 10000-19999).
 type PortManager struct {
-	db      *gorm.DB
-	hub     *tunnel.Hub
-	unified *Server
-	cfg     config.Socks5Config
+	db             *gorm.DB
+	hub            *tunnel.Hub
+	unified        *Server
+	cfg            config.Socks5Config
+	geo            *netiputil.GeoResolver
+	probeEndpoints []string
 
 	mu        sync.RWMutex
 	listeners map[uint]*portListener // deviceID -> active listener
@@ -61,6 +61,16 @@ func NewPortManager(db *gorm.DB, hub *tunnel.Hub, unified *Server, cfg config.So
 		listeners: make(map[uint]*portListener),
 		byPort:    make(map[int]uint),
 	}
+}
+
+// SetGeoResolver attaches the offline OwnCore GeoIP/ASN/QQWry resolver for exit IP enrichment.
+func (m *PortManager) SetGeoResolver(geo *netiputil.GeoResolver) {
+	m.geo = geo
+}
+
+// SetProbeEndpoints overrides the plain-text public IP probe URLs (used in tests).
+func (m *PortManager) SetProbeEndpoints(endpoints []string) {
+	m.probeEndpoints = append([]string(nil), endpoints...)
 }
 
 // SyncAllFromDB starts listeners for all enabled DeviceProxyPort rows at server boot.
@@ -367,8 +377,9 @@ func (m *PortManager) handleDedicatedConn(pl *portListener, conn net.Conn) {
 	m.unified.recordAccessLog(0, pl.cfg.Username, pl.cfg.DeviceID, pl.cfg.Port, clientIP, req.Host, int(req.Port), "ok", "", tx, rx, start)
 }
 
-// TestDeviceExit performs a live end-to-end HTTP probe routed directly through the phone's Smux v2
-// PROXY_TCP stream (forcing cellular_strict unless overridden) to verify real SIM exit IP, ISP, and latency.
+// TestDeviceExit performs a live end-to-end parallel plain-text public IP race (OwnCore.Ping strategy)
+// routed directly through the phone's Smux v2 PROXY_TCP stream (forcing cellular_strict unless overridden),
+// followed by instant offline GeoIP / ASN / QQWry location and carrier enrichment.
 func (m *PortManager) TestDeviceExit(ctx context.Context, deviceID uint, netPolicyStr string) (*PortTestResult, error) {
 	var dev model.Device
 	if err := m.db.First(&dev, deviceID).Error; err != nil {
@@ -392,102 +403,79 @@ func (m *PortManager) TestDeviceExit(ctx context.Context, deviceID uint, netPoli
 	}
 	netPolicy := tunnel.ParseNetPolicy(netPolicyStr)
 
-	type probeTarget struct {
-		host   string
-		port   uint16
-		path   string
-		isJSON bool
-	}
-	probes := []probeTarget{
-		{host: "ip-api.com", port: 80, path: "/json/?lang=zh-CN", isJSON: true},
-		{host: "4.ipw.cn", port: 80, path: "/", isJSON: false},
-		{host: "api.ipify.org", port: 80, path: "/", isJSON: false},
+	endpoints := m.probeEndpoints
+	if len(endpoints) == 0 {
+		endpoints = netiputil.DefaultPublicIPEndpoints()
 	}
 
-	var lastErr error
-	for _, p := range probes {
-		start := time.Now()
-		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		stream, err := m.hub.DialDeviceProxy(probeCtx, dev.DeviceUUID, netPolicy, p.host, p.port)
-		cancel()
-		if err != nil {
-			lastErr = err
-			continue
+	start := time.Now()
+	dialFn := func(dialCtx context.Context, _, addr string) (net.Conn, error) {
+		host, portStr, splitErr := net.SplitHostPort(addr)
+		if splitErr != nil {
+			return nil, splitErr
 		}
-
-		rawReq := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: PhoneManager-Probe/2.0\r\nConnection: close\r\n\r\n", p.path, p.host)
-		_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
-		if _, err := stream.Write([]byte(rawReq)); err != nil {
-			_ = stream.Close()
-			lastErr = err
-			continue
+		portNum, pErr := strconv.Atoi(portStr)
+		if pErr != nil || portNum <= 0 || portNum > 65535 {
+			return nil, fmt.Errorf("invalid port %q", portStr)
 		}
-
-		resp, err := http.ReadResponse(bufio.NewReader(stream), nil)
-		if err != nil {
-			_ = stream.Close()
-			lastErr = err
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-		_ = resp.Body.Close()
-		_ = stream.Close()
-		latency := time.Since(start).Milliseconds()
-
-		res := &PortTestResult{
-			Success:   true,
-			DeviceID:  deviceID,
-			LatencyMs: latency,
-			ProbeURL:  fmt.Sprintf("http://%s%s", p.host, p.path),
-		}
-
-		if p.isJSON {
-			var parsed struct {
-				Status     string `json:"status"`
-				Query      string `json:"query"`
-				Country    string `json:"country"`
-				RegionName string `json:"regionName"`
-				City       string `json:"city"`
-				ISP        string `json:"isp"`
-			}
-			if err := json.Unmarshal(body, &parsed); err == nil && parsed.Query != "" {
-				res.ExitIP = parsed.Query
-				res.ISP = parsed.ISP
-				res.Location = strings.TrimSpace(strings.Join([]string{parsed.Country, parsed.RegionName, parsed.City}, " "))
-			}
-		} else {
-			ipStr := strings.TrimSpace(string(body))
-			if net.ParseIP(ipStr) != nil {
-				res.ExitIP = ipStr
-			}
-		}
-
-		if res.ExitIP != "" {
-			now := time.Now().UTC()
-			_ = m.db.Model(&model.DeviceProxyPort{}).Where("device_id = ?", deviceID).Updates(map[string]any{
-				"last_exit_ip":       res.ExitIP,
-				"last_exit_location": res.Location,
-				"last_exit_isp":      res.ISP,
-				"last_latency_ms":    res.LatencyMs,
-				"last_tested_at":     now,
-			}).Error
-			_ = m.db.Model(&model.Device{}).Where("id = ?", deviceID).Updates(map[string]any{
-				"public_ip":          res.ExitIP,
-				"public_ip_location": res.Location,
-				"public_ip_isp":      res.ISP,
-			}).Error
-			return res, nil
-		}
-		lastErr = errors.New("probe returned empty IP")
+		return m.hub.DialDeviceProxy(dialCtx, dev.DeviceUUID, netPolicy, host, uint16(portNum))
 	}
 
-	errMsg := "probe failed"
-	if lastErr != nil {
-		errMsg = lastErr.Error()
+	exitIP, winEndpoint, err := netiputil.DetectPublicIPViaDialer(ctx, dialFn, endpoints)
+	if err != nil {
+		return &PortTestResult{
+			Success:  false,
+			DeviceID: deviceID,
+			Error:    err.Error(),
+		}, nil
 	}
+	latency := time.Since(start).Milliseconds()
+
+	var location, isp string
+	var riskScore int
+	var riskLevel string
+	if m.geo != nil {
+		info := m.geo.LookupIP(exitIP)
+		location = info.LocationDisplay
+		isp = info.ISPDisplay
+		riskScore = info.RiskScore
+		riskLevel = info.RiskLevel
+	} else {
+		isp = netiputil.IdentifyCarrier(exitIP, 0, "")
+		riskScore = 10
+		riskLevel = "low"
+	}
+
+	now := time.Now().UTC()
+	_ = m.db.Model(&model.DeviceProxyPort{}).Where("device_id = ?", deviceID).Updates(map[string]any{
+		"last_exit_ip":       exitIP,
+		"last_exit_location": location,
+		"last_exit_isp":      isp,
+		"last_latency_ms":    latency,
+		"last_tested_at":     now,
+	}).Error
+
+	devUpdates := map[string]any{
+		"public_ip":            exitIP,
+		"public_ip_checked_at": now,
+		"public_ip_risk_score": riskScore,
+		"public_ip_risk_level": riskLevel,
+	}
+	if location != "" {
+		devUpdates["public_ip_location"] = location
+	}
+	if isp != "" {
+		devUpdates["public_ip_isp"] = isp
+	}
+	_ = m.db.Model(&model.Device{}).Where("id = ?", deviceID).Updates(devUpdates).Error
+
 	return &PortTestResult{
-		Success:  false,
-		DeviceID: deviceID,
-		Error:    errMsg,
+		Success:   true,
+		DeviceID:  deviceID,
+		ExitIP:    exitIP,
+		ISP:       isp,
+		Location:  location,
+		LatencyMs: latency,
+		ProbeURL:  winEndpoint,
 	}, nil
 }

@@ -196,6 +196,10 @@ func (s *AgentSession) dispatchControlMessage(msg *ControlMessage) {
 		if s.hub.OnAccMessage != nil {
 			s.hub.OnAccMessage(s, msg)
 		}
+	case MsgSnapshotResult:
+		if s.hub.OnSnapshot != nil {
+			s.hub.OnSnapshot(s, msg.Payload)
+		}
 	}
 }
 

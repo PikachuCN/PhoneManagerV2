@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -269,6 +270,9 @@ func (s *Server) handleDeleteDevice(c *gin.Context) {
 }
 
 func (s *Server) hardDeleteDevice(deviceID uint) error {
+	if s.snapshots != nil {
+		s.snapshots.Delete(deviceID)
+	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		tx.Where("device_id = ?", deviceID).Delete(&model.DeviceProxyPort{})
 		tx.Where("device_id = ?", deviceID).Delete(&model.DeviceStatusSnapshot{})
@@ -1083,4 +1087,278 @@ func (s *Server) handleDeviceAccessibilityWS(c *gin.Context) {
 		return
 	}
 	s.accHub.ServeWS(c, dev, ua.User.ID, ua.User.Username)
+}
+
+// ======================== Device Wall & Low-Bandwidth Snapshots ========================
+
+type deviceWallCard struct {
+	model.Device
+	ActiveStreams  int        `json:"activeStreams"`
+	HasSnapshot    bool       `json:"hasSnapshot"`
+	SnapshotAt     *time.Time `json:"snapshotAt,omitempty"`
+	SnapshotWidth  int        `json:"snapshotWidth,omitempty"`
+	SnapshotHeight int        `json:"snapshotHeight,omitempty"`
+	SnapshotURL    string     `json:"snapshotUrl,omitempty"`
+}
+
+func (s *Server) handleDevicesWall(c *gin.Context) {
+	ua := getUserAccess(c)
+
+	// First compute summary across ALL active devices visible to the caller's DataScope
+	baseQ := auth.ApplyDeviceScope(s.db.Model(&model.Device{}).Where("status >= 0"), ua.Scope, "group_id")
+	var allScoped []model.Device
+	baseQ.Order("id DESC").Find(&allScoped)
+
+	totalCount := len(allScoped)
+	onlineTotal := 0
+	withSnapshotTotal := 0
+	cellularTotal := 0
+	for _, d := range allScoped {
+		if s.hub.IsOnline(d.DeviceUUID) {
+			onlineTotal++
+			if d.CellularReady {
+				cellularTotal++
+			}
+		} else if d.CellularReady {
+			cellularTotal++
+		}
+		if s.snapshots != nil {
+			if _, ok := s.snapshots.GetMeta(d.ID); ok {
+				withSnapshotTotal++
+			}
+		}
+	}
+
+	// Apply interactive wall toolbar filters
+	q := auth.ApplyDeviceScope(s.db.Model(&model.Device{}).Where("status >= 0"), ua.Scope, "group_id")
+	if grpStr := strings.TrimSpace(c.Query("groupId")); grpStr != "" && grpStr != "0" {
+		q = q.Where("group_id = ?", grpStr)
+	}
+	if cellStr := strings.ToLower(strings.TrimSpace(c.Query("cellularReady"))); cellStr == "true" || cellStr == "1" {
+		q = q.Where("cellular_ready = ?", true)
+	} else if cellStr == "false" || cellStr == "0" {
+		q = q.Where("cellular_ready = ?", false)
+	}
+	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
+		like := "%" + kw + "%"
+		q = q.Where("name LIKE ? OR device_uuid LIKE ? OR asset_code LIKE ? OR mcms_asset_code LIKE ? OR model LIKE ? OR market_name LIKE ? OR public_ip LIKE ? OR public_ip_location LIKE ? OR carrier LIKE ?",
+			like, like, like, like, like, like, like, like, like)
+	}
+
+	onlineParam := strings.ToLower(strings.TrimSpace(c.Query("online")))
+	if onlineParam == "true" || onlineParam == "1" {
+		onlineIDs := s.hub.OnlineDeviceIDs()
+		if len(onlineIDs) == 0 {
+			OK(c, gin.H{
+				"list": []deviceWallCard{},
+				"summary": gin.H{
+					"total":         totalCount,
+					"online":        onlineTotal,
+					"withSnapshot":  withSnapshotTotal,
+					"cellularReady": cellularTotal,
+				},
+			})
+			return
+		}
+		q = q.Where("id IN ?", onlineIDs)
+	} else if onlineParam == "false" || onlineParam == "0" {
+		onlineIDs := s.hub.OnlineDeviceIDs()
+		if len(onlineIDs) > 0 {
+			q = q.Where("id NOT IN ?", onlineIDs)
+		}
+	}
+
+	var devices []model.Device
+	q.Order("id DESC").Find(&devices)
+	s.enrichDevices(devices)
+
+	cards := make([]deviceWallCard, 0, len(devices))
+	for _, d := range devices {
+		card := deviceWallCard{Device: d}
+		if sess, ok := s.hub.GetByUUID(d.DeviceUUID); ok {
+			card.ActiveStreams = sess.ActiveStreams()
+		}
+		if s.snapshots != nil {
+			if meta, ok := s.snapshots.GetMeta(d.ID); ok {
+				t := meta.UpdatedAt
+				card.HasSnapshot = true
+				card.SnapshotAt = &t
+				card.SnapshotWidth = meta.Width
+				card.SnapshotHeight = meta.Height
+				card.SnapshotURL = fmt.Sprintf("/api/v1/devices/%d/snapshot?v=%d", d.ID, t.UnixMilli())
+			}
+		}
+		cards = append(cards, card)
+	}
+
+	OK(c, gin.H{
+		"list": cards,
+		"summary": gin.H{
+			"total":         totalCount,
+			"online":        onlineTotal,
+			"withSnapshot":  withSnapshotTotal,
+			"cellularReady": cellularTotal,
+		},
+	})
+}
+
+func (s *Server) handleGetDeviceSnapshot(c *gin.Context) {
+	ua := getUserAccess(c)
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的设备 ID")
+		return
+	}
+	if _, allowed := auth.CanAccessDevice(s.db, ua.Scope, id); !allowed {
+		Forbidden(c, "设备不存在或无权访问")
+		return
+	}
+	if s.snapshots == nil {
+		NotFound(c, "快照存储未初始化")
+		return
+	}
+
+	raw, meta, err := s.snapshots.Read(id)
+	if err != nil {
+		NotFound(c, "暂无该设备的屏幕快照")
+		return
+	}
+
+	if inm := strings.TrimSpace(c.GetHeader("If-None-Match")); inm != "" && inm == meta.ETag {
+		c.Status(http.StatusNotModified)
+		return
+	}
+
+	c.Header("ETag", meta.ETag)
+	c.Header("Cache-Control", "no-cache")
+	c.Data(http.StatusOK, "image/webp", raw)
+}
+
+func normalizeSnapshotParams(maxWidth, quality int) (int, int) {
+	if maxWidth <= 0 {
+		maxWidth = 360
+	} else if maxWidth < 180 {
+		maxWidth = 180
+	} else if maxWidth > 1080 {
+		maxWidth = 1080
+	}
+	if quality <= 0 {
+		quality = 55
+	} else if quality < 20 {
+		quality = 20
+	} else if quality > 90 {
+		quality = 90
+	}
+	return maxWidth, quality
+}
+
+func (s *Server) handleCaptureWallSnapshots(c *gin.Context) {
+	ua := getUserAccess(c)
+	var req struct {
+		DeviceIDs []uint `json:"deviceIds"`
+		GroupID   uint   `json:"groupId"`
+		MaxWidth  int    `json:"maxWidth"`
+		Quality   int    `json:"quality"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	maxWidth, quality := normalizeSnapshotParams(req.MaxWidth, req.Quality)
+
+	q := auth.ApplyDeviceScope(s.db.Model(&model.Device{}).Where("status >= 0"), ua.Scope, "group_id")
+	if len(req.DeviceIDs) > 0 {
+		q = q.Where("id IN ?", req.DeviceIDs)
+	} else if req.GroupID > 0 {
+		q = q.Where("group_id = ?", req.GroupID)
+	}
+
+	var devices []model.Device
+	q.Find(&devices)
+
+	dispatched := 0
+	skippedOffline := 0
+	throttled := 0
+
+	for _, dev := range devices {
+		if !s.hub.IsOnline(dev.DeviceUUID) {
+			skippedOffline++
+			continue
+		}
+		if s.snapshots != nil && !s.snapshots.AllowCapture(dev.ID, 5*time.Second) {
+			throttled++
+			continue
+		}
+		cmdID := "snap-" + auth.RandomHex(6)
+		err := s.hub.SendRPC(dev.DeviceUUID, tunnel.MsgCommand, cmdID, map[string]any{
+			"commandId":   cmdID,
+			"commandType": "capture_snapshot",
+			"payload": map[string]any{
+				"maxWidth": maxWidth,
+				"quality":  quality,
+			},
+		})
+		if err == nil {
+			dispatched++
+		} else {
+			skippedOffline++
+		}
+	}
+
+	OK(c, gin.H{
+		"requested":      len(devices),
+		"dispatched":     dispatched,
+		"skippedOffline": skippedOffline,
+		"throttled":      throttled,
+	})
+}
+
+func (s *Server) handleCaptureDeviceSnapshot(c *gin.Context) {
+	ua := getUserAccess(c)
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的设备 ID")
+		return
+	}
+	dev, allowed := auth.CanAccessDevice(s.db, ua.Scope, id)
+	if !allowed {
+		NotFound(c, "设备不存在或无权访问")
+		return
+	}
+	if !s.hub.IsOnline(dev.DeviceUUID) {
+		BadRequest(c, "设备当前不在线，无法抓拍实时画面")
+		return
+	}
+
+	var req struct {
+		MaxWidth int `json:"maxWidth"`
+		Quality  int `json:"quality"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	maxWidth, quality := normalizeSnapshotParams(req.MaxWidth, req.Quality)
+
+	if s.snapshots != nil && !s.snapshots.AllowCapture(dev.ID, 2*time.Second) {
+		OK(c, gin.H{
+			"deviceId":   dev.ID,
+			"dispatched": false,
+			"throttled":  true,
+		})
+		return
+	}
+
+	cmdID := "snap-" + auth.RandomHex(6)
+	if err := s.hub.SendRPC(dev.DeviceUUID, tunnel.MsgCommand, cmdID, map[string]any{
+		"commandId":   cmdID,
+		"commandType": "capture_snapshot",
+		"payload": map[string]any{
+			"maxWidth": maxWidth,
+			"quality":  quality,
+		},
+	}); err != nil {
+		BadRequest(c, "下发抓拍指令失败: "+err.Error())
+		return
+	}
+
+	OK(c, gin.H{
+		"deviceId":   dev.ID,
+		"commandId":  cmdID,
+		"dispatched": true,
+	})
 }

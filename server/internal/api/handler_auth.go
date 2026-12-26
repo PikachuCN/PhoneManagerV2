@@ -11,6 +11,14 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/model"
 )
 
+func (s *Server) isDefaultAdminActive() bool {
+	var admin model.SysUser
+	if err := s.db.Where("username = ? AND status = 1", "admin").First(&admin).Error; err != nil {
+		return false
+	}
+	return auth.VerifyPassword("admin123", admin.PasswordHash)
+}
+
 func (s *Server) buildUserProfile(access *auth.UserAccess) model.SysUser {
 	u := access.User
 	u.Roles = access.Roles
@@ -24,7 +32,39 @@ func (s *Server) buildUserProfile(access *auth.UserAccess) model.SysUser {
 		u.DataScope = "custom_groups"
 		u.GroupIDs = access.Scope.AllowedGroupIDs
 	}
+	u.MustChangePassword = u.Username == "admin" && auth.VerifyPassword("admin123", u.PasswordHash)
 	return u
+}
+
+func (s *Server) handleBootstrapStatus(c *gin.Context) {
+	defaultActive := s.isDefaultAdminActive()
+	defaultPwd := ""
+	if defaultActive {
+		defaultPwd = "admin123"
+	}
+
+	hasApk := false
+	latestVer := ""
+	var rel model.ApkRelease
+	if activeRel, err := s.otaSvc.PickActiveRelease("stable", "universal"); err == nil && activeRel != nil {
+		rel = *activeRel
+		hasApk = true
+	} else if err := s.db.Where("is_agent_package = ?", true).Order("version_code DESC").First(&rel).Error; err == nil {
+		hasApk = true
+	}
+	if hasApk {
+		latestVer = rel.VersionName
+	}
+
+	OK(c, gin.H{
+		"defaultAdminActive":   defaultActive,
+		"defaultUsername":      "admin",
+		"defaultPassword":      defaultPwd,
+		"passkeyEnabled":       s.passkeys != nil,
+		"hasAgentApk":          hasApk,
+		"latestApkVersion":     latestVer,
+		"latestApkDownloadUrl": "/api/v1/agent/download-latest",
+	})
 }
 
 func (s *Server) handleLogin(c *gin.Context) {

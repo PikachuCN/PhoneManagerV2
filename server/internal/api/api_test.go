@@ -23,6 +23,11 @@ import (
 )
 
 func setupTestRouter(t *testing.T) (http.Handler, *store.Store) {
+	h, st, _ := setupTestRouterWithDir(t)
+	return h, st
+}
+
+func setupTestRouterWithDir(t *testing.T) (http.Handler, *store.Store, string) {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := config.Default()
@@ -68,7 +73,7 @@ func setupTestRouter(t *testing.T) (http.Handler, *store.Store) {
 		HbProc:    hbProc,
 		AlertEval: worker.NewAlertEvaluator(st.DB, hub),
 	})
-	return srv.Router(), st
+	return srv.Router(), st, dir
 }
 
 func doJSON(t *testing.T, h http.Handler, method, path string, body any, headers map[string]string) (*httptest.ResponseRecorder, map[string]any) {

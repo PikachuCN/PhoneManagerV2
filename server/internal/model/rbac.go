@@ -19,11 +19,12 @@ type SysUser struct {
 	UpdatedAt    time.Time  `json:"updatedAt"`
 
 	// Computed fields populated on read
-	RoleIDs     []uint    `gorm:"-" json:"roleIds,omitempty"`
-	Roles       []SysRole `gorm:"-" json:"roles,omitempty"`
-	Permissions []string  `gorm:"-" json:"permissions,omitempty"`
-	DataScope   string    `gorm:"-" json:"dataScope,omitempty"`
-	GroupIDs    []uint    `gorm:"-" json:"groupIds,omitempty"`
+	RoleIDs            []uint    `gorm:"-" json:"roleIds,omitempty"`
+	Roles              []SysRole `gorm:"-" json:"roles,omitempty"`
+	Permissions        []string  `gorm:"-" json:"permissions,omitempty"`
+	DataScope          string    `gorm:"-" json:"dataScope,omitempty"`
+	GroupIDs           []uint    `gorm:"-" json:"groupIds,omitempty"`
+	MustChangePassword bool      `gorm:"-" json:"mustChangePassword"`
 }
 
 // SysRole defines an enterprise RBAC role with group-level data scope.

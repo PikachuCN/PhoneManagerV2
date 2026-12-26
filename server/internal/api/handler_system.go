@@ -864,6 +864,42 @@ func (s *Server) handleDeleteBackup(c *gin.Context) {
 	OKMsg(c, "备份文件已删除", nil)
 }
 
+// ======================== Offline GeoIP / ASN / QQWry ========================
+
+func (s *Server) handleGeoStatus(c *gin.Context) {
+	OK(c, s.geo.Status())
+}
+
+func (s *Server) handleGeoDownload(c *gin.Context) {
+	var req struct {
+		Target string `json:"target"` // all | country | asn | qqwry
+	}
+	_ = c.ShouldBindJSON(&req)
+	status, err := s.geo.DownloadDatabase(c.Request.Context(), req.Target)
+	if err != nil {
+		BadRequest(c, "下载离线 IP 数据库失败: "+err.Error())
+		return
+	}
+	OK(c, status)
+}
+
+func (s *Server) handleGeoUpload(c *gin.Context) {
+	kind := strings.TrimSpace(c.PostForm("kind"))
+	file, _, err := c.Request.FormFile("file")
+	if err != nil {
+		BadRequest(c, "请选择数据库文件 (field=file)")
+		return
+	}
+	defer file.Close()
+
+	status, importErr := s.geo.ImportDatabaseReader(kind, file)
+	if importErr != nil {
+		BadRequest(c, "导入离线 IP 数据库失败: "+importErr.Error())
+		return
+	}
+	OK(c, status)
+}
+
 // ======================== Audit Logs ========================
 
 func (s *Server) handleListAuditLogs(c *gin.Context) {

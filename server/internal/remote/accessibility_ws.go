@@ -30,10 +30,11 @@ func (v *accViewer) writeJSON(msg any) error {
 // AccessibilityHub manages browser viewers subscribed to an Android device's on-demand
 // AccessibilityService remote screen/control session.
 type AccessibilityHub struct {
-	db      *gorm.DB
-	hub     *tunnel.Hub
-	mu      sync.RWMutex
-	viewers map[string]map[*accViewer]struct{} // deviceUUID -> active browser viewers
+	db        *gorm.DB
+	hub       *tunnel.Hub
+	snapshots *SnapshotStore
+	mu        sync.RWMutex
+	viewers   map[string]map[*accViewer]struct{} // deviceUUID -> active browser viewers
 }
 
 func NewAccessibilityHub(db *gorm.DB, hub *tunnel.Hub) *AccessibilityHub {
@@ -44,9 +45,17 @@ func NewAccessibilityHub(db *gorm.DB, hub *tunnel.Hub) *AccessibilityHub {
 	}
 }
 
+// SetSnapshotStore attaches the Device Wall SnapshotStore for 3-second sampled frame updates.
+func (a *AccessibilityHub) SetSnapshotStore(store *SnapshotStore) {
+	a.snapshots = store
+}
+
 // HandleAgentMessage relays acc_frame, acc_tree, and acc_state messages from the Agent
 // to all browser viewers subscribed to that device.
 func (a *AccessibilityHub) HandleAgentMessage(sess *tunnel.AgentSession, msg *tunnel.ControlMessage) {
+	if msg.Type == tunnel.MsgAccFrame && a.snapshots != nil {
+		a.snapshots.HandleAccFrameSampled(sess.DeviceID, msg.Payload)
+	}
 	a.mu.RLock()
 	set := a.viewers[sess.DeviceUUID]
 	if len(set) == 0 {
