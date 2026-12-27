@@ -124,6 +124,43 @@ func verifyStoredEntriesAligned(t *testing.T, apkBytes []byte) {
 	}
 }
 
+func isJVMRuntimeWarningLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	for _, marker := range []string{
+		"A restricted method in java.lang.",
+		"java.lang.System::load",
+		"java.lang.Runtime::load",
+		"Use --enable-native-access=",
+		"Restricted methods will be blocked in a future release",
+		"A terminally deprecated method in sun.misc.Unsafe",
+		"sun.misc.Unsafe::",
+		"will be removed in a future release",
+		"Please consider reporting this to the maintainers of",
+	} {
+		if strings.Contains(trimmed, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func unexpectedApksignerWarnings(outStr string, allowUnprotectedMetaInf bool) []string {
+	var unexpected []string
+	for _, line := range strings.Split(outStr, "\n") {
+		if !strings.Contains(line, "WARNING:") {
+			continue
+		}
+		if isJVMRuntimeWarningLine(line) {
+			continue
+		}
+		if allowUnprotectedMetaInf && strings.Contains(line, "not protected by signature") {
+			continue
+		}
+		unexpected = append(unexpected, strings.TrimSpace(line))
+	}
+	return unexpected
+}
+
 func runApksignerVerifyIfAvailable(t *testing.T, svc *ota.Service, apkPath, expectedChecksum string) {
 	t.Helper()
 	env := svc.DetectBuildEnvironment()
@@ -131,23 +168,18 @@ func runApksignerVerifyIfAvailable(t *testing.T, svc *ota.Service, apkPath, expe
 		t.Log("apksigner not installed on host, skipping external apksigner cross-check")
 		return
 	}
+	cmdEnv := ota.ApksignerCommandEnv(env.JavaHome, env.JavaVersion)
+
 	// Check 1: --min-sdk-version 18 forces apksigner to verify ALL THREE schemes (v1 + v2 + v3)
 	cmd := exec.Command(env.ApksignerPath, "verify", "--verbose", "--print-certs", "--min-sdk-version", "18", apkPath)
-	if env.JavaHome != "" {
-		cmd.Env = append(os.Environ(),
-			"JAVA_HOME="+env.JavaHome,
-			"PATH="+filepath.Join(env.JavaHome, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		)
-	}
+	cmd.Env = cmdEnv
 	out, err := cmd.CombinedOutput()
 	outStr := string(out)
 	if err != nil {
 		t.Fatalf("apksigner verify (minSdk=18) FAILED for %s: %v\n%s", apkPath, err, outStr)
 	}
-	for _, line := range strings.Split(outStr, "\n") {
-		if strings.Contains(line, "WARNING:") && !strings.Contains(line, "not protected by signature") {
-			t.Fatalf("apksigner reported unexpected warning:\n%s", outStr)
-		}
+	if warns := unexpectedApksignerWarnings(outStr, true); len(warns) > 0 {
+		t.Fatalf("apksigner reported unexpected warning (%v):\n%s", warns, outStr)
 	}
 	for _, want := range []string{
 		"Verified using v1 scheme (JAR signing): true",
@@ -158,7 +190,7 @@ func runApksignerVerifyIfAvailable(t *testing.T, svc *ota.Service, apkPath, expe
 			t.Fatalf("apksigner output missing %q:\n%s", want, outStr)
 		}
 	}
-	re := regexp.MustCompile(`(?i)SHA-256\s+digest:\s*([0-9a-fA-F]{64})`)
+	re := regexp.MustCompile(`(?i)certificate\s+SHA-256\s+digest:\s*([0-9a-fA-F]{64})`)
 	m := re.FindStringSubmatch(outStr)
 	if len(m) < 2 {
 		t.Fatalf("failed to extract SHA-256 digest from apksigner output:\n%s", outStr)
@@ -169,17 +201,15 @@ func runApksignerVerifyIfAvailable(t *testing.T, svc *ota.Service, apkPath, expe
 		t.Fatalf("apksigner checksum %q != expected %q", gotChk, expectedChecksum)
 	}
 
-	// Check 2: --min-sdk-version 26 (Agent's real minSdk) must verify v2 + v3 with ZERO warnings of any kind
+	// Check 2: --min-sdk-version 26 (Agent's real minSdk) must verify v2 + v3 with ZERO APK warnings of any kind
 	cmd26 := exec.Command(env.ApksignerPath, "verify", "--verbose", "--print-certs", "--min-sdk-version", "26", apkPath)
-	if env.JavaHome != "" {
-		cmd26.Env = cmd.Env
-	}
+	cmd26.Env = cmdEnv
 	out26, err := cmd26.CombinedOutput()
 	if err != nil {
 		t.Fatalf("apksigner verify (minSdk=26) FAILED for %s: %v\n%s", apkPath, err, string(out26))
 	}
-	if strings.Contains(string(out26), "WARNING:") {
-		t.Fatalf("apksigner (minSdk=26) reported unexpected warning:\n%s", string(out26))
+	if warns := unexpectedApksignerWarnings(string(out26), false); len(warns) > 0 {
+		t.Fatalf("apksigner (minSdk=26) reported unexpected warning (%v):\n%s", warns, string(out26))
 	}
 	t.Logf("apksigner verify PASSED (v1+v2+v3 + zero warnings at minSdk=26) checksum=%s", gotChk)
 }
@@ -767,20 +797,72 @@ func TestResignRealAndroidAgentReleaseAPK(t *testing.T) {
 	env := svc.DetectBuildEnvironment()
 	if env.ApksignerPath != "" {
 		cmd := exec.Command(env.ApksignerPath, "verify", "--verbose", "--print-certs", resignedPath)
-		if env.JavaHome != "" {
-			cmd.Env = append(os.Environ(),
-				"JAVA_HOME="+env.JavaHome,
-				"PATH="+filepath.Join(env.JavaHome, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
-			)
-		}
+		cmd.Env = ota.ApksignerCommandEnv(env.JavaHome, env.JavaVersion)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("apksigner verify on resigned REAL APK failed: %v\n%s", err, string(out))
 		}
-		if strings.Contains(string(out), "WARNING:") {
-			t.Fatalf("apksigner verify on resigned REAL APK reported warning:\n%s", string(out))
+		if warns := unexpectedApksignerWarnings(string(out), false); len(warns) > 0 {
+			t.Fatalf("apksigner verify on resigned REAL APK reported warning (%v):\n%s", warns, string(out))
 		}
 		t.Logf("REAL Android Agent Release APK resigned & verified cleanly with official apksigner:\n%s", string(out))
 	}
 	runApksignerVerifyIfAvailable(t, svc, resignedPath, ksInfo.SignatureChecksum)
+}
+
+func TestJavaMajorVersionApksignerEnvAndJVMWarningFilter(t *testing.T) {
+	cases := []struct {
+		ver  string
+		want int
+	}{
+		{`openjdk version "1.8.0_412"`, 8},
+		{`java version "1.8.0_202"`, 8},
+		{`openjdk version "17.0.14" 2025-01-21`, 17},
+		{`openjdk version "21.0.10" 2026-01-20`, 21},
+		{`openjdk version "24.0.1" 2025-04-15`, 24},
+		{`openjdk version "25" 2025-09-16`, 25},
+		{`openjdk 25.0.2 2026-01-20`, 25},
+		{`invalid output`, 0},
+	}
+	for _, tc := range cases {
+		if got := ota.ParseJavaMajorVersion(tc.ver); got != tc.want {
+			t.Fatalf("ParseJavaMajorVersion(%q) = %d, want %d", tc.ver, got, tc.want)
+		}
+	}
+
+	env21 := strings.Join(ota.ApksignerCommandEnv("/opt/jdk-21", `openjdk version "21.0.10"`), "\n")
+	if !strings.Contains(env21, "JAVA_HOME=/opt/jdk-21") || !strings.Contains(env21, "ANDROID_JAVA_HOME=/opt/jdk-21") {
+		t.Fatalf("expected JAVA_HOME and ANDROID_JAVA_HOME pinned in env21:\n%s", env21)
+	}
+	if strings.Contains(env21, "--enable-native-access=ALL-UNNAMED") {
+		t.Fatalf("did not expect --enable-native-access=ALL-UNNAMED for JDK 21:\n%s", env21)
+	}
+
+	env25 := strings.Join(ota.ApksignerCommandEnv("/opt/jdk-25", `openjdk version "25.0.1"`), "\n")
+	if !strings.Contains(env25, "JDK_JAVA_OPTIONS=") || !strings.Contains(env25, "--enable-native-access=ALL-UNNAMED") {
+		t.Fatalf("expected JDK_JAVA_OPTIONS with --enable-native-access=ALL-UNNAMED for JDK 25:\n%s", env25)
+	}
+
+	// Exact reproduction of GitHub Actions ubuntu-latest build-tools 37.0.0 + JDK 24/25 stderr/stdout output
+	ghActionsSample := `WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::loadLibrary has been called by org.conscrypt.NativeLibraryUtil in an unnamed module (file:/usr/local/lib/android/sdk/build-tools/37.0.0/lib/apksigner.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+Verifies
+Verified using v1 scheme (JAR signing): true
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Number of signers: 1
+V3.0 Signer: certificate SHA-256 digest: dfaabc4b2b492b5ccb14c2e7896b348ed99fcd37aeb4d47749e5ff34f0d29403
+V3.0 Signer: public key SHA-256 digest: 1ff3cef08f279214666b263e55fbf1b15e27a498330d2973d7e3cda102583f50
+WARNING: META-INF/app.version not protected by signature. Unauthorized modifications to this JAR entry will not be detected. Delete or move the entry outside of META-INF/.
+WARNING: META-INF/services/com.example.Plugin not protected by signature. Unauthorized modifications to this JAR entry will not be detected. Delete or move the entry outside of META-INF/.`
+
+	if warns := unexpectedApksignerWarnings(ghActionsSample, true); len(warns) != 0 {
+		t.Fatalf("expected 0 unexpected warnings at minSdk=18 for JEP-472 sample, got %v", warns)
+	}
+	if warns := unexpectedApksignerWarnings(ghActionsSample, false); len(warns) != 2 {
+		t.Fatalf("expected 2 META-INF warnings when allowUnprotectedMetaInf=false, got %v", warns)
+	}
 }

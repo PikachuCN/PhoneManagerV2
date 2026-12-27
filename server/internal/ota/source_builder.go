@@ -289,11 +289,7 @@ func (s *Service) updateSourceBuildStatus(commitSHA, status, message string, upd
 // ======================== Environment Detection ========================
 
 func (s *Service) DetectBuildEnvironment() BuildEnvStatus {
-	javaHome, javaBin := detectJavaHomeAndBin()
-	javaVer := ""
-	if javaBin != "" {
-		javaVer = probeJavaVersion(javaBin)
-	}
+	javaHome, javaBin, javaVer := detectJavaHomeAndBin()
 	sdkDir := detectAndroidSDKDir()
 	gitPath := detectGitPath()
 	apksignerPath := detectApksignerPath(sdkDir)
@@ -357,11 +353,15 @@ func (s *Service) DetectBuildEnvironment() BuildEnvStatus {
 	}
 }
 
-func detectJavaHomeAndBin() (string, string) {
-	exe := "java"
+func javaExeName() string {
 	if runtime.GOOS == "windows" {
-		exe = "java.exe"
+		return "java.exe"
 	}
+	return "java"
+}
+
+func detectJavaHomeAndBin() (string, string, string) {
+	exe := javaExeName()
 	checkHome := func(dir string) (string, string, bool) {
 		dir = strings.TrimSpace(dir)
 		if dir == "" {
@@ -374,11 +374,49 @@ func detectJavaHomeAndBin() (string, string) {
 		return "", "", false
 	}
 
+	seenBins := make(map[string]bool)
+	var fallbackHome, fallbackBin, fallbackVer string
+	var fallbackMajor int
+
+	consider := func(home, bin string) (ideal bool, ver string) {
+		normKey := bin
+		if resolved, err := filepath.EvalSymlinks(bin); err == nil && resolved != "" {
+			normKey = resolved
+		}
+		if runtime.GOOS == "windows" {
+			normKey = strings.ToLower(filepath.Clean(normKey))
+		} else {
+			normKey = filepath.Clean(normKey)
+		}
+		if seenBins[normKey] {
+			return false, ""
+		}
+		seenBins[normKey] = true
+
+		ver = probeJavaVersion(bin)
+		major := ParseJavaMajorVersion(ver)
+		// JDK 17..23 is the sweet spot for Android Gradle 8.x / AGP 8.7+ and avoids JEP-472 JNI restrictions.
+		if major >= 17 && major <= 23 {
+			return true, ver
+		}
+		if fallbackHome == "" || (fallbackMajor < 17 && major >= 17) {
+			fallbackHome, fallbackBin, fallbackVer, fallbackMajor = home, bin, ver, major
+		}
+		return false, ver
+	}
+
 	if h, b, ok := checkHome(os.Getenv("JAVA_HOME")); ok {
-		return h, b
+		if ideal, ver := consider(h, b); ideal {
+			return h, b, ver
+		}
 	}
 
 	var candidates []string
+	for _, envKey := range []string{"JAVA_HOME_21_X64", "JAVA_HOME_21_ARM64", "JAVA_HOME_17_X64", "JAVA_HOME_17_ARM64"} {
+		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+			candidates = append(candidates, v)
+		}
+	}
 	if runtime.GOOS == "windows" {
 		candidates = append(candidates,
 			`C:\Program Files\Android\Android Studio\jbr`,
@@ -402,6 +440,10 @@ func detectJavaHomeAndBin() (string, string) {
 	} else {
 		candidates = append(candidates,
 			"/opt/java/openjdk",
+			"/usr/lib/jvm/temurin-21-jdk-amd64",
+			"/usr/lib/jvm/temurin-21-jdk-arm64",
+			"/usr/lib/jvm/java-21-openjdk-amd64",
+			"/usr/lib/jvm/java-21-openjdk-arm64",
 			"/usr/lib/jvm/temurin-17-jdk-amd64",
 			"/usr/lib/jvm/temurin-17-jdk-arm64",
 			"/usr/lib/jvm/java-17-openjdk-amd64",
@@ -419,7 +461,9 @@ func detectJavaHomeAndBin() (string, string) {
 
 	for _, c := range candidates {
 		if h, b, ok := checkHome(c); ok {
-			return h, b
+			if ideal, ver := consider(h, b); ideal {
+				return h, b, ver
+			}
 		}
 	}
 
@@ -429,9 +473,31 @@ func detectJavaHomeAndBin() (string, string) {
 			bin = resolved
 		}
 		home := filepath.Dir(filepath.Dir(bin))
-		return home, bin
+		if ideal, ver := consider(home, bin); ideal {
+			return home, bin, ver
+		}
 	}
-	return "", ""
+	return fallbackHome, fallbackBin, fallbackVer
+}
+
+var reJavaMajorVersion = regexp.MustCompile(`(?i)(?:version\s+"|(?:openjdk|java)\s+)(\d+)(?:\.(\d+))?`)
+
+// ParseJavaMajorVersion extracts the Java major version number (e.g. 8, 17, 21, 25) from `java -version` output.
+func ParseJavaMajorVersion(versionOutput string) int {
+	m := reJavaMajorVersion.FindStringSubmatch(versionOutput)
+	if len(m) < 2 {
+		return 0
+	}
+	first, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0
+	}
+	if first == 1 && len(m) >= 3 && m[2] != "" {
+		if second, err2 := strconv.Atoi(m[2]); err2 == nil {
+			return second
+		}
+	}
+	return first
 }
 
 func probeJavaVersion(javaBin string) string {
@@ -442,10 +508,69 @@ func probeJavaVersion(javaBin string) string {
 		return ""
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "note: picked up ") || strings.HasPrefix(lower, "picked up ") {
+			continue
+		}
+		if ParseJavaMajorVersion(line) > 0 {
+			return line
+		}
+	}
 	if len(lines) > 0 {
 		return strings.TrimSpace(lines[0])
 	}
 	return ""
+}
+
+// ApksignerCommandEnv builds a clean process environment for invoking Android SDK apksigner.
+// It pins JAVA_HOME, ANDROID_JAVA_HOME, and PATH when javaHome is provided, and appends
+// `--enable-native-access=ALL-UNNAMED` to JDK_JAVA_OPTIONS on JDK 22+ so Conscrypt JNI inside
+// Android Build-Tools 37+ apksigner.jar neither emits JEP-472 restricted-method warnings nor gets
+// blocked on future JDK releases.
+func ApksignerCommandEnv(javaHome, javaVersion string) []string {
+	javaHome = strings.TrimSpace(javaHome)
+	ver := strings.TrimSpace(javaVersion)
+	if ver == "" {
+		if javaHome != "" {
+			cand := filepath.Join(javaHome, "bin", javaExeName())
+			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+				ver = probeJavaVersion(cand)
+			}
+		} else if bin, err := exec.LookPath(javaExeName()); err == nil {
+			ver = probeJavaVersion(bin)
+		}
+	}
+
+	jdkOpts := strings.TrimSpace(os.Getenv("JDK_JAVA_OPTIONS"))
+	if ParseJavaMajorVersion(ver) >= 22 && !strings.Contains(jdkOpts, "--enable-native-access") {
+		if jdkOpts == "" {
+			jdkOpts = "--enable-native-access=ALL-UNNAMED"
+		} else {
+			jdkOpts += " --enable-native-access=ALL-UNNAMED"
+		}
+	}
+
+	dropKeys := []string{"JDK_JAVA_OPTIONS"}
+	if javaHome != "" {
+		dropKeys = append(dropKeys, "JAVA_HOME", "ANDROID_JAVA_HOME", "PATH")
+	}
+	env := filterEnv(os.Environ(), dropKeys...)
+	if javaHome != "" {
+		env = append(env,
+			"JAVA_HOME="+javaHome,
+			"ANDROID_JAVA_HOME="+javaHome,
+			"PATH="+filepath.Join(javaHome, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
+		)
+	}
+	if jdkOpts != "" {
+		env = append(env, "JDK_JAVA_OPTIONS="+jdkOpts)
+	}
+	return env
 }
 
 func detectAndroidSDKDir() string {
@@ -1156,7 +1281,7 @@ func (s *Service) runLocalBuild(
 
 	// Assemble clean environment with JDK, Android SDK, and managed keystore
 	cmdEnv := filterEnv(os.Environ(),
-		"JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT",
+		"JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "PATH",
 		"KEYSTORE_FILE", "KEYSTORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD",
 		"ANDROID_KEYSTORE_FILE", "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD",
 		"AGENT_SERVER_URL", "AGENT_ENROLLMENT_TOKEN",
@@ -1203,7 +1328,7 @@ func (s *Service) runLocalBuild(
 	}
 
 	if sigChecksum == "" && env.ApksignerPath != "" {
-		if extracted := extractApkChecksumWithApksigner(ctx, env.ApksignerPath, env.JavaHome, apkPath); extracted != "" {
+		if extracted := extractApkChecksumWithApksigner(ctx, env.ApksignerPath, env.JavaHome, env.JavaVersion, apkPath); extracted != "" {
 			sigChecksum = extracted
 			logLine("已通过 apksigner 提取 SIGNATURE_CHECKSUM: %s", sigChecksum)
 		}
@@ -1379,20 +1504,13 @@ func runCmdStreaming(cmd *exec.Cmd, handle *activeBuildHandle) error {
 	return waitErr
 }
 
-var reApksignerSha256 = regexp.MustCompile(`(?i)SHA-256\s+digest:\s*([0-9a-fA-F]{64})`)
+var reApksignerSha256 = regexp.MustCompile(`(?i)certificate\s+SHA-256\s+digest:\s*([0-9a-fA-F]{64})`)
 
-func extractApkChecksumWithApksigner(ctx context.Context, apksignerPath, javaHome, apkPath string) string {
+func extractApkChecksumWithApksigner(ctx context.Context, apksignerPath, javaHome, javaVersion, apkPath string) string {
 	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, apksignerPath, "verify", "--print-certs", apkPath)
-	if javaHome != "" {
-		env := filterEnv(os.Environ(), "JAVA_HOME")
-		env = append(env,
-			"JAVA_HOME="+javaHome,
-			"PATH="+filepath.Join(javaHome, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		)
-		cmd.Env = env
-	}
+	cmd.Env = ApksignerCommandEnv(javaHome, javaVersion)
 	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
 		return ""
