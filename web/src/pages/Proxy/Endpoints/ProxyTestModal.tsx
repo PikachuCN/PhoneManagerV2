@@ -13,10 +13,8 @@ import {
   Alert,
   Button,
   Col,
-  Descriptions,
   Divider,
   Input,
-  Modal,
   Radio,
   Row,
   Space,
@@ -25,6 +23,8 @@ import {
   Typography,
 } from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
+import WorkspaceModal from '@/components/Layout/WorkspaceModal';
 import { testDeviceProxy } from '@/services/proxy';
 import { copyText, formatBytes } from '@/utils/format';
 import { buildPortConnectionStrings, hasAllocatedPort } from './proxyHelpers';
@@ -203,7 +203,7 @@ const ProxyTestModal: React.FC<ProxyTestModalProps> = ({
     record && hasPort ? buildPortConnectionStrings(host, record, policy) : null;
 
   return (
-    <Modal
+    <WorkspaceModal
       title={
         <Space wrap>
           <ThunderboltOutlined style={{ color: '#1677ff' }} />
@@ -224,8 +224,8 @@ const ProxyTestModal: React.FC<ProxyTestModalProps> = ({
           关闭
         </Button>,
       ]}
-      width="min(820px, 95vw)"
-      destroyOnClose
+      defaultWidth="min(940px, 94vw)"
+      allowFullscreen
     >
       <div
         style={{
@@ -237,7 +237,7 @@ const ProxyTestModal: React.FC<ProxyTestModalProps> = ({
         }}
       >
         <Row gutter={[12, 10]} align="middle">
-          <Col xs={24} md={9}>
+          <Col xs={24} lg={10}>
             <Radio.Group
               value={protocol}
               optionType="button"
@@ -253,7 +253,7 @@ const ProxyTestModal: React.FC<ProxyTestModalProps> = ({
               <Radio.Button value="http">HTTP/HTTPS 代理协议</Radio.Button>
             </Radio.Group>
           </Col>
-          <Col xs={24} md={15}>
+          <Col xs={24} lg={14}>
             <Space.Compact style={{ width: '100%' }}>
               <Input
                 allowClear
@@ -353,18 +353,23 @@ const ProxyTestModal: React.FC<ProxyTestModalProps> = ({
             )}
           </Space>
 
-          <Descriptions size="small" column={{ xs: 1, sm: 2, md: 3 }}>
-            <Descriptions.Item label="运营商 / ISP">
+          <AdaptiveDescriptions
+            size="small"
+            maxColumns={3}
+            twoColMinWidth={560}
+            threeColMinWidth={760}
+          >
+            <AdaptiveDescriptions.Item label="运营商 / ISP">
               <b>{result.isp || record?.carrier || '-'}</b>
-            </Descriptions.Item>
-            <Descriptions.Item label="地理归属">
+            </AdaptiveDescriptions.Item>
+            <AdaptiveDescriptions.Item label="地理归属">
               <b>{result.location || '-'}</b>
-            </Descriptions.Item>
-            <Descriptions.Item label="实测协议">
+            </AdaptiveDescriptions.Item>
+            <AdaptiveDescriptions.Item label="实测协议">
               <Tag color="blue">{(result.protocol || protocol).toUpperCase()}</Tag>
-            </Descriptions.Item>
+            </AdaptiveDescriptions.Item>
             {result.targetUrl ? (
-              <Descriptions.Item label="目标网址响应" span={3}>
+              <AdaptiveDescriptions.Item label="目标网址响应" span={3}>
                 <Space size={8} wrap>
                   <span className="pm-mono">{result.targetUrl}</span>
                   {result.targetStatus ? (
@@ -392,9 +397,9 @@ const ProxyTestModal: React.FC<ProxyTestModalProps> = ({
                     </Typography.Text>
                   )}
                 </Space>
-              </Descriptions.Item>
+              </AdaptiveDescriptions.Item>
             ) : null}
-          </Descriptions>
+          </AdaptiveDescriptions>
         </div>
       )}
 
@@ -505,7 +510,7 @@ const ProxyTestModal: React.FC<ProxyTestModalProps> = ({
           </div>
         </>
       )}
-    </Modal>
+    </WorkspaceModal>
   );
 };
 

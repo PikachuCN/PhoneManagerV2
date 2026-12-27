@@ -167,7 +167,7 @@ const DeviceMapPage: React.FC = () => {
       ]}
     >
       <Row gutter={[16, 16]}>
-        <Col xs={24} lg={15}>
+        <Col xs={24} xl={15}>
           <ProCard
             title={
               <Space size={6} style={{ minWidth: 0 }}>
@@ -177,10 +177,11 @@ const DeviceMapPage: React.FC = () => {
             }
             bordered
             headStyle={{ flexWrap: 'wrap', gap: 8 }}
+            bodyStyle={{ padding: '12px 16px' }}
             extra={
               <Space.Compact size="small" style={{ maxWidth: '100%' }}>
                 <Input
-                  style={{ width: 168 }}
+                  style={{ width: 'min(168px, 100%)' }}
                   placeholder="可选：高德 Web JS Key"
                   value={amapKey}
                   onChange={(e) => setAmapKey(e.target.value)}
@@ -194,20 +195,28 @@ const DeviceMapPage: React.FC = () => {
             {amapLoaded ? (
               <div
                 ref={mapContainerRef}
-                style={{ width: '100%', height: 'clamp(380px, 56dvh, 540px)', borderRadius: 8 }}
+                style={{ width: '100%', height: 'clamp(300px, 48dvh, 520px)', borderRadius: 8 }}
               />
             ) : (
               <div>
-                <Alert
-                  type="info"
-                  showIcon
-                  style={{ marginBottom: 12 }}
-                  message="当前使用内置离线坐标分布视图；填写高德 Web 端 JS API Key 后可切换实时高德矢量底图。"
-                />
+                <div
+                  style={{
+                    marginBottom: 8,
+                    padding: '5px 10px',
+                    borderRadius: 6,
+                    background: '#eff6ff',
+                    border: '1px solid #bfdbfe',
+                    color: '#1e40af',
+                    fontSize: 12,
+                    lineHeight: 1.45,
+                  }}
+                >
+                  当前使用内置离线坐标分布视图；填写高德 Web 端 JS API Key 后可切换实时高德矢量底图。
+                </div>
                 <div
                   style={{
                     position: 'relative',
-                    height: 'clamp(380px, 56dvh, 540px)',
+                    height: 'clamp(300px, 48dvh, 520px)',
                     borderRadius: 10,
                     background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
                     overflow: 'hidden',
@@ -272,23 +281,23 @@ const DeviceMapPage: React.FC = () => {
 
             {selectedDevice && (
               <Alert
-                style={{ marginTop: 12 }}
+                style={{ marginTop: 10, padding: '8px 12px' }}
                 type="success"
                 showIcon
                 icon={<EnvironmentOutlined />}
                 message={
-                  <Space>
+                  <Space wrap size={6}>
                     <b>{selectedDevice.name}</b>
-                    <Tag color={selectedDevice.isOnline ? 'green' : 'default'}>
+                    <Tag color={selectedDevice.isOnline ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
                       {selectedDevice.isOnline ? '在线' : '离线'}
                     </Tag>
                     <a onClick={() => openDetail(selectedDevice.id)}>查看详情</a>
                   </Space>
                 }
                 description={
-                  <div>
+                  <div style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
                     <div>地址：{selectedDevice.locationAddress || '逆地理编码解析中'}</div>
-                    <div style={{ fontSize: 12, color: '#64748b' }}>
+                    <div style={{ color: '#64748b' }}>
                       经纬度：{selectedDevice.longitude?.toFixed(6)}, {selectedDevice.latitude?.toFixed(6)} · 更新于{' '}
                       {formatRelativeTime(selectedDevice.locationUpdatedAt)}
                     </div>
@@ -299,11 +308,11 @@ const DeviceMapPage: React.FC = () => {
           </ProCard>
         </Col>
 
-        <Col xs={24} lg={9}>
-          <ProCard title="逆地理编码地址卡片列表" bordered>
+        <Col xs={24} xl={9}>
+          <ProCard title="逆地理编码地址卡片列表" bordered bodyStyle={{ padding: '12px 16px' }}>
             <List
               loading={loading}
-              style={{ maxHeight: 'clamp(380px, 56dvh, 540px)', overflow: 'auto' }}
+              style={{ maxHeight: 'clamp(320px, 52dvh, 540px)', overflow: 'auto' }}
               dataSource={devices}
               locale={{ emptyText: <Empty description="暂无定位记录" /> }}
               renderItem={(d) => (

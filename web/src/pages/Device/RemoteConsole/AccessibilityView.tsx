@@ -14,21 +14,22 @@ import {
 } from '@ant-design/icons';
 import {
   Alert,
+  Badge,
   Button,
-  Col,
   Empty,
   Input,
-  Row,
   Select,
   Space,
   Switch,
   Tag,
+  Tooltip,
   Tree,
   Typography,
   message,
 } from 'antd';
 import type { DataNode } from 'antd/es/tree';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { buildWsUrl } from '@/services/api';
 
 interface Props {
@@ -57,6 +58,7 @@ function normalizeBounds(b: UiNode['bounds']): [number, number, number, number] 
 }
 
 const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
+  const { isNarrowScreen } = useResponsiveLayout();
   const wsRef = useRef<WebSocket | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -363,140 +365,105 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
     setInputText('');
   };
 
+  const stageHeight = isNarrowScreen
+    ? 'clamp(320px, 50dvh, 480px)'
+    : 'clamp(360px, 64dvh, 660px)';
+
   return (
     <div>
-      {/* 控制顶栏 */}
-      <Space wrap style={{ marginBottom: 12 }}>
-        {!connected ? (
-          <Button type="primary" icon={<PlayCircleOutlined />} loading={connecting} onClick={connect}>
-            连接无障碍远程桌面
-          </Button>
-        ) : (
-          <Button danger icon={<DisconnectOutlined />} onClick={disconnect}>
-            断开会话（恢复 Agent 零开销静默态）
-          </Button>
-        )}
-
-        <Select
-          size="middle"
-          style={{ width: 110 }}
-          value={fpsSetting}
-          onChange={(v) => {
-            setFpsSetting(v);
-            if (connected) {
-              sendAction({
-                type: 'acc_cmd',
-                payload: { action: 'stream_config', fps: v, quality: qualitySetting, maxWidth: 720 },
-              });
-            }
-          }}
-          options={[
-            { label: '2 FPS (省流)', value: 2 },
-            { label: '4 FPS (均衡)', value: 4 },
-            { label: '8 FPS (流畅)', value: 8 },
-            { label: '12 FPS (高刷)', value: 12 },
-          ]}
-        />
-
-        <Select
-          size="middle"
-          style={{ width: 120 }}
-          value={qualitySetting}
-          onChange={(v) => {
-            setQualitySetting(v);
-            if (connected) {
-              sendAction({
-                type: 'acc_cmd',
-                payload: { action: 'stream_config', fps: fpsSetting, quality: v, maxWidth: 720 },
-              });
-            }
-          }}
-          options={[
-            { label: '画质 45%', value: 45 },
-            { label: '画质 65%', value: 65 },
-            { label: '画质 85%', value: 85 },
-          ]}
-        />
-
-        <Button
-          icon={<RollbackOutlined />}
-          disabled={!connected}
-          onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'back' } })}
-        >
-          返回
-        </Button>
-        <Button
-          icon={<HomeOutlined />}
-          disabled={!connected}
-          onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'home' } })}
-        >
-          桌面
-        </Button>
-        <Button
-          icon={<AppstoreOutlined />}
-          disabled={!connected}
-          onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'recents' } })}
-        >
-          最近任务
-        </Button>
-        <Button
-          icon={<BellOutlined />}
-          disabled={!connected}
-          onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'notifications' } })}
-        >
-          通知栏
-        </Button>
-        <Button
-          icon={<LockOutlined />}
-          disabled={!connected}
-          onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'lock_screen' } })}
-        >
-          锁屏
-        </Button>
-        <Button
-          icon={<WifiOutlined />}
-          disabled={!connected}
-          onClick={() => {
-            sendAction({ type: 'acc_cmd', payload: { action: 'open_wireless_debug' } });
-            message.info('已通知手机打开「开发者选项 / 无线调试」设置页');
-          }}
-        >
-          打开无线调试设置
-        </Button>
-
-        {connected && (
-          <>
-            <Tag color="green">实时 {actualFps} fps</Tag>
-            <Tag color="blue">
-              {screenSize.w}×{screenSize.h}
-            </Tag>
-          </>
-        )}
-      </Space>
-
       {err && (
         <Alert
           type="error"
           showIcon
           closable
-          style={{ marginBottom: 12 }}
+          style={{ marginBottom: 10 }}
           message="无障碍远控连接提示"
           description={err}
           onClose={() => setErr('')}
         />
       )}
 
-      <Row gutter={[16, 16]}>
-        {/* 左侧：实时 WebP 交互画布 */}
-        <Col xs={24} lg={13}>
-          <div className="pm-remote-stage" style={{ minHeight: 'clamp(420px, 58dvh, 560px)', padding: 12 }}>
+      {/* >=960px 左右双栏一屏同显；<960px 自动上下堆叠 */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: isNarrowScreen ? 'column' : 'row',
+          gap: 12,
+          alignItems: 'stretch',
+        }}
+      >
+        {/* 左侧：竖屏手机实时 WebP 交互画布舞台 */}
+        <div
+          className="pm-remote-stage"
+          style={{
+            flex: isNarrowScreen ? 'none' : '1 1 44%',
+            minWidth: 0,
+            height: stageHeight,
+            padding: '10px 10px 8px',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+          }}
+        >
+          {/* 顶部紧凑状态条 */}
+          <div
+            style={{
+              width: '100%',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 6,
+              minHeight: 22,
+            }}
+          >
+            <Space size={5}>
+              <Badge status={connected ? 'success' : connecting ? 'processing' : 'default'} />
+              <span style={{ color: '#cbd5e1', fontSize: 11.5 }}>
+                {connected ? '无障碍实时画面' : connecting ? '正在建立会话...' : '静默零开销态'}
+              </span>
+            </Space>
+            {connected && (
+              <Space size={4} wrap>
+                <Tag color="green" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
+                  {actualFps} fps
+                </Tag>
+                <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
+                  {screenSize.w}×{screenSize.h}
+                </Tag>
+              </Space>
+            )}
+          </div>
+
+          {/* 中央实时画布 */}
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              overflow: 'hidden',
+              paddingBlock: 4,
+            }}
+          >
             {!connected ? (
-              <div style={{ color: '#94a3b8', textAlign: 'center', padding: 32 }}>
-                <SettingOutlined style={{ fontSize: 36, marginBottom: 12 }} />
-                <div>点击「连接无障碍远程桌面」免 ADB 看屏与触控（支持 Android 11+ 免弹窗截屏）</div>
-                <div style={{ fontSize: 12, marginTop: 6 }}>
-                  支持左键单击、长按（&gt;0.5s）、拖拽滑动，以及右侧 UI 控件树精准定位点击
+              <div style={{ color: '#94a3b8', textAlign: 'center', padding: '16px 20px' }}>
+                <SettingOutlined style={{ fontSize: 32, marginBottom: 10 }} />
+                <div style={{ fontSize: 13, color: '#e2e8f0', marginBottom: 6 }}>
+                  免 ADB 无障碍看屏与触控（Android 11+ 免弹窗）
                 </div>
+                <div style={{ fontSize: 11.5, marginBottom: 14 }}>
+                  支持左键单击、长按(&gt;0.5s)、拖拽滑动，以及右侧 UI 控件树精准点击
+                </div>
+                <Button
+                  type="primary"
+                  icon={<PlayCircleOutlined />}
+                  loading={connecting}
+                  onClick={connect}
+                >
+                  连接无障碍远程桌面
+                </Button>
               </div>
             ) : (
               <canvas
@@ -509,7 +476,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
                 }}
                 style={{
                   maxWidth: '100%',
-                  maxHeight: '58dvh',
+                  maxHeight: '100%',
                   objectFit: 'contain',
                   cursor: 'crosshair',
                   borderRadius: 6,
@@ -518,29 +485,203 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
             )}
           </div>
 
-          <Space.Compact style={{ width: '100%', marginTop: 10 }}>
-            <Input
-              placeholder="向当前聚焦的安卓输入框写入文本（支持中文）..."
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              onPressEnter={sendTextInput}
-              disabled={!connected}
-            />
-            <Button type="primary" icon={<SendOutlined />} disabled={!connected} onClick={sendTextInput}>
-              发送文本
-            </Button>
-          </Space.Compact>
-        </Col>
+          <div
+            style={{
+              width: '100%',
+              textAlign: 'center',
+              fontSize: 11,
+              color: '#94a3b8',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            左键单击 / 长按(&gt;0.5s) / 拖拽滑动 · 右键返回
+          </div>
+        </div>
 
-        {/* 右侧：UI 控件树 Layout Inspector */}
-        <Col xs={24} lg={11}>
+        {/* 右侧：操控面板 + UI 控件树工作台 */}
+        <div
+          style={{
+            flex: isNarrowScreen ? 'none' : '1 1 56%',
+            minWidth: 0,
+            height: isNarrowScreen ? 'auto' : stageHeight,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          {/* 上半区：连接流控 + 物理导航键 + 快捷文本 */}
           <div
             style={{
               border: '1px solid #e2e8f0',
               borderRadius: 10,
-              padding: 12,
+              padding: '10px 12px',
               background: '#ffffff',
-              height: 'clamp(460px, 64dvh, 610px)',
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            {/* 会话连接与画质帧率 */}
+            <Space wrap size={6} style={{ width: '100%', justifyContent: 'space-between' }}>
+              <Space wrap size={6}>
+                {!connected ? (
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<PlayCircleOutlined />}
+                    loading={connecting}
+                    onClick={connect}
+                  >
+                    连接会话
+                  </Button>
+                ) : (
+                  <Tooltip title="断开后手机端自动恢复零开销静默态">
+                    <Button size="small" danger icon={<DisconnectOutlined />} onClick={disconnect}>
+                      断开会话
+                    </Button>
+                  </Tooltip>
+                )}
+
+                <Select
+                  size="small"
+                  style={{ width: 104 }}
+                  value={fpsSetting}
+                  onChange={(v) => {
+                    setFpsSetting(v);
+                    if (connected) {
+                      sendAction({
+                        type: 'acc_cmd',
+                        payload: { action: 'stream_config', fps: v, quality: qualitySetting, maxWidth: 720 },
+                      });
+                    }
+                  }}
+                  options={[
+                    { label: '2 FPS 省流', value: 2 },
+                    { label: '4 FPS 均衡', value: 4 },
+                    { label: '8 FPS 流畅', value: 8 },
+                    { label: '12 FPS 高刷', value: 12 },
+                  ]}
+                />
+
+                <Select
+                  size="small"
+                  style={{ width: 96 }}
+                  value={qualitySetting}
+                  onChange={(v) => {
+                    setQualitySetting(v);
+                    if (connected) {
+                      sendAction({
+                        type: 'acc_cmd',
+                        payload: { action: 'stream_config', fps: fpsSetting, quality: v, maxWidth: 720 },
+                      });
+                    }
+                  }}
+                  options={[
+                    { label: '画质 45%', value: 45 },
+                    { label: '画质 65%', value: 65 },
+                    { label: '画质 85%', value: 85 },
+                  ]}
+                />
+              </Space>
+
+              <Button
+                size="small"
+                icon={<WifiOutlined />}
+                disabled={!connected}
+                onClick={() => {
+                  sendAction({ type: 'acc_cmd', payload: { action: 'open_wireless_debug' } });
+                  message.info('已通知手机打开「开发者选项 / 无线调试」设置页');
+                }}
+              >
+                无线调试设置
+              </Button>
+            </Space>
+
+            {/* 物理导航与系统动作键 */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(74px, 1fr))',
+                gap: 6,
+              }}
+            >
+              <Button
+                size="small"
+                icon={<RollbackOutlined />}
+                disabled={!connected}
+                onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'back' } })}
+              >
+                返回
+              </Button>
+              <Button
+                size="small"
+                icon={<HomeOutlined />}
+                disabled={!connected}
+                onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'home' } })}
+              >
+                桌面
+              </Button>
+              <Button
+                size="small"
+                icon={<AppstoreOutlined />}
+                disabled={!connected}
+                onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'recents' } })}
+              >
+                多任务
+              </Button>
+              <Button
+                size="small"
+                icon={<BellOutlined />}
+                disabled={!connected}
+                onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'notifications' } })}
+              >
+                通知
+              </Button>
+              <Button
+                size="small"
+                icon={<LockOutlined />}
+                disabled={!connected}
+                onClick={() => sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'lock_screen' } })}
+              >
+                锁屏
+              </Button>
+            </div>
+
+            {/* 快捷文本输入（支持中文） */}
+            <Space.Compact style={{ width: '100%' }}>
+              <Input
+                size="small"
+                placeholder="向当前聚焦的安卓输入框写入文本（支持中文）..."
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                onPressEnter={sendTextInput}
+                disabled={!connected}
+              />
+              <Button
+                size="small"
+                type="primary"
+                icon={<SendOutlined />}
+                disabled={!connected}
+                onClick={sendTextInput}
+              >
+                发送文本
+              </Button>
+            </Space.Compact>
+          </div>
+
+          {/* 下半区：UI 控件树 Layout Inspector（自适应占满剩余高度） */}
+          <div
+            style={{
+              flex: 1,
+              minHeight: isNarrowScreen ? 300 : 0,
+              maxHeight: isNarrowScreen ? 420 : undefined,
+              border: '1px solid #e2e8f0',
+              borderRadius: 10,
+              padding: '10px 12px',
+              background: '#ffffff',
               display: 'flex',
               flexDirection: 'column',
             }}
@@ -552,12 +693,13 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
                 alignItems: 'center',
                 flexWrap: 'wrap',
                 gap: 8,
-                marginBottom: 10,
+                marginBottom: 8,
+                flexShrink: 0,
               }}
             >
-              <Space>
+              <Space size={6}>
                 <ApartmentOutlined style={{ color: '#1677ff' }} />
-                <b>UI 控件树 (Layout Inspector)</b>
+                <b style={{ fontSize: 13 }}>UI 控件树 (Layout Inspector)</b>
               </Space>
               <Space size={8}>
                 <span style={{ fontSize: 12, color: '#64748b' }}>红框高亮</span>
@@ -577,7 +719,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
             {selectedNode && (
               <Alert
                 type="info"
-                style={{ marginBottom: 10 }}
+                style={{ marginBottom: 8, padding: '6px 10px', flexShrink: 0 }}
                 message={
                   <div
                     style={{
@@ -585,19 +727,19 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       flexWrap: 'wrap',
-                      gap: 8,
+                      gap: 6,
                     }}
                   >
-                    <span className="pm-mono" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                    <span className="pm-mono" style={{ fontSize: 11.5, overflowWrap: 'anywhere' }}>
                       {selectedNode.viewId || selectedNode.className}
                     </span>
                     <Button size="small" type="primary" onClick={clickSelectedNode}>
-                      精准点击该节点
+                      精准点击
                     </Button>
                   </div>
                 }
                 description={
-                  <div style={{ fontSize: 12 }}>
+                  <div style={{ fontSize: 11.5, overflowWrap: 'anywhere' }}>
                     文本: {selectedNode.text || selectedNode.contentDesc || '-'} · 坐标:{' '}
                     {JSON.stringify(normalizeBounds(selectedNode.bounds))}
                   </div>
@@ -605,7 +747,15 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
               />
             )}
 
-            <div style={{ flex: 1, overflow: 'auto', borderTop: '1px solid #f1f5f9', paddingTop: 8 }}>
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                overflow: 'auto',
+                borderTop: '1px solid #f1f5f9',
+                paddingTop: 6,
+              }}
+            >
               {treeData.length > 0 ? (
                 <Tree
                   showLine
@@ -618,14 +768,15 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
                 />
               ) : (
                 <Empty
-                  style={{ marginTop: 80 }}
-                  description="连接会话后点击「拉取控件树」检视屏幕所有 UI 节点并精准操作"
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  style={{ marginBlock: 28 }}
+                  description="连接会话后点击「拉取控件树」检视屏幕 UI 节点并精准操作"
                 />
               )}
             </div>
           </div>
-        </Col>
-      </Row>
+        </div>
+      </div>
     </div>
   );
 };

@@ -115,34 +115,43 @@ const McmsIntegrationPage: React.FC = () => {
   };
 
   const logColumns: ProColumns<API.McmsSyncLog>[] = [
-    { title: 'ID', dataIndex: 'id', width: 70 },
+    { title: 'ID', dataIndex: 'id', width: 52 },
     {
       title: '触发方式',
       dataIndex: 'triggerType',
-      width: 105,
-      render: (_, r) => <Tag>{r.triggerType === 'manual' ? '手动触发' : '定时同步'}</Tag>,
+      width: 86,
+      render: (_, r) => (
+        <Tag style={{ marginInlineEnd: 0 }}>{r.triggerType === 'manual' ? '手动' : '定时'}</Tag>
+      ),
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 90,
+      width: 76,
       render: (_, r) =>
         r.status === 'success' ? (
-          <Tag color="green">成功</Tag>
+          <Tag color="green" style={{ marginInlineEnd: 0 }}>成功</Tag>
         ) : r.status === 'partial' ? (
-          <Tag color="orange">部分成功</Tag>
+          <Tag color="orange" style={{ marginInlineEnd: 0 }}>部分成功</Tag>
         ) : (
-          <Tag color="red">{r.status || '失败'}</Tag>
+          <Tag color="red" style={{ marginInlineEnd: 0 }}>{r.status || '失败'}</Tag>
         ),
     },
-    { title: '远端总数', dataIndex: 'totalRemote', width: 90 },
-    { title: '匹配', dataIndex: 'matchedCount', width: 75 },
-    { title: '更新', dataIndex: 'updatedCount', width: 75 },
-    { title: '回补', dataIndex: 'pushedBackCount', width: 75 },
-    { title: '未匹配', dataIndex: 'unmatchedCount', width: 80 },
-    { title: '耗时 (ms)', dataIndex: 'durationMs', width: 90 },
-    { title: '摘要', dataIndex: 'summary', width: 220, ellipsis: true },
-    { title: '同步时间', dataIndex: 'createdAt', width: 165, render: (_, r) => formatTime(r.createdAt) },
+    { title: '远端', dataIndex: 'totalRemote', width: 60 },
+    { title: '匹配', dataIndex: 'matchedCount', width: 56 },
+    { title: '更新', dataIndex: 'updatedCount', width: 56 },
+    { title: '回补', dataIndex: 'pushedBackCount', width: 56 },
+    { title: '未匹配', dataIndex: 'unmatchedCount', width: 68 },
+    { title: '耗时(ms)', dataIndex: 'durationMs', width: 84 },
+    { title: '摘要', dataIndex: 'summary', width: 165, ellipsis: true },
+    {
+      title: '同步时间',
+      dataIndex: 'createdAt',
+      width: 145,
+      render: (_, r) => (
+        <span style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{formatTime(r.createdAt)}</span>
+      ),
+    },
   ];
 
   return (
@@ -219,17 +228,23 @@ const McmsIntegrationPage: React.FC = () => {
               <Form.Item
                 name="secretKey"
                 label={
-                  <Space size={6}>
+                  <Space size={6} wrap>
                     <span>X-Secret-Key</span>
                     {hasSavedSecret && (
-                      <Tag color="green" icon={<CheckCircleOutlined />}>
-                        已保存（留空则保持不变）
+                      <Tag
+                        color="green"
+                        icon={<CheckCircleOutlined />}
+                        style={{ marginInlineEnd: 0, lineHeight: '18px' }}
+                      >
+                        已保存
                       </Tag>
                     )}
                   </Space>
                 }
               >
-                <Input.Password placeholder="输入新的 SecretKey 以覆盖" />
+                <Input.Password
+                  placeholder={hasSavedSecret ? '已保存（留空保持不变，输入新值以覆盖）' : '输入新的 SecretKey'}
+                />
               </Form.Item>
             </Col>
           </Row>
@@ -245,7 +260,8 @@ const McmsIntegrationPage: React.FC = () => {
         actionRef={logActionRef}
         rowKey="id"
         search={false}
-        scroll={{ x: 1160 }}
+        tableLayout="fixed"
+        scroll={{ x: 920 }}
         request={async (params) => {
           const res = await listMcmsSyncLogs({ page: params.current || 1, pageSize: params.pageSize || 15 });
           const items = Array.isArray(res) ? res : res?.list || [];

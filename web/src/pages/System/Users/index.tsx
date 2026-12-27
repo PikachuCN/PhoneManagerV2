@@ -1,14 +1,14 @@
-import { DeleteOutlined, EditOutlined, KeyOutlined, PlusOutlined } from '@ant-design/icons';
+import { PlusOutlined } from '@ant-design/icons';
 import {
-  ModalForm,
   PageContainer,
   ProFormSelect,
   ProFormText,
   ProTable,
 } from '@ant-design/pro-components';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { Button, Input, Modal, Popconfirm, Space, Tag, message } from 'antd';
+import { Button, Input, Modal, Popconfirm, Space, Tag, Tooltip, message } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
+import { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
 import {
   createUser,
   deleteUser,
@@ -44,20 +44,24 @@ const UsersPage: React.FC = () => {
   };
 
   const columns: ProColumns<API.CurrentUser>[] = [
-    { title: 'ID', dataIndex: 'id', width: 65 },
-    { title: '用户名', dataIndex: 'username', width: 140 },
-    { title: '姓名 / 昵称', dataIndex: 'displayName', width: 140 },
+    { title: 'ID', dataIndex: 'id', width: 48 },
+    { title: '用户名', dataIndex: 'username', width: 100, ellipsis: true },
+    { title: '姓名 / 昵称', dataIndex: 'displayName', width: 102, ellipsis: true },
     {
       title: '分配角色',
       dataIndex: 'roles',
-      width: 170,
+      width: 120,
       render: (_, r) => (
-        <Space size={4} wrap>
+        <Space size={[4, 4]} wrap>
           {(r.roles || []).map((role: any) => {
             const code = typeof role === 'string' ? role : role.code;
             const name = typeof role === 'string' ? role : role.name || role.code;
             return (
-              <Tag key={code} color={code === 'superadmin' || code === 'admin' ? 'purple' : 'blue'}>
+              <Tag
+                key={code}
+                color={code === 'superadmin' || code === 'admin' ? 'purple' : 'blue'}
+                style={{ marginInlineEnd: 0 }}
+              >
                 {name}
               </Tag>
             );
@@ -68,52 +72,83 @@ const UsersPage: React.FC = () => {
     {
       title: '状态',
       dataIndex: 'status',
-      width: 90,
-      render: (_, r) => (r.status === 1 ? <Tag color="green">正常</Tag> : <Tag>已禁用</Tag>),
+      width: 66,
+      render: (_, r) =>
+        r.status === 1 ? (
+          <Tag color="green" style={{ marginInlineEnd: 0 }}>
+            正常
+          </Tag>
+        ) : (
+          <Tag style={{ marginInlineEnd: 0 }}>已禁用</Tag>
+        ),
     },
     {
       title: '邮箱 / 手机',
-      width: 190,
+      width: 146,
       ellipsis: true,
-      render: (_, r) => [r.email, r.phone].filter(Boolean).join(' / ') || '-',
+      render: (_, r) => {
+        const contact = [r.email, r.phone].filter(Boolean).join(' / ') || '-';
+        return (
+          <Tooltip title={contact === '-' ? undefined : contact}>
+            <span
+              style={{
+                display: 'inline-block',
+                maxWidth: '100%',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                verticalAlign: 'bottom',
+              }}
+            >
+              {contact}
+            </span>
+          </Tooltip>
+        );
+      },
     },
-    { title: '最近登录', dataIndex: 'lastLoginAt', width: 165, render: (_, r) => formatTime(r.lastLoginAt) },
+    {
+      title: '最近登录',
+      dataIndex: 'lastLoginAt',
+      width: 150,
+      render: (_, r) => (
+        <span style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{formatTime(r.lastLoginAt)}</span>
+      ),
+    },
     {
       title: '操作',
       valueType: 'option',
-      width: 275,
-      fixed: 'right',
+      width: 164,
       render: (_, r) => [
-        <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
-          编辑
-        </Button>,
-        <Button
-          key="pwd"
-          type="link"
-          size="small"
-          icon={<KeyOutlined />}
-          onClick={() => {
-            setResetTarget(r);
-            setNewPwd('');
-          }}
-        >
-          重置密码
-        </Button>,
-        !r.isSuperAdmin && (
-          <Popconfirm
-            key="del"
-            title={`确认删除用户 ${r.username}？`}
-            onConfirm={async () => {
-              await deleteUser(r.id);
-              message.success('用户已删除');
-              actionRef.current?.reload();
+        <Space key="actions" size={4} style={{ whiteSpace: 'nowrap' }}>
+          <Button type="link" size="small" style={{ paddingInline: 3 }} onClick={() => openEdit(r)}>
+            编辑
+          </Button>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 3 }}
+            onClick={() => {
+              setResetTarget(r);
+              setNewPwd('');
             }}
           >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-              删除
-            </Button>
-          </Popconfirm>
-        ),
+            重置密码
+          </Button>
+          {!r.isSuperAdmin && (
+            <Popconfirm
+              title={`确认删除用户 ${r.username}？`}
+              onConfirm={async () => {
+                await deleteUser(r.id);
+                message.success('用户已删除');
+                actionRef.current?.reload();
+              }}
+            >
+              <Button type="link" size="small" danger style={{ paddingInline: 3 }}>
+                删除
+              </Button>
+            </Popconfirm>
+          )}
+        </Space>,
       ],
     },
   ];
@@ -124,7 +159,8 @@ const UsersPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         search={false}
-        scroll={{ x: 1260 }}
+        tableLayout="fixed"
+        scroll={{ x: 900 }}
         toolBarRender={() => [
           <Button
             key="add"
@@ -147,15 +183,15 @@ const UsersPage: React.FC = () => {
         pagination={{ defaultPageSize: 20 }}
       />
 
-      <ModalForm
+      <WorkspaceModalForm
         title={editing ? `编辑用户 — ${editing.username}` : '新建系统用户'}
         open={modalOpen}
         onOpenChange={setModalOpen}
         initialValues={editing || { status: 1 }}
         grid
         rowProps={{ gutter: 16 }}
-        width="min(640px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        defaultWidth="min(720px, 94vw)"
+        allowFullscreen
         onFinish={async (values) => {
           if (editing) {
             await updateUser(editing.id, values);
@@ -172,7 +208,7 @@ const UsersPage: React.FC = () => {
         <ProFormText
           name="username"
           label="登录用户名"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12 }}
           rules={[{ required: true }]}
           disabled={!!editing}
         />
@@ -180,22 +216,22 @@ const UsersPage: React.FC = () => {
           <ProFormText.Password
             name="password"
             label="初始密码"
-            colProps={{ span: 12 }}
+            colProps={{ xs: 24, sm: 12 }}
             rules={[{ required: true }, { min: 6, message: '至少 6 位' }]}
           />
         )}
-        <ProFormText name="displayName" label="姓名 / 显示名称" colProps={{ span: 12 }} />
+        <ProFormText name="displayName" label="姓名 / 显示名称" colProps={{ xs: 24, sm: 12 }} />
         <ProFormSelect
           name="status"
           label="账号状态"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12 }}
           options={[
             { label: '正常启用', value: 1 },
             { label: '禁用', value: 0 },
           ]}
         />
-        <ProFormText name="email" label="邮箱" colProps={{ span: 12 }} />
-        <ProFormText name="phone" label="手机号" colProps={{ span: 12 }} />
+        <ProFormText name="email" label="邮箱" colProps={{ xs: 24, sm: 12 }} />
+        <ProFormText name="phone" label="手机号" colProps={{ xs: 24, sm: 12 }} />
         <ProFormSelect
           name="roleIds"
           label="分配角色（多选）"
@@ -204,12 +240,13 @@ const UsersPage: React.FC = () => {
           rules={[{ required: true, message: '请至少选择一个角色' }]}
           options={roles.map((r) => ({ label: `${r.name} (${r.code})`, value: r.id }))}
         />
-      </ModalForm>
+      </WorkspaceModalForm>
 
       <Modal
         title={`重置密码 — ${resetTarget?.username || ''}`}
         open={!!resetTarget}
         width="min(480px, 94vw)"
+        centered
         onCancel={() => setResetTarget(null)}
         destroyOnClose
         onOk={async () => {

@@ -94,7 +94,7 @@ function normalizeChildren(
 
 const AdaptiveDescriptionsBase: React.FC<AdaptiveDescriptionsProps> = ({
   maxColumns = 3,
-  twoColMinWidth = 520,
+  twoColMinWidth = 580,
   threeColMinWidth = 940,
   className,
   items,

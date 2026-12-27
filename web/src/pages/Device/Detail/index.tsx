@@ -37,21 +37,28 @@ const DeviceDetailPage: React.FC = () => {
     <PageContainer
       onBack={() => history.push('/devices/list')}
       title={
-        <Space>
+        <Space size={8} wrap>
           <Badge status={device?.isOnline ? 'success' : 'default'} />
           <span>{device?.name || `设备 #${id}`}</span>
           {device?.isEnterpriseMode ? (
-            <Tag color="purple" icon={<SafetyCertificateOutlined />}>
+            <Tag color="purple" icon={<SafetyCertificateOutlined />} style={{ marginInlineEnd: 0 }}>
               企业专机 (Device Owner)
             </Tag>
           ) : (
-            <Tag>标准托管模式</Tag>
+            <Tag style={{ marginInlineEnd: 0 }}>标准托管模式</Tag>
           )}
-          {device?.cellularReady && <Tag color="cyan">4G/5G 代理就绪</Tag>}
+          {device?.cellularReady && (
+            <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+              4G/5G 代理就绪
+            </Tag>
+          )}
         </Space>
       }
       subTitle={
-        <span className="pm-mono">
+        <span
+          className="pm-mono"
+          style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+        >
           UUID: {device?.deviceUuid || '-'} · 最近心跳: {formatRelativeTime(device?.lastHeartbeatAt)}
         </span>
       }

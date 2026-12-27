@@ -76,7 +76,7 @@ const ShellView: React.FC<Props> = ({ adb }) => {
         </Space>
       </div>
 
-      <div className="pm-terminal" style={{ height: 420 }}>
+      <div className="pm-terminal" style={{ height: 'clamp(300px, 54dvh, 520px)' }}>
         {output || '就绪，等待执行 Shell 命令...'}
       </div>
 

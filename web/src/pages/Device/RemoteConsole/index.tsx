@@ -18,14 +18,27 @@ const RemoteConsolePage: React.FC = () => {
     <PageContainer
       onBack={() => history.push('/devices/list')}
       title={
-        <Space>
+        <Space size={8} wrap>
           <Badge status={device?.isOnline ? 'success' : 'error'} />
           <span>双通道远程控制台 — {device?.name || `设备 #${id}`}</span>
-          {device?.isEnterpriseMode && <Tag color="purple">企业专机 (DO)</Tag>}
-          {device?.accessibilityEnabled && <Tag color="green">无障碍就绪</Tag>}
+          {device?.isEnterpriseMode && (
+            <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+              企业专机 (DO)
+            </Tag>
+          )}
+          {device?.accessibilityEnabled && (
+            <Tag color="green" style={{ marginInlineEnd: 0 }}>
+              无障碍就绪
+            </Tag>
+          )}
         </Space>
       }
-      subTitle="通道一：反向隧道 WebADB / Scrcpy 60fps 投屏与 Shell；通道二：免 ADB 无障碍看屏触控与 UI 控件树"
+      subTitle={
+        <span style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+          {device?.deviceUuid ? <span className="pm-mono">UUID: {device.deviceUuid} · </span> : null}
+          通道一：反向隧道 WebADB / Scrcpy 60fps 投屏与 Shell；通道二：免 ADB 无障碍看屏触控与 UI 控件树
+        </span>
+      }
       extra={[
         <Button key="detail" onClick={() => setDetailOpen(true)}>
           查看设备详情

@@ -1,17 +1,33 @@
 import {
   AppstoreOutlined,
-  ExclamationCircleOutlined,
   HomeOutlined,
   PlayCircleOutlined,
   RetweetOutlined,
   RollbackOutlined,
+  SendOutlined,
   SettingOutlined,
   SoundOutlined,
   StopOutlined,
 } from '@ant-design/icons';
 import type { Adb } from '@yume-chan/adb';
-import { Alert, Button, Popover, Progress, Slider, Space, Spin, Tag, Tooltip, message } from 'antd';
+import {
+  Alert,
+  Badge,
+  Button,
+  Divider,
+  Input,
+  Popover,
+  Progress,
+  Slider,
+  Space,
+  Spin,
+  Tag,
+  Tooltip,
+  Typography,
+  message,
+} from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   KeyCode,
   MotionAction,
@@ -25,6 +41,7 @@ interface Props {
 }
 
 const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
+  const { isNarrowScreen } = useResponsiveLayout();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const handleRef = useRef<ScrcpyClientHandle | null>(null);
   const mouseDownRef = useRef(false);
@@ -38,6 +55,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
   const [controlEnabled, setControlEnabled] = useState(true);
   const [canvasKey, setCanvasKey] = useState(0);
   const [fps, setFps] = useState(0);
+  const [quickText, setQuickText] = useState('');
 
   const [maxSize, setMaxSize] = useState(1080);
   const [maxFps, setMaxFps] = useState(60);
@@ -193,10 +211,25 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
     }
   };
 
-  const settingsPanel = (
-    <div style={{ width: 260 }}>
-      <div style={{ marginBottom: 12 }}>
-        <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>最大分辨率 (px)</div>
+  const handleSendQuickText = async () => {
+    const h = handleRef.current;
+    if (!h || !quickText.trim()) return;
+    try {
+      await h.injectText(quickText);
+      setQuickText('');
+      message.success('已发送文本到设备');
+    } catch {
+      message.error('文本注入失败（部分字符需在手机端切换英文输入法或改用无障碍通道输入）');
+    }
+  };
+
+  const qualitySliders = (
+    <div style={{ width: '100%' }}>
+      <div style={{ marginBottom: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#64748b' }}>
+          <span>最大分辨率</span>
+          <span className="pm-mono">{maxSize}px</span>
+        </div>
         <Slider
           min={480}
           max={1920}
@@ -205,10 +238,14 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
           onChange={setMaxSize}
           marks={{ 480: '480', 720: '720', 1080: '1080', 1920: '1920' }}
           disabled={running}
+          style={{ margin: '6px 6px 14px' }}
         />
       </div>
-      <div style={{ marginBottom: 12 }}>
-        <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>最大帧率 (FPS)</div>
+      <div style={{ marginBottom: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#64748b' }}>
+          <span>最大帧率</span>
+          <span className="pm-mono">{maxFps} FPS</span>
+        </div>
         <Slider
           min={15}
           max={60}
@@ -217,10 +254,14 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
           onChange={setMaxFps}
           marks={{ 15: '15', 30: '30', 60: '60' }}
           disabled={running}
+          style={{ margin: '6px 6px 14px' }}
         />
       </div>
       <div>
-        <div style={{ fontSize: 12, color: '#64748b', marginBottom: 4 }}>视频码率 (Mbps)</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#64748b' }}>
+          <span>视频码率</span>
+          <span className="pm-mono">{bitrateMbps} Mbps</span>
+        </div>
         <Slider
           min={1}
           max={12}
@@ -229,125 +270,355 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
           onChange={setBitrateMbps}
           marks={{ 1: '1', 4: '4', 8: '8', 12: '12' }}
           disabled={running}
+          style={{ margin: '6px 6px 10px' }}
         />
       </div>
     </div>
   );
 
+  const settingsPopoverContent = (
+    <div style={{ width: 'min(260px, 80vw)', maxWidth: 'min(280px, 86vw)' }}>{qualitySliders}</div>
+  );
+
+  const stageHeight = isNarrowScreen
+    ? 'clamp(320px, 50dvh, 480px)'
+    : 'clamp(360px, 64dvh, 660px)';
+
   return (
-    <div>
-      <Space wrap style={{ marginBottom: 12 }}>
-        {!running ? (
-          <Button type="primary" icon={<PlayCircleOutlined />} loading={starting} onClick={start}>
-            {starting
-              ? pushProgress < 100
-                ? `推送 Scrcpy Server (${pushProgress}%)`
-                : '建立 H.264 视频流...'
-              : '启动 60fps 实时投屏'}
-          </Button>
-        ) : (
-          <>
-            <Button danger icon={<StopOutlined />} onClick={stop}>
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: isNarrowScreen ? 'column' : 'row',
+        gap: 12,
+        alignItems: 'stretch',
+      }}
+    >
+      {/* 左侧（宽屏）/ 上方（窄屏）：竖屏手机画布舞台 */}
+      <div
+        className="pm-remote-stage"
+        style={{
+          flex: isNarrowScreen ? 'none' : '1 1 0',
+          minWidth: 0,
+          height: stageHeight,
+          padding: '10px 10px 8px',
+          flexDirection: 'column',
+          justifyContent: 'space-between',
+        }}
+      >
+        {/* 顶部悬浮实时状态条 */}
+        <div
+          style={{
+            width: '100%',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 6,
+            minHeight: 22,
+          }}
+        >
+          <Space size={4} wrap>
+            <Badge status={running ? 'processing' : 'default'} />
+            <span style={{ color: '#cbd5e1', fontSize: 11.5 }}>
+              {running ? 'Scrcpy H.264 实时流' : starting ? '正在初始化投屏...' : '待机'}
+            </span>
+          </Space>
+          {running && (
+            <Space size={4} wrap>
+              <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
+                {deviceSize.w}×{deviceSize.h}
+              </Tag>
+              <Tag color="green" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
+                {fps} fps
+              </Tag>
+              {decoderName && (
+                <Tag color="purple" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
+                  {decoderName}
+                </Tag>
+              )}
+            </Space>
+          )}
+        </div>
+
+        {/* 中央画布区 */}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            width: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            overflow: 'hidden',
+            paddingBlock: 4,
+          }}
+        >
+          {!running && !starting && (
+            <div style={{ textAlign: 'center', padding: 16 }}>
+              <div style={{ color: '#94a3b8', fontSize: 13, marginBottom: 12 }}>
+                点击启动 60fps H.264 低延迟实时投屏与触控
+              </div>
+              <Button type="primary" icon={<PlayCircleOutlined />} onClick={start}>
+                启动 60fps 实时投屏
+              </Button>
+            </div>
+          )}
+          {starting && (
+            <Spin
+              size="large"
+              tip={
+                pushProgress < 100
+                  ? `推送 scrcpy-server (${pushProgress}%)`
+                  : '初始化解码器...'
+              }
+            />
+          )}
+          <canvas
+            key={canvasKey}
+            ref={canvasRef}
+            tabIndex={0}
+            onMouseDown={onMouseDown}
+            onMouseMove={onMouseMove}
+            onMouseUp={onMouseUp}
+            onMouseLeave={onMouseUp}
+            onContextMenu={onContextMenu}
+            onKeyDown={onKeyDown}
+            style={{
+              display: running ? 'block' : 'none',
+              maxWidth: '100%',
+              maxHeight: '100%',
+              objectFit: 'contain',
+              cursor: 'crosshair',
+              outline: 'none',
+              borderRadius: 6,
+            }}
+          />
+        </div>
+
+        {/* 底部精简交互提示条（替代占高的大号 Alert） */}
+        <div
+          style={{
+            width: '100%',
+            textAlign: 'center',
+            fontSize: 11,
+            color: '#94a3b8',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          左键点按/拖拽 = 触控滑动 · 右键 = 返回 · 点击画布支持键盘直接输入
+        </div>
+      </div>
+
+      {/* 右侧（宽屏）/ 下方（窄屏）：操控与参数工作台 */}
+      <div
+        style={{
+          flex: isNarrowScreen ? 'none' : '0 0 clamp(276px, 30%, 340px)',
+          minWidth: 0,
+          maxHeight: isNarrowScreen ? undefined : stageHeight,
+          overflowY: isNarrowScreen ? undefined : 'auto',
+          border: '1px solid #e2e8f0',
+          borderRadius: 10,
+          padding: 12,
+          background: '#ffffff',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 10,
+        }}
+      >
+        {/* 投屏开关 + 快捷参数弹窗入口 */}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {!running ? (
+            <Button
+              type="primary"
+              block
+              icon={<PlayCircleOutlined />}
+              loading={starting}
+              onClick={start}
+            >
+              {starting
+                ? pushProgress < 100
+                  ? `推送服务 (${pushProgress}%)`
+                  : '建立视频流...'
+                : '启动 60fps 实时投屏'}
+            </Button>
+          ) : (
+            <Button danger block icon={<StopOutlined />} onClick={stop}>
               停止投屏
             </Button>
+          )}
+          <Popover
+            content={settingsPopoverContent}
+            title="Scrcpy 画质参数"
+            trigger="click"
+            placement={isNarrowScreen ? 'bottomRight' : 'leftTop'}
+            overlayInnerStyle={{ maxWidth: 'min(280px, 86vw)' }}
+          >
+            <Tooltip title="画质与码率参数">
+              <Button icon={<SettingOutlined />} />
+            </Tooltip>
+          </Popover>
+        </div>
+
+        {starting && pushProgress > 0 && pushProgress < 100 && (
+          <Progress percent={pushProgress} size="small" style={{ margin: 0 }} />
+        )}
+
+        {err && (
+          <Alert
+            type="error"
+            showIcon
+            closable
+            message="Scrcpy 投屏失败"
+            description={
+              <div
+                style={{
+                  whiteSpace: 'pre-wrap',
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                  maxHeight: 120,
+                  overflowY: 'auto',
+                  overflowWrap: 'anywhere',
+                }}
+              >
+                {err}
+              </div>
+            }
+            onClose={() => setErr('')}
+          />
+        )}
+
+        {running && !controlEnabled && (
+          <Alert
+            type="warning"
+            showIcon
+            message="只读看屏模式"
+            description="手机拒绝了 ADB 触控注入，请在开发者选项开启「USB 调试（安全设置）」或「禁止权限监控」后重连。"
+          />
+        )}
+
+        {/* 物理导航与快捷按键 */}
+        <div>
+          <Typography.Text
+            type="secondary"
+            style={{ fontSize: 12, display: 'block', marginBottom: 6 }}
+          >
+            物理导航与控制键
+          </Typography.Text>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+              gap: 6,
+            }}
+          >
             <Tooltip title="返回（画布内右键也可返回）">
-              <Button icon={<RollbackOutlined />} onClick={() => handleRef.current?.back()}>
+              <Button
+                size="small"
+                disabled={!running}
+                icon={<RollbackOutlined />}
+                onClick={() => handleRef.current?.back()}
+              >
                 返回
               </Button>
             </Tooltip>
-            <Button icon={<HomeOutlined />} onClick={() => handleRef.current?.home()}>
+            <Button
+              size="small"
+              disabled={!running}
+              icon={<HomeOutlined />}
+              onClick={() => handleRef.current?.home()}
+            >
               桌面
             </Button>
-            <Button icon={<AppstoreOutlined />} onClick={() => handleRef.current?.appSwitch()}>
-              最近任务
+            <Button
+              size="small"
+              disabled={!running}
+              icon={<AppstoreOutlined />}
+              onClick={() => handleRef.current?.appSwitch()}
+            >
+              多任务
             </Button>
-            <Button icon={<SoundOutlined />} onClick={() => handleRef.current?.volumeUp()}>
+            <Button
+              size="small"
+              disabled={!running}
+              icon={<SoundOutlined />}
+              onClick={() => handleRef.current?.volumeUp()}
+            >
               音量+
             </Button>
-            <Button icon={<SoundOutlined />} onClick={() => handleRef.current?.volumeDown()}>
+            <Button
+              size="small"
+              disabled={!running}
+              icon={<SoundOutlined />}
+              onClick={() => handleRef.current?.volumeDown()}
+            >
               音量-
             </Button>
-            <Button icon={<RetweetOutlined />} onClick={() => handleRef.current?.rotate()}>
+            <Button
+              size="small"
+              disabled={!running}
+              icon={<RetweetOutlined />}
+              onClick={() => handleRef.current?.rotate()}
+            >
               旋转
             </Button>
-          </>
-        )}
-        <Popover content={settingsPanel} title="Scrcpy 画质参数" trigger="click" placement="bottomLeft">
-          <Button icon={<SettingOutlined />}>画质参数</Button>
-        </Popover>
-        {running && (
-          <>
-            <Tag color="blue">
-              {deviceSize.w}×{deviceSize.h}
-            </Tag>
-            <Tag color="green">{fps} fps</Tag>
-            {decoderName && <Tag color="purple">{decoderName}</Tag>}
-          </>
-        )}
-      </Space>
-
-      {err && (
-        <Alert
-          type="error"
-          showIcon
-          closable
-          style={{ marginBottom: 12 }}
-          message="Scrcpy 投屏失败"
-          description={<div style={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: 12 }}>{err}</div>}
-          onClose={() => setErr('')}
-        />
-      )}
-
-      {running && !controlEnabled && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 12 }}
-          message="当前处于只读看屏模式（手机拒绝了 ADB 触控注入权限）"
-          description="如需鼠标/键盘远程操控，请在手机「开发者选项」中开启「USB 调试（安全设置）」（小米/HyperOS）或「禁止权限监控」（OPPO/Realme），然后重新启动投屏。"
-        />
-      )}
-
-      {starting && pushProgress > 0 && pushProgress < 100 && (
-        <div style={{ marginBottom: 12 }}>
-          <Progress percent={pushProgress} size="small" />
+          </div>
         </div>
-      )}
 
-      <Alert
-        type="info"
-        showIcon
-        icon={<ExclamationCircleOutlined />}
-        style={{ marginBottom: 12 }}
-        message="鼠标左键点击/拖拽 = 触控与滑动 · 鼠标右键 = 返回 · 点击画布后支持键盘直接输入"
-      />
+        {/* 快捷文本注入 */}
+        <div>
+          <Typography.Text
+            type="secondary"
+            style={{ fontSize: 12, display: 'block', marginBottom: 6 }}
+          >
+            快捷文本输入
+          </Typography.Text>
+          <Space.Compact style={{ width: '100%' }}>
+            <Input
+              size="small"
+              placeholder="输入文本并回车发送..."
+              value={quickText}
+              onChange={(e) => setQuickText(e.target.value)}
+              onPressEnter={handleSendQuickText}
+              disabled={!running || !controlEnabled}
+            />
+            <Button
+              size="small"
+              type="primary"
+              icon={<SendOutlined />}
+              disabled={!running || !controlEnabled}
+              onClick={handleSendQuickText}
+            >
+              发送
+            </Button>
+          </Space.Compact>
+        </div>
 
-      <div className="pm-remote-stage" style={{ minHeight: 'clamp(360px, 50dvh, 520px)' }}>
-        {!running && !starting && (
-          <div style={{ color: '#94a3b8', fontSize: 14 }}>点击「启动 60fps 实时投屏」开启 H.264 画面操控</div>
+        {/* 宽屏下直接展开内联画质滑块，一屏直调无需二次弹窗 */}
+        {!isNarrowScreen && (
+          <>
+            <Divider style={{ margin: '2px 0' }} />
+            <div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 6,
+                }}
+              >
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  画质与帧率控制
+                </Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                  {running ? '停止后可调' : '启动前生效'}
+                </Typography.Text>
+              </div>
+              {qualitySliders}
+            </div>
+          </>
         )}
-        {starting && (
-          <Spin size="large" tip={pushProgress < 100 ? `推送 scrcpy-server (${pushProgress}%)` : '初始化解码器...'} />
-        )}
-        <canvas
-          key={canvasKey}
-          ref={canvasRef}
-          tabIndex={0}
-          onMouseDown={onMouseDown}
-          onMouseMove={onMouseMove}
-          onMouseUp={onMouseUp}
-          onMouseLeave={onMouseUp}
-          onContextMenu={onContextMenu}
-          onKeyDown={onKeyDown}
-          style={{
-            display: running ? 'block' : 'none',
-            maxWidth: '100%',
-            maxHeight: '62dvh',
-            objectFit: 'contain',
-            cursor: 'crosshair',
-            outline: 'none',
-          }}
-        />
       </div>
     </div>
   );

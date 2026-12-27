@@ -1,6 +1,5 @@
 import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
 import {
-  ModalForm,
   PageContainer,
   ProFormDigit,
   ProFormSelect,
@@ -10,8 +9,9 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { Button, Popconfirm, Space, Tag, message } from 'antd';
+import { Button, Popconfirm, Space, Tag, Tooltip, message } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
+import { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
   createProxyAccount,
@@ -21,6 +21,12 @@ import {
   updateProxyAccount,
 } from '@/services/proxy';
 import { formatBytes, formatTime } from '@/utils/format';
+
+const NETWORK_POLICY_META: Record<string, { label: string; color: string }> = {
+  cellular_strict: { label: '严格 4G/5G', color: 'purple' },
+  cellular_preferred: { label: '优先 4G/5G', color: 'blue' },
+  system_default: { label: '跟随系统', color: 'default' },
+};
 
 function parseGroupIds(raw: string | number[] | undefined): number[] {
   if (!raw) return [];
@@ -60,28 +66,53 @@ const ProxyAccountsPage: React.FC = () => {
     {
       title: '账号用户名',
       dataIndex: 'username',
-      width: 150,
-      fixed: 'left',
-      render: (v) => <b className="pm-mono pm-nowrap-code">{String(v)}</b>,
+      width: 94,
+      ellipsis: { showTitle: false },
+      render: (_, r) => (
+        <Tooltip title={r.username}>
+          <b
+            className="pm-mono"
+            style={{
+              display: 'block',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {r.username}
+          </b>
+        </Tooltip>
+      ),
     },
     {
       title: '状态',
       dataIndex: 'enabled',
-      width: 85,
-      render: (_, r) => (r.enabled ? <Tag color="green">启用</Tag> : <Tag>禁用</Tag>),
+      width: 60,
+      render: (_, r) =>
+        r.enabled ? (
+          <Tag color="green" style={{ marginInlineEnd: 0 }}>
+            启用
+          </Tag>
+        ) : (
+          <Tag style={{ marginInlineEnd: 0 }}>禁用</Tag>
+        ),
     },
     {
-      title: '授权设备分组',
+      title: '授权分组',
       dataIndex: 'groupIds',
-      width: 200,
+      width: 90,
       render: (_, r) => {
         const gids = parseGroupIds(r.groupIds);
         return gids.length === 0 ? (
-          <Tag color="blue">全部设备</Tag>
+          <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+            全部设备
+          </Tag>
         ) : (
           <Space size={4} wrap>
             {gids.map((gid) => (
-              <Tag key={gid}>{groupNameMap.get(gid) || `分组 #${gid}`}</Tag>
+              <Tag key={gid} style={{ marginInlineEnd: 0 }}>
+                {groupNameMap.get(gid) || `分组 #${gid}`}
+              </Tag>
             ))}
           </Space>
         );
@@ -90,60 +121,136 @@ const ProxyAccountsPage: React.FC = () => {
     {
       title: '出网策略',
       dataIndex: 'networkPolicy',
-      width: 150,
-      render: (v) => <Tag color="purple">{String(v || 'cellular_strict')}</Tag>,
+      width: 98,
+      render: (_, r) => {
+        const key = String(r.networkPolicy || 'cellular_strict');
+        const meta = NETWORK_POLICY_META[key] || { label: key, color: 'purple' };
+        return (
+          <Tooltip title={key}>
+            <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>
+              {meta.label}
+            </Tag>
+          </Tooltip>
+        );
+      },
     },
     {
       title: 'IP 白名单',
       dataIndex: 'ipWhitelist',
-      width: 150,
-      ellipsis: true,
-      render: (_, r) => r.ipWhitelist || <Tag>不限制</Tag>,
+      width: 86,
+      ellipsis: { showTitle: false },
+      render: (_, r) =>
+        r.ipWhitelist ? (
+          <Tooltip title={r.ipWhitelist}>
+            <span
+              className="pm-mono"
+              style={{
+                display: 'block',
+                fontSize: 12,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {r.ipWhitelist}
+            </span>
+          </Tooltip>
+        ) : (
+          <Tag style={{ marginInlineEnd: 0 }}>不限制</Tag>
+        ),
     },
     {
       title: '并发 / 日配额',
-      width: 150,
+      width: 104,
       render: (_, r) => (
-        <span style={{ fontSize: 12 }}>
-          并发 {r.maxConcurrency || '不限'} / 日限{' '}
-          {r.dailyTrafficQuotaMb ? `${r.dailyTrafficQuotaMb} MB` : '不限'}
-        </span>
+        <div style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+          <div>并发: {r.maxConcurrency || '不限'}</div>
+          <div style={{ color: '#64748b', fontSize: 11 }}>
+            日限: {r.dailyTrafficQuotaMb ? `${r.dailyTrafficQuotaMb} MB` : '不限'}
+          </div>
+        </div>
       ),
     },
     {
-      title: '累计流量 / 活跃',
-      width: 150,
+      title: '流量 / 活跃',
+      width: 92,
       render: (_, r) => (
-        <span style={{ fontSize: 12 }}>
-          {formatBytes((r.totalTxBytes || 0) + (r.totalRxBytes || 0))} · 并发 {r.activeConns ?? 0}
-        </span>
+        <div style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+          <div>{formatBytes((r.totalTxBytes || 0) + (r.totalRxBytes || 0))}</div>
+          <div style={{ color: '#64748b', fontSize: 11 }}>活跃: {r.activeConns ?? 0}</div>
+        </div>
       ),
     },
-    { title: '备注', dataIndex: 'remark', width: 160, ellipsis: true },
-    { title: '创建时间', dataIndex: 'createdAt', width: 165, render: (_, r) => formatTime(r.createdAt) },
+    {
+      title: '备注',
+      dataIndex: 'remark',
+      width: 68,
+      ellipsis: { showTitle: false },
+      render: (_, r) =>
+        r.remark ? (
+          <Tooltip title={r.remark}>
+            <span
+              style={{
+                display: 'block',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {r.remark}
+            </span>
+          </Tooltip>
+        ) : (
+          '-'
+        ),
+    },
+    {
+      title: '创建时间',
+      dataIndex: 'createdAt',
+      width: 92,
+      render: (_, r) => (
+        <div className="pm-mono" style={{ fontSize: 12, lineHeight: 1.35, whiteSpace: 'nowrap' }}>
+          <div>{formatTime(r.createdAt, 'YYYY-MM-DD')}</div>
+          <div style={{ color: '#64748b', fontSize: 11 }}>
+            {formatTime(r.createdAt, 'HH:mm:ss')}
+          </div>
+        </div>
+      ),
+    },
     {
       title: '操作',
-      valueType: 'option',
-      width: 140,
-      fixed: 'right',
-      render: (_, r) => [
-        <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
-          编辑
-        </Button>,
-        <Popconfirm
-          key="del"
-          title={`确认删除代理账号 ${r.username}？`}
-          onConfirm={async () => {
-            await deleteProxyAccount(r.id);
-            message.success('代理账号已删除');
-            actionRef.current?.reload();
-          }}
-        >
-          <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-            删除
+      width: 136,
+      render: (_, r) => (
+        <Space size={2} wrap={false}>
+          <Button
+            type="link"
+            size="small"
+            style={{ padding: '0 2px', fontSize: 13 }}
+            icon={<EditOutlined />}
+            onClick={() => openEdit(r)}
+          >
+            编辑
           </Button>
-        </Popconfirm>,
-      ],
+          <Popconfirm
+            title={`确认删除代理账号 ${r.username}？`}
+            onConfirm={async () => {
+              await deleteProxyAccount(r.id);
+              message.success('代理账号已删除');
+              actionRef.current?.reload();
+            }}
+          >
+            <Button
+              type="link"
+              size="small"
+              danger
+              style={{ padding: '0 2px', fontSize: 13 }}
+              icon={<DeleteOutlined />}
+            >
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
+      ),
     },
   ];
 
@@ -155,8 +262,10 @@ const ProxyAccountsPage: React.FC = () => {
       <ProTable<API.ProxyAccount>
         actionRef={actionRef}
         rowKey="id"
+        size="small"
+        tableLayout="fixed"
         search={false}
-        scroll={{ x: 1520 }}
+        scroll={{ x: 920 }}
         toolBarRender={() => [
           <Button
             key="add"
@@ -178,7 +287,7 @@ const ProxyAccountsPage: React.FC = () => {
         pagination={false}
       />
 
-      <ModalForm
+      <WorkspaceModalForm
         title={editing ? `编辑代理账号 — ${editing.username}` : '新建 SOCKS5 代理账号'}
         open={modalOpen}
         onOpenChange={setModalOpen}
@@ -193,8 +302,8 @@ const ProxyAccountsPage: React.FC = () => {
         }
         grid
         rowProps={{ gutter: 16 }}
-        width="min(680px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        defaultWidth="min(780px, 94vw)"
+        allowFullscreen
         onFinish={async (values) => {
           if (editing) {
             await updateProxyAccount(editing.id, values);
@@ -211,27 +320,27 @@ const ProxyAccountsPage: React.FC = () => {
         <ProFormText
           name="username"
           label="用户名"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12 }}
           rules={[{ required: true, message: '请输入用户名' }]}
           disabled={!!editing}
         />
         <ProFormText.Password
           name="password"
           label={editing ? '新密码（留空不修改）' : '密码'}
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12 }}
           rules={editing ? [] : [{ required: true, message: '请输入密码' }]}
         />
         <ProFormSelect
           name="groupIds"
           label="授权可路由设备分组（留空表示全部）"
-          colProps={{ span: 16 }}
+          colProps={{ xs: 24, sm: 12, md: 16 }}
           mode="multiple"
           options={groups.map((g) => ({ label: `${g.name} (${g.code})`, value: g.id }))}
         />
         <ProFormSelect
           name="networkPolicy"
           label="默认出网策略"
-          colProps={{ span: 8 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
           options={[
             { label: '严格 4G/5G', value: 'cellular_strict' },
             { label: '优先 4G/5G', value: 'cellular_preferred' },
@@ -241,14 +350,35 @@ const ProxyAccountsPage: React.FC = () => {
         <ProFormText
           name="ipWhitelist"
           label="来源 IP 白名单 (逗号分隔 CIDR/IP)"
-          colProps={{ span: 12 }}
+          colProps={{ span: 24 }}
           placeholder="如: 192.168.1.10,10.0.0.0/24"
         />
-        <ProFormDigit name="maxConcurrency" label="最大并发数" colProps={{ span: 6 }} min={1} />
-        <ProFormDigit name="dailyTrafficQuotaMb" label="日流量配额 (MB)" colProps={{ span: 6 }} min={0} />
-        <ProFormSwitch name="enabled" label="启用账号" colProps={{ span: 6 }} />
-        <ProFormTextArea name="remark" label="备注说明" colProps={{ span: 18 }} />
-      </ModalForm>
+        <ProFormDigit
+          name="maxConcurrency"
+          label="最大并发数"
+          colProps={{ xs: 24, sm: 12, md: 8 }}
+          min={1}
+          fieldProps={{ style: { width: '100%' } }}
+        />
+        <ProFormDigit
+          name="dailyTrafficQuotaMb"
+          label="日流量配额 (MB)"
+          colProps={{ xs: 24, sm: 12, md: 8 }}
+          min={0}
+          fieldProps={{ style: { width: '100%' } }}
+        />
+        <ProFormSwitch
+          name="enabled"
+          label="启用账号"
+          colProps={{ xs: 24, sm: 12, md: 8 }}
+        />
+        <ProFormTextArea
+          name="remark"
+          label="备注说明"
+          colProps={{ span: 24 }}
+          fieldProps={{ rows: 3 }}
+        />
+      </WorkspaceModalForm>
     </PageContainer>
   );
 };

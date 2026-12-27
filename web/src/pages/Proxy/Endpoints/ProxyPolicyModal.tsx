@@ -1,15 +1,15 @@
 import { CopyOutlined, RetweetOutlined } from '@ant-design/icons';
 import type { ProFormInstance } from '@ant-design/pro-components';
 import {
-  ModalForm,
   ProFormCheckbox,
   ProFormDependency,
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
 } from '@ant-design/pro-components';
-import { Alert, Button, Space, Tooltip, message } from 'antd';
+import { Alert, Button, Col, Space, Tooltip, message } from 'antd';
 import React, { useRef } from 'react';
+import { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
 import { getProxyPolicy, updateProxyPolicy } from '@/services/proxy';
 import { copyText } from '@/utils/format';
 import {
@@ -35,15 +35,15 @@ const ProxyPolicyModal: React.FC<ProxyPolicyModalProps> = ({
   const formRef = useRef<ProFormInstance>();
 
   return (
-    <ModalForm
+    <WorkspaceModalForm
       title="全局专属端口接入与自动分配策略"
       open={open}
       onOpenChange={onOpenChange}
       formRef={formRef}
       grid
       rowProps={{ gutter: 16 }}
-      width="min(700px, 95vw)"
-      modalProps={{ destroyOnClose: true }}
+      defaultWidth="min(820px, 94vw)"
+      allowFullscreen
       request={async () => {
         const remote = await getProxyPolicy().catch(() => initialPolicy || null);
         return {
@@ -73,25 +73,25 @@ const ProxyPolicyModal: React.FC<ProxyPolicyModalProps> = ({
         name="autoAssignOnConnect"
         label="新机注册 / 隧道上线自动生成固定端口"
         tooltip="开启后按 10000 + 设备ID（如 :10001、:10002）自动分配固定专属端口，断线重连永久保持不变"
-        colProps={{ span: 12 }}
+        colProps={{ xs: 24, sm: 12 }}
       />
       <ProFormSwitch
         name="defaultEnabled"
         label="自动分配后立即启动监听"
-        colProps={{ span: 12 }}
+        colProps={{ xs: 24, sm: 12 }}
       />
 
       <ProFormSelect
         name="authMode"
         label="默认接入鉴权模式"
-        colProps={{ span: 12 }}
+        colProps={{ xs: 24, sm: 12 }}
         options={GLOBAL_AUTH_MODE_OPTIONS}
         rules={[{ required: true, message: '请选择默认接入鉴权模式' }]}
       />
       <ProFormSelect
         name="defaultNetPolicy"
         label="默认手机蜂窝出网策略"
-        colProps={{ span: 12 }}
+        colProps={{ xs: 24, sm: 12 }}
         options={NETWORK_POLICY_OPTIONS}
         rules={[{ required: true, message: '请选择默认出网策略' }]}
       />
@@ -102,18 +102,18 @@ const ProxyPolicyModal: React.FC<ProxyPolicyModalProps> = ({
           const needsUnifiedCred = authMode === 'lan_no_auth' || authMode === 'unified_auth';
           return (
             <>
-              <div style={{ width: '100%', padding: '0 8px', marginBottom: 14 }}>
+              <Col span={24} style={{ marginBottom: 14 }}>
                 <Alert
                   type={authMode === 'no_auth' ? 'warning' : 'info'}
                   showIcon
                   message={`当前策略说明：${meta.label}`}
                   description={meta.description}
                 />
-              </div>
+              </Col>
               <ProFormText
                 name="unifiedUsername"
                 label="全局统一代理账号"
-                colProps={{ span: 12 }}
+                colProps={{ xs: 24, sm: 12 }}
                 placeholder="如 pmproxy"
                 rules={
                   needsUnifiedCred
@@ -136,8 +136,9 @@ const ProxyPolicyModal: React.FC<ProxyPolicyModalProps> = ({
               />
               <ProFormText
                 name="unifiedPassword"
-                label="全局统一代理密码（明文展示便于外部软件配置）"
-                colProps={{ span: 12 }}
+                label="全局统一代理密码"
+                tooltip="明文展示便于外部软件直接复制配置"
+                colProps={{ xs: 24, sm: 12 }}
                 placeholder="8位以上字母数字密码"
                 rules={
                   needsUnifiedCred
@@ -190,7 +191,7 @@ const ProxyPolicyModal: React.FC<ProxyPolicyModalProps> = ({
         <b>保存并同步应用到现有全部手机端口</b>（将现有端口切换为跟随本次全局策略，并为尚未分配端口的在役手机一并补齐专属端口）
       </ProFormCheckbox>
 
-      <div style={{ width: '100%', padding: '0 8px' }}>
+      <Col span={24}>
         <Button
           size="small"
           type="dashed"
@@ -203,8 +204,8 @@ const ProxyPolicyModal: React.FC<ProxyPolicyModalProps> = ({
         >
           一键复制当前统一账号密码
         </Button>
-      </div>
-    </ModalForm>
+      </Col>
+    </WorkspaceModalForm>
   );
 };
 

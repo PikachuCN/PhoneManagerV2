@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Col,
-  Drawer,
   Input,
   Popconfirm,
   Row,
@@ -17,10 +16,11 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import React, { useCallback, useEffect, useState } from 'react';
+import WorkspaceModal from '@/components/Layout/WorkspaceModal';
 import { clearProxyLogs, listProxyLogs } from '@/services/proxy';
 import { formatBytes, formatTime } from '@/utils/format';
 
-export interface ProxyLogsDrawerProps {
+export interface ProxyLogsModalProps {
   open: boolean;
   onClose: () => void;
   ports: API.DeviceProxyPort[];
@@ -41,7 +41,7 @@ const PROTOCOL_META: Record<string, { label: string; color: string }> = {
   https_connect: { label: 'HTTPS 隧道', color: 'geekblue' },
 };
 
-const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
+const ProxyLogsModal: React.FC<ProxyLogsModalProps> = ({
   open,
   onClose,
   ports,
@@ -116,16 +116,16 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
     {
       title: '请求时间',
       dataIndex: 'createdAt',
-      width: 148,
+      width: 138,
       render: (v) => (
-        <span className="pm-mono" style={{ fontSize: 12 }}>
+        <span className="pm-mono" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
           {formatTime(v, 'MM-DD HH:mm:ss')}
         </span>
       ),
     },
     {
       title: '手机设备 / 端口',
-      width: 190,
+      width: 180,
       render: (_, r) => (
         <div style={{ fontSize: 12 }}>
           <Space size={4} wrap>
@@ -145,15 +145,18 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
     {
       title: '协议',
       dataIndex: 'protocol',
-      width: 105,
+      width: 102,
       render: (v) => {
-        const meta = PROTOCOL_META[v] || { label: (v || 'socks5').toUpperCase(), color: 'default' };
+        const meta = PROTOCOL_META[v] || {
+          label: (v || 'socks5').toUpperCase(),
+          color: 'default',
+        };
         return <Tag color={meta.color}>{meta.label}</Tag>;
       },
     },
     {
       title: '来源客户端',
-      width: 155,
+      width: 150,
       render: (_, r) => (
         <div style={{ fontSize: 12 }}>
           <div className="pm-mono">{r.clientIp || '-'}</div>
@@ -183,7 +186,7 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
     {
       title: '状态与排障原因',
       dataIndex: 'status',
-      width: 190,
+      width: 205,
       render: (_, r) => {
         const meta = STATUS_META[r.status] || { label: r.status || '-', color: 'default' };
         return (
@@ -199,7 +202,7 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
-                    maxWidth: 175,
+                    maxWidth: 190,
                   }}
                 >
                   {r.errorMsg}
@@ -212,9 +215,9 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
     },
     {
       title: '流量 / 耗时',
-      width: 155,
+      width: 125,
       render: (_, r) => (
-        <div style={{ fontSize: 12 }}>
+        <div style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
           <div>{formatBytes((r.txBytes || 0) + (r.rxBytes || 0))}</div>
           <Typography.Text type="secondary" style={{ fontSize: 11 }} className="pm-mono">
             {r.durationMs ?? 0} ms
@@ -225,15 +228,17 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
   ];
 
   return (
-    <Drawer
+    <WorkspaceModal
       title="代理请求实时连接与排障日志"
       open={open}
-      onClose={onClose}
-      width="min(1140px, 96vw)"
-      destroyOnClose
-      extra={
-        <Space>
+      onCancel={onClose}
+      defaultWidth="min(1280px, 94vw)"
+      allowFullscreen
+      footer={null}
+      headerExtra={
+        <Space size={8} wrap>
           <Button
+            size="small"
             icon={<ReloadOutlined />}
             loading={loading}
             onClick={() => fetchLogs(page, pageSize)}
@@ -256,7 +261,7 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
                 fetchLogs(1, pageSize);
               }}
             >
-              <Button danger icon={<DeleteOutlined />}>
+              <Button size="small" danger icon={<DeleteOutlined />}>
                 清空日志
               </Button>
             </Popconfirm>
@@ -291,7 +296,7 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
             }))}
           />
         </Col>
-        <Col xs={12} sm={6} md={4}>
+        <Col xs={24} sm={12} md={4}>
           <Select
             allowClear
             style={{ width: '100%' }}
@@ -310,7 +315,7 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
             ]}
           />
         </Col>
-        <Col xs={12} sm={6} md={5}>
+        <Col xs={24} sm={12} md={5}>
           <Select
             allowClear
             style={{ width: '100%' }}
@@ -330,7 +335,7 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
             ]}
           />
         </Col>
-        <Col xs={24} sm={24} md={9}>
+        <Col xs={24} sm={12} md={9}>
           <Input.Search
             allowClear
             value={keyword}
@@ -350,7 +355,7 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
         loading={loading}
         dataSource={list}
         columns={columns}
-        scroll={{ x: 1080 }}
+        scroll={{ x: 'max-content' }}
         pagination={{
           current: page,
           pageSize,
@@ -364,8 +369,8 @@ const ProxyLogsDrawer: React.FC<ProxyLogsDrawerProps> = ({
           },
         }}
       />
-    </Drawer>
+    </WorkspaceModal>
   );
 };
 
-export default ProxyLogsDrawer;
+export default ProxyLogsModal;

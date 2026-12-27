@@ -313,7 +313,8 @@ const NetworkDiagnosticsPanel: React.FC<NetworkDiagnosticsPanelProps> = ({ refre
     {
       title: '诊断说明',
       dataIndex: 'reason',
-      width: 180,
+      width: 220,
+      ellipsis: true,
     },
     {
       title: '命中防火墙规则',
@@ -901,7 +902,7 @@ const NetworkDiagnosticsPanel: React.FC<NetworkDiagnosticsPanelProps> = ({ refre
           size="small"
           bordered
           pagination={false}
-          scroll={{ x: 760 }}
+          scroll={{ x: 'max-content' }}
           rowKey={(r) => `${r.protocol}-${r.port}-${r.serviceName}`}
           columns={portColumns}
           dataSource={fw?.ports || []}

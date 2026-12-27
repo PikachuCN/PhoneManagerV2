@@ -68,6 +68,7 @@ import FileManagerView from '@/components/WebAdb/FileManagerView';
 import ScrcpyView from '@/components/WebAdb/ScrcpyView';
 import ScreenshotView from '@/components/WebAdb/ScreenshotView';
 import ShellView from '@/components/WebAdb/ShellView';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { useWebAdb } from '@/hooks/useWebAdb';
 import { syncDeviceFromUsb } from '@/services/device';
 import { listDeviceGroups } from '@/services/deviceGroup';
@@ -98,6 +99,7 @@ function getBrowserNonLoopbackOrigin(): string {
 }
 
 const ProvisionPage: React.FC = () => {
+  const { viewportWidth } = useResponsiveLayout();
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<ProvisionTabKey>(() =>
     resolveInitialTab(searchParams.get('tab')),
@@ -357,82 +359,116 @@ const ProvisionPage: React.FC = () => {
   };
 
   const tokenColumns: ProColumns<API.EnrollmentToken>[] = [
-    { title: '名称', dataIndex: 'name', width: 160, ellipsis: true },
+    { title: '名称', dataIndex: 'name', width: 112, ellipsis: true },
     {
       title: '注册口令 (Token)',
       dataIndex: 'token',
-      width: 260,
+      width: 210,
       render: (_, r) => (
-        <Space size={4} style={{ whiteSpace: 'nowrap' }}>
-          <Typography.Text code className="pm-nowrap-code">
+        <Space size={2} style={{ whiteSpace: 'nowrap', maxWidth: '100%' }}>
+          <Typography.Text
+            code
+            className="pm-nowrap-code"
+            ellipsis={{ tooltip: r.token }}
+            style={{ maxWidth: 162, display: 'inline-block', verticalAlign: 'middle', fontSize: 12 }}
+          >
             {r.token}
           </Typography.Text>
-          <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => copyText(r.token)} />
+          <Button
+            type="link"
+            size="small"
+            style={{ padding: '0 2px' }}
+            icon={<CopyOutlined />}
+            onClick={() => copyText(r.token)}
+          />
         </Space>
       ),
     },
     {
       title: '默认分组',
       dataIndex: 'groupName',
-      width: 120,
-      render: (_, r) => (r.groupName ? <Tag color="blue">{r.groupName}</Tag> : '不指定'),
+      width: 84,
+      ellipsis: true,
+      render: (_, r) =>
+        r.groupName ? (
+          <Tag color="blue" className="pm-tag-ellipsis" style={{ maxWidth: 68, marginInlineEnd: 0 }}>
+            {r.groupName}
+          </Tag>
+        ) : (
+          '不指定'
+        ),
     },
     {
-      title: '已用 / 限额',
-      width: 110,
-      render: (_, r) => `${r.usedCount} / ${r.maxUses > 0 ? r.maxUses : '不限'}`,
+      title: '已用/限额',
+      width: 84,
+      render: (_, r) => (
+        <span style={{ whiteSpace: 'nowrap' }}>
+          {r.usedCount} / {r.maxUses > 0 ? r.maxUses : '不限'}
+        </span>
+      ),
     },
     {
       title: '状态',
       dataIndex: 'enabled',
-      width: 85,
-      render: (_, r) => (r.enabled ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
+      width: 60,
+      render: (_, r) =>
+        r.enabled ? (
+          <Tag color="green" style={{ marginInlineEnd: 0 }}>
+            启用
+          </Tag>
+        ) : (
+          <Tag style={{ marginInlineEnd: 0 }}>停用</Tag>
+        ),
     },
     {
       title: '过期时间',
       dataIndex: 'expiresAt',
-      width: 165,
-      render: (_, r) => (r.expiresAt ? formatTime(r.expiresAt) : '永久有效'),
+      width: 132,
+      render: (_, r) => (
+        <span style={{ whiteSpace: 'nowrap' }}>
+          {r.expiresAt ? formatTime(r.expiresAt, 'YYYY-MM-DD HH:mm') : '永久有效'}
+        </span>
+      ),
     },
     {
       title: '备注',
       dataIndex: 'remark',
-      width: 180,
+      width: 86,
       ellipsis: true,
     },
     {
       title: '操作',
       valueType: 'option',
-      width: 156,
-      fixed: 'right',
+      width: 120,
       render: (_, r) => [
-        <Button
-          key="toggle"
-          type="link"
-          size="small"
-          onClick={async () => {
-            await updateEnrollmentToken(r.id, { enabled: !r.enabled });
-            message.success(r.enabled ? '已停用口令' : '已启用口令');
-            tokenActionRef.current?.reload();
-            loadMeta();
-          }}
-        >
-          {r.enabled ? '停用' : '启用'}
-        </Button>,
-        <Popconfirm
-          key="del"
-          title="确认删除该注册口令？"
-          onConfirm={async () => {
-            await deleteEnrollmentToken(r.id);
-            message.success('已删除');
-            tokenActionRef.current?.reload();
-            loadMeta();
-          }}
-        >
-          <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-            删除
+        <Space key="ops" size={2}>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 2 }}
+            onClick={async () => {
+              await updateEnrollmentToken(r.id, { enabled: !r.enabled });
+              message.success(r.enabled ? '已停用口令' : '已启用口令');
+              tokenActionRef.current?.reload();
+              loadMeta();
+            }}
+          >
+            {r.enabled ? '停用' : '启用'}
           </Button>
-        </Popconfirm>,
+          <Popconfirm
+            title="确认删除该注册口令？"
+            onConfirm={async () => {
+              await deleteEnrollmentToken(r.id);
+              message.success('已删除');
+              tokenActionRef.current?.reload();
+              loadMeta();
+            }}
+          >
+            <Button type="link" size="small" danger style={{ paddingInline: 2 }} icon={<DeleteOutlined />}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>,
       ],
     },
   ];
@@ -844,7 +880,7 @@ const ProvisionPage: React.FC = () => {
                                   )}
                                 </Checkbox>
                                 {installAgentApk && (
-                                  <div style={{ marginTop: 8, marginLeft: 24 }}>
+                                  <div style={{ marginTop: 8, marginLeft: 24, maxWidth: 'calc(100% - 24px)' }}>
                                     <Upload
                                       accept=".apk"
                                       maxCount={1}
@@ -854,10 +890,29 @@ const ProvisionPage: React.FC = () => {
                                       }}
                                       onRemove={() => setLocalApkFile(null)}
                                     >
-                                      <Button size="small" icon={<UploadOutlined />}>
-                                        {localApkFile
-                                          ? `使用本地 APK: ${localApkFile.name}`
-                                          : '可选：改用本地 APK 文件覆盖'}
+                                      <Button
+                                        size="small"
+                                        icon={<UploadOutlined />}
+                                        style={{ maxWidth: '100%', display: 'inline-flex', alignItems: 'center' }}
+                                      >
+                                        <span
+                                          title={
+                                            localApkFile
+                                              ? `使用本地 APK: ${localApkFile.name}`
+                                              : undefined
+                                          }
+                                          style={{
+                                            display: 'inline-block',
+                                            maxWidth: 'min(360px, 68vw)',
+                                            overflow: 'hidden',
+                                            textOverflow: 'ellipsis',
+                                            whiteSpace: 'nowrap',
+                                          }}
+                                        >
+                                          {localApkFile
+                                            ? `使用本地 APK: ${localApkFile.name}`
+                                            : '可选：改用本地 APK 文件覆盖'}
+                                        </span>
                                       </Button>
                                     </Upload>
                                   </div>
@@ -1094,10 +1149,11 @@ const ProvisionPage: React.FC = () => {
             children: (
               <Row gutter={[20, 20]}>
                 <Col span={24}>
-                  <ProCard bordered bodyStyle={{ paddingBlock: 14 }}>
+                  <ProCard bordered bodyStyle={{ paddingBlock: 12 }}>
                     <Steps
                       size="small"
-                      direction="horizontal"
+                      responsive={false}
+                      direction={viewportWidth < 800 ? 'vertical' : 'horizontal'}
                       current={3}
                       items={[
                         { title: '1. 新机开机欢迎页', description: '在语言选择界面空白处连续快速点击 6 下' },
@@ -1536,7 +1592,8 @@ const ProvisionPage: React.FC = () => {
                 actionRef={tokenActionRef}
                 rowKey="id"
                 search={false}
-                scroll={{ x: 1240 }}
+                tableLayout="fixed"
+                scroll={{ x: 900 }}
                 toolBarRender={() => [
                   <Button
                     key="new"
@@ -1566,7 +1623,7 @@ const ProvisionPage: React.FC = () => {
         open={tokenModalOpen}
         onOpenChange={setTokenModalOpen}
         width="min(520px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        modalProps={{ destroyOnClose: true, centered: true }}
         initialValues={{ maxUses: 100, enabled: true }}
         onFinish={async (values) => {
           const created = await createEnrollmentToken(values);

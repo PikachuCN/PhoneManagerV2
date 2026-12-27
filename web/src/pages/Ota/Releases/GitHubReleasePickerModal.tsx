@@ -9,7 +9,6 @@ import {
   Alert,
   Button,
   Input,
-  Modal,
   Select,
   Space,
   Switch,
@@ -21,6 +20,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import React, { useCallback, useEffect, useState } from 'react';
+import WorkspaceModal from '@/components/Layout/WorkspaceModal';
 import { importGitHubReleaseByTag, listGitHubReleases } from '@/services/ota';
 import { formatBytes, formatRelativeTime, formatTime } from '@/utils/format';
 
@@ -147,11 +147,11 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
     {
       title: 'Release Tag / 名称',
       dataIndex: 'tagName',
-      width: 230,
+      width: 220,
       render: (_, r) => (
         <div>
           <Space size={6} wrap>
-            <Typography.Text strong className="pm-mono">
+            <Typography.Text strong className="pm-mono pm-nowrap-code">
               {r.tagName}
             </Typography.Text>
             {r.prerelease ? (
@@ -178,7 +178,7 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
             <Tooltip title={<div style={{ whiteSpace: 'pre-wrap', maxHeight: 260, overflow: 'auto' }}>{r.body}</div>}>
               <Typography.Text
                 type="secondary"
-                style={{ fontSize: 11, display: 'block', maxWidth: 210, marginTop: 2 }}
+                style={{ fontSize: 11, display: 'block', maxWidth: 205, marginTop: 2 }}
                 ellipsis
               >
                 {r.body.replace(/\s+/g, ' ').trim()}
@@ -191,7 +191,7 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
     {
       title: '发布时间',
       dataIndex: 'publishedAt',
-      width: 160,
+      width: 150,
       render: (val) =>
         val ? (
           <div style={{ fontSize: 12 }}>
@@ -214,7 +214,7 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
           <Space direction="vertical" size={4} style={{ width: '100%' }}>
             {apks.map((a) => (
               <Space key={a.name} size={6} wrap>
-                <Typography.Text code className="pm-mono" style={{ fontSize: 12 }}>
+                <Typography.Text code className="pm-mono pm-nowrap-code" style={{ fontSize: 12 }}>
                   {a.name}
                 </Typography.Text>
                 <Tag style={{ marginInlineEnd: 0 }}>{formatBytes(a.size)}</Tag>
@@ -232,7 +232,7 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
     {
       title: '入库状态',
       key: 'imported',
-      width: 105,
+      width: 100,
       render: (_, r) =>
         isReleaseImported(r) ? (
           <Tag color="green" icon={<CheckCircleOutlined />}>
@@ -245,8 +245,7 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
     {
       title: '操作',
       key: 'action',
-      width: 150,
-      fixed: 'right',
+      width: 145,
       render: (_, r) => {
         const apks = getApkAssets(r);
         const imported = isReleaseImported(r);
@@ -267,7 +266,7 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
   ];
 
   return (
-    <Modal
+    <WorkspaceModal
       title={
         <Space>
           <GithubOutlined />
@@ -277,8 +276,8 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
       open={open}
       onCancel={() => onOpenChange(false)}
       footer={null}
-      width="min(980px, 95vw)"
-      destroyOnClose
+      defaultWidth="min(1180px, 94vw)"
+      allowFullscreen
     >
       <Alert
         type="info"
@@ -298,20 +297,20 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
         }}
       >
         <Space wrap size={[12, 10]} style={{ width: '100%', justifyContent: 'space-between' }}>
-          <Space wrap size={10}>
+          <Space wrap size={10} style={{ maxWidth: '100%' }}>
             <Input
               addonBefore="仓库"
               value={repo}
               onChange={(e) => setRepo(e.target.value)}
               onPressEnter={() => fetchReleases(repo, token)}
-              style={{ width: 280 }}
+              style={{ width: 'min(260px, 100%)' }}
               placeholder="PikachuCN/PhoneManagerV2"
             />
             <Input.Password
               addonBefore="临时 PAT"
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              style={{ width: 220 }}
+              style={{ width: 'min(220px, 100%)' }}
               placeholder="可选（默认复用策略中配置）"
             />
             <Button
@@ -330,7 +329,7 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
                 size="small"
                 value={channelMode}
                 onChange={setChannelMode}
-                style={{ width: 155 }}
+                style={{ width: 'min(170px, 100%)' }}
                 options={[
                   { label: '自动按 Pre-release 判定', value: 'auto' },
                   { label: 'stable 正式通道', value: 'stable' },
@@ -366,13 +365,13 @@ const GitHubReleasePickerModal: React.FC<GitHubReleasePickerModalProps> = ({
         loading={loading}
         dataSource={releases}
         columns={columns}
-        scroll={{ x: 820, y: 420 }}
+        scroll={{ x: 'max-content' }}
         pagination={{ pageSize: 10, showSizeChanger: false, showTotal: (t) => `共 ${t} 个 Release` }}
         locale={{
           emptyText: loading ? '正在加载 GitHub Releases...' : '当前仓库暂无可选的 GitHub Releases',
         }}
       />
-    </Modal>
+    </WorkspaceModal>
   );
 };
 

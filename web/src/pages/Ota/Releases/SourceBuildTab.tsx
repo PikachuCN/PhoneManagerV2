@@ -19,7 +19,6 @@ import {
   UploadOutlined,
 } from '@ant-design/icons';
 import {
-  DrawerForm,
   ProCard,
   ProFormDigit,
   ProFormRadio,
@@ -37,11 +36,9 @@ import {
   Checkbox,
   Col,
   Divider,
-  Drawer,
   Form,
   Input,
   InputNumber,
-  Modal,
   Popconfirm,
   Row,
   Space,
@@ -54,6 +51,8 @@ import {
 } from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
+import WorkspaceModal, { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   cancelSourceBuildTask,
   generateKeystore,
@@ -124,6 +123,7 @@ function formatDuration(ms?: number): string {
 
 const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) => {
   const access = useAccess();
+  const { unpinTableFixed } = useResponsiveLayout();
   const tableActionRef = useRef<ActionType>();
   const logContainerRef = useRef<HTMLDivElement>(null);
 
@@ -138,8 +138,8 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
   const onReleaseCreatedRef = useRef(onReleaseCreated);
   onReleaseCreatedRef.current = onReleaseCreated;
 
-  // 配置抽屉
-  const [cfgDrawerOpen, setCfgDrawerOpen] = useState(false);
+  // 配置弹窗
+  const [cfgModalOpen, setCfgModalOpen] = useState(false);
 
   // Keystore 管理弹窗
   const [ksModalOpen, setKsModalOpen] = useState(false);
@@ -148,7 +148,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
   const [ksFile, setKsFile] = useState<File | null>(null);
   const [ksSubmitting, setKsSubmitting] = useState(false);
 
-  // 实时日志终端抽屉
+  // 实时日志终端工作台弹窗
   const [logTaskId, setLogTaskId] = useState<number | null>(null);
   const [logTask, setLogTask] = useState<API.AgentBuildTask | null>(null);
   const [logLoading, setLogLoading] = useState(false);
@@ -239,12 +239,12 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
     return () => window.clearInterval(timer);
   }, [logTaskId, logTask?.status, fetchLogDetail]);
 
-  const handleOpenCfgDrawer = async () => {
+  const handleOpenCfgModal = async () => {
     try {
       const fresh = await getSourceBuildConfig();
       if (fresh) setSbCfg({ ...DEFAULT_SB_CONFIG, ...fresh, webhookSecret: '' });
     } catch {}
-    setCfgDrawerOpen(true);
+    setCfgModalOpen(true);
   };
 
   const handleOpenKeystoreModal = async () => {
@@ -500,7 +500,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
       title: '操作',
       valueType: 'option',
       width: 165,
-      fixed: 'right',
+      fixed: unpinTableFixed ? undefined : 'right',
       render: (_, r) => {
         const isRunning = RUNNING_STATUSES.has(r.status);
         return [
@@ -668,7 +668,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
               </Button>
             )}
             {access.canPushOta && (
-              <Button icon={<SettingOutlined />} onClick={handleOpenCfgDrawer}>
+              <Button icon={<SettingOutlined />} onClick={handleOpenCfgModal}>
                 配置自动构建策略
               </Button>
             )}
@@ -769,21 +769,21 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
         pagination={{ defaultPageSize: 15 }}
       />
 
-      {/* 4. 自动构建策略配置 DrawerForm (两列 grid={true} + destroyOnClose) */}
-      <DrawerForm
+      {/* 4. 自动构建策略配置 WorkspaceModalForm */}
+      <WorkspaceModalForm<API.SourceBuildConfig>
         title="配置 Agent 源码自动同步与编译策略"
-        open={cfgDrawerOpen}
-        onOpenChange={setCfgDrawerOpen}
+        open={cfgModalOpen}
+        onOpenChange={setCfgModalOpen}
         initialValues={sbCfg}
         grid
-        rowProps={{ gutter: 16 }}
-        width="min(720px, 92vw)"
-        drawerProps={{ destroyOnClose: true }}
+        rowProps={{ gutter: [16, 4] }}
+        defaultWidth="min(880px, 94vw)"
+        allowFullscreen
         onFinish={async (values) => {
           const saved = await updateSourceBuildConfig(values);
           if (saved) setSbCfg({ ...DEFAULT_SB_CONFIG, ...saved });
           message.success('源码自动构建策略已保存');
-          setCfgDrawerOpen(false);
+          setCfgModalOpen(false);
           loadHeaderMeta();
           return true;
         }}
@@ -796,12 +796,12 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
         <ProFormSwitch
           name="enabled"
           label="开启定时自动监测编译"
-          colProps={{ span: 8 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
         />
         <ProFormSelect
           name="engine"
           label="构建引擎模式"
-          colProps={{ span: 10 }}
+          colProps={{ xs: 24, sm: 12, md: 16 }}
           options={[
             { label: '自动适配 (优先本地 SDK，无 SDK 走云端)', value: 'auto' },
             { label: '仅本地 / Builder 容器直编', value: 'local' },
@@ -811,27 +811,27 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
         <ProFormDigit
           name="pollIntervalMinutes"
           label="轮询周期 (分钟)"
-          colProps={{ span: 6 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
           min={5}
           max={1440}
         />
         <ProFormText
           name="repo"
           label="GitHub 源码仓库 (owner/repo)"
-          colProps={{ span: 10 }}
+          colProps={{ xs: 24, sm: 12, md: 16 }}
           rules={[{ required: true, message: '请输入仓库名' }]}
         />
         <ProFormText
           name="branch"
           label="监听分支"
-          colProps={{ span: 7 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           rules={[{ required: true, message: '请输入分支名' }]}
         />
         <ProFormText
           name="watchPath"
           label="增量监听路径"
           tooltip="仅当该路径下有新 Commit 时才触发编译，修改前端或文档不触发"
-          colProps={{ span: 7 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           rules={[{ required: true }]}
         />
 
@@ -841,19 +841,27 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
         <ProFormRadio.Group
           name="targetChannel"
           label="源码编译产物目标通道"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 24, md: 24 }}
           options={[
             { label: 'beta 灰度通道 (推荐先测试再晋升)', value: 'beta' },
             { label: 'stable 正式通道 (全网直推)', value: 'stable' },
           ]}
         />
-        <ProFormSwitch name="autoActivate" label="编完自动激活通道" colProps={{ span: 6 }} />
-        <ProFormSwitch name="autoPushUpgrade" label="激活后自动下发升级" colProps={{ span: 6 }} />
+        <ProFormSwitch
+          name="autoActivate"
+          label="编完自动激活通道"
+          colProps={{ xs: 24, sm: 12, md: 12 }}
+        />
+        <ProFormSwitch
+          name="autoPushUpgrade"
+          label="激活后自动下发升级"
+          colProps={{ xs: 24, sm: 12, md: 12 }}
+        />
 
         <ProFormSelect
           name="embedServerUrlMode"
           label="APK 内嵌服务器地址策略"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           options={[
             { label: '留空（推荐：覆盖升级 100% 保留手机原地址）', value: 'empty' },
             { label: '自动写入本后台外部访问地址', value: 'external_url' },
@@ -863,13 +871,13 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
         <ProFormText
           name="embedEnrollmentToken"
           label="可选内嵌注册口令 (新机零配置)"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           placeholder="留空不内嵌"
         />
         <ProFormText
           name="customServerUrl"
           label="自定义内嵌服务器地址 (当模式选自定义时生效)"
-          colProps={{ span: 24 }}
+          colProps={{ xs: 24 }}
           placeholder="https://pm.yourcompany.com"
         />
 
@@ -904,18 +912,18 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
               ? 'Webhook HMAC Secret（已配置，留空保持不变）'
               : 'Webhook HMAC Secret'
           }
-          colProps={{ span: 16 }}
+          colProps={{ xs: 24, sm: 16, md: 16 }}
           placeholder="输入强随机字符串用于校验 X-Hub-Signature-256"
         />
         <ProFormSwitch
           name="clearWebhookSecret"
           label="清空已保存 Secret"
-          colProps={{ span: 8 }}
+          colProps={{ xs: 24, sm: 8, md: 8 }}
         />
-      </DrawerForm>
+      </WorkspaceModalForm>
 
       {/* 5. 企业签名 Keystore 托管弹窗 */}
-      <Modal
+      <WorkspaceModal
         title={
           <Space>
             <KeyOutlined style={{ color: '#7c3aed' }} />
@@ -925,8 +933,8 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
         open={ksModalOpen}
         onCancel={() => setKsModalOpen(false)}
         footer={null}
-        width="min(680px, 94vw)"
-        destroyOnClose
+        defaultWidth="min(780px, 94vw)"
+        allowFullscreen
       >
         <Alert
           type={keystore?.configured ? 'success' : 'warning'}
@@ -942,7 +950,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
         {keystore?.configured && (
           <AdaptiveDescriptions
             maxColumns={2}
-            twoColMinWidth={480}
+            twoColMinWidth={560}
             size="small"
             bordered
             style={{ marginBottom: 16 }}
@@ -996,7 +1004,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
               children: (
                 <Form form={ksGenForm} layout="vertical" onFinish={handleGenerateKeystore}>
                   <Row gutter={12}>
-                    <Col span={12}>
+                    <Col xs={24} sm={12}>
                       <Form.Item
                         name="alias"
                         label="密钥别名 (Alias)"
@@ -1005,12 +1013,12 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
                         <Input placeholder="phonemanager_v2" />
                       </Form.Item>
                     </Col>
-                    <Col span={12}>
+                    <Col xs={24} sm={12}>
                       <Form.Item name="validityDays" label="有效期 (天)">
                         <InputNumber min={365} max={36500} style={{ width: '100%' }} />
                       </Form.Item>
                     </Col>
-                    <Col span={12}>
+                    <Col xs={24} sm={12}>
                       <Form.Item
                         name="storePassword"
                         label="Keystore 密码（留空自动随机生成）"
@@ -1018,17 +1026,17 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
                         <Input.Password placeholder="至少 6 位，留空自动安全随机生成" />
                       </Form.Item>
                     </Col>
-                    <Col span={12}>
+                    <Col xs={24} sm={12}>
                       <Form.Item name="keyPassword" label="私钥密码（留空与上相同）">
                         <Input.Password placeholder="留空自动与 Keystore 密码一致" />
                       </Form.Item>
                     </Col>
-                    <Col span={12}>
+                    <Col xs={24} sm={12}>
                       <Form.Item name="commonName" label="证书主体名称 (CN)">
                         <Input placeholder="PhoneManager Enterprise" />
                       </Form.Item>
                     </Col>
-                    <Col span={12}>
+                    <Col xs={24} sm={12}>
                       <Form.Item name="organization" label="组织名称 (O)">
                         <Input placeholder="MCMS" />
                       </Form.Item>
@@ -1092,7 +1100,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
                     </Upload.Dragger>
                   </Form.Item>
                   <Row gutter={12}>
-                    <Col span={8}>
+                    <Col xs={24} sm={8}>
                       <Form.Item
                         name="alias"
                         label="Key Alias"
@@ -1101,7 +1109,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
                         <Input placeholder="phonemanager" />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={8}>
                       <Form.Item
                         name="storePassword"
                         label="Store Password"
@@ -1110,7 +1118,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
                         <Input.Password />
                       </Form.Item>
                     </Col>
-                    <Col span={8}>
+                    <Col xs={24} sm={8}>
                       <Form.Item name="keyPassword" label="Key Password (同上可留空)">
                         <Input.Password />
                       </Form.Item>
@@ -1139,18 +1147,19 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
             },
           ]}
         />
-      </Modal>
+      </WorkspaceModal>
 
-      {/* 6. 实时构建终端日志 Drawer */}
-      <Drawer
+      {/* 6. 实时构建终端日志 WorkspaceModal */}
+      <WorkspaceModal
         title={
-          <Space wrap>
+          <Space wrap size={8}>
             <CodeOutlined />
             <span>构建任务 #{logTaskId} 实时编译日志</span>
             {logTask && (
               <Tag
                 color={BUILD_STATUS_MAP[logTask.status]?.color || 'default'}
                 icon={RUNNING_STATUSES.has(logTask.status) ? <SyncOutlined spin /> : undefined}
+                style={{ marginInlineEnd: 0 }}
               >
                 {BUILD_STATUS_MAP[logTask.status]?.text || logTask.status}
               </Tag>
@@ -1158,11 +1167,18 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
           </Space>
         }
         open={logTaskId !== null}
-        onClose={() => setLogTaskId(null)}
-        width="min(840px, 92vw)"
-        destroyOnClose
-        extra={
-          <Space wrap>
+        onCancel={() => setLogTaskId(null)}
+        defaultWidth="min(1280px, 94vw)"
+        allowFullscreen
+        footer={null}
+        bodyStyle={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          minHeight: 'min(560px, 72dvh)',
+        }}
+        headerExtra={
+          <Space wrap size={6}>
             {logTask?.cloudRunUrl && (
               <Button size="small" icon={<LinkOutlined />} href={logTask.cloudRunUrl} target="_blank">
                 打开 GitHub Run
@@ -1185,39 +1201,40 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) =
         }
       >
         {logTask && (
-          <AdaptiveDescriptions
-            maxColumns={3}
-            twoColMinWidth={480}
-            threeColMinWidth={760}
-            size="small"
-            bordered
-            style={{ marginBottom: 12 }}
-          >
-            <AdaptiveDescriptions.Item label="引擎">
-              {logTask.engine === 'github_actions' ? 'GitHub Actions 云编' : '本地 / Builder 直编'}
-            </AdaptiveDescriptions.Item>
-            <AdaptiveDescriptions.Item label="分支 / Commit">
-              {logTask.branch || 'main'} @{' '}
-              <span className="pm-mono">{logTask.commitSha?.slice(0, 7) || '-'}</span>
-            </AdaptiveDescriptions.Item>
-            <AdaptiveDescriptions.Item label="产出版本">
-              {logTask.versionName ? `v${logTask.versionName} (${logTask.versionCode})` : '-'}
-            </AdaptiveDescriptions.Item>
-            <AdaptiveDescriptions.Item label="当前阶段" span={2}>
-              {logTask.errorMessage || logTask.stageMessage || '-'}
-            </AdaptiveDescriptions.Item>
-            <AdaptiveDescriptions.Item label="耗时">{formatDuration(logTask.durationMs)}</AdaptiveDescriptions.Item>
-          </AdaptiveDescriptions>
+          <div style={{ flexShrink: 0 }}>
+            <AdaptiveDescriptions
+              maxColumns={3}
+              twoColMinWidth={560}
+              threeColMinWidth={780}
+              size="small"
+              bordered
+            >
+              <AdaptiveDescriptions.Item label="引擎">
+                {logTask.engine === 'github_actions' ? 'GitHub Actions 云编' : '本地 / Builder 直编'}
+              </AdaptiveDescriptions.Item>
+              <AdaptiveDescriptions.Item label="分支 / Commit">
+                {logTask.branch || 'main'} @{' '}
+                <span className="pm-mono">{logTask.commitSha?.slice(0, 7) || '-'}</span>
+              </AdaptiveDescriptions.Item>
+              <AdaptiveDescriptions.Item label="产出版本">
+                {logTask.versionName ? `v${logTask.versionName} (${logTask.versionCode})` : '-'}
+              </AdaptiveDescriptions.Item>
+              <AdaptiveDescriptions.Item label="当前阶段" span={2}>
+                {logTask.errorMessage || logTask.stageMessage || '-'}
+              </AdaptiveDescriptions.Item>
+              <AdaptiveDescriptions.Item label="耗时">{formatDuration(logTask.durationMs)}</AdaptiveDescriptions.Item>
+            </AdaptiveDescriptions>
+          </div>
         )}
 
         <div
           ref={logContainerRef}
           className="pm-terminal"
-          style={{ height: 'calc(100dvh - 240px)', fontSize: 12 }}
+          style={{ flex: 1, minHeight: 320, overflowY: 'auto', fontSize: 12 }}
         >
           {logTask?.logText || (logLoading ? '正在加载编译日志...' : '等待构建进程输出日志...')}
         </div>
-      </Drawer>
+      </WorkspaceModal>
     </div>
   );
 };

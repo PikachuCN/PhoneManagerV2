@@ -13,15 +13,23 @@ const AuditLogsPage: React.FC = () => {
       hideInTable: true,
       fieldProps: { placeholder: '用户名 / 动作 / 路径 / 详情' },
     },
-    { title: '时间', dataIndex: 'createdAt', width: 170, search: false, render: (_, r) => formatTime(r.createdAt) },
-    { title: '操作人', dataIndex: 'username', width: 130 },
+    {
+      title: '时间',
+      dataIndex: 'createdAt',
+      width: 142,
+      search: false,
+      render: (_, r) => (
+        <span style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{formatTime(r.createdAt)}</span>
+      ),
+    },
+    { title: '操作人', dataIndex: 'username', width: 92, ellipsis: true },
     {
       title: '动作',
       dataIndex: 'action',
-      width: 160,
+      width: 168,
       render: (_, r) => (
         <Tooltip title={r.action || '-'}>
-          <Tag color="blue" className="pm-tag-ellipsis" style={{ maxWidth: 128 }}>
+          <Tag color="blue" className="pm-tag-ellipsis" style={{ maxWidth: 152, marginInlineEnd: 0 }}>
             {r.action || '-'}
           </Tag>
         </Tooltip>
@@ -29,7 +37,7 @@ const AuditLogsPage: React.FC = () => {
     },
     {
       title: '方法 / 路径',
-      width: 280,
+      width: 178,
       search: false,
       render: (_, r) => {
         const method = r.method || 'API';
@@ -67,13 +75,19 @@ const AuditLogsPage: React.FC = () => {
     {
       title: '状态码',
       dataIndex: 'statusCode',
-      width: 85,
+      width: 68,
       search: false,
       render: (_, r) =>
-        r.statusCode ? <Tag color={r.statusCode < 400 ? 'green' : 'red'}>{r.statusCode}</Tag> : '-',
+        r.statusCode ? (
+          <Tag color={r.statusCode < 400 ? 'green' : 'red'} style={{ marginInlineEnd: 0 }}>
+            {r.statusCode}
+          </Tag>
+        ) : (
+          '-'
+        ),
     },
-    { title: '来源 IP', dataIndex: 'clientIp', width: 130, search: false },
-    { title: '详情', dataIndex: 'detail', width: 220, ellipsis: true, search: false },
+    { title: '来源 IP', dataIndex: 'clientIp', width: 100, ellipsis: true, search: false },
+    { title: '详情', dataIndex: 'detail', width: 172, ellipsis: true, search: false },
   ];
 
   return (
@@ -81,7 +95,8 @@ const AuditLogsPage: React.FC = () => {
       <ProTable<API.AuditLog>
         rowKey="id"
         search={{ labelWidth: 'auto' }}
-        scroll={{ x: 1200 }}
+        tableLayout="fixed"
+        scroll={{ x: 920 }}
         request={async (params) => {
           const res = await listAuditLogs({
             page: params.current || 1,

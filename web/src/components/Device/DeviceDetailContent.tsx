@@ -86,6 +86,23 @@ function parsePolicy(raw: API.EnterprisePolicy | string | undefined): API.Enterp
   return raw;
 }
 
+function renderCompactIdentifier(value?: string) {
+  const text = (value || '').trim();
+  if (!text) return '-';
+  const isShortToken = text.length <= 20;
+  return (
+    <span
+      className={isShortToken ? 'pm-mono pm-nowrap-code' : 'pm-mono'}
+      style={{
+        overflowWrap: isShortToken ? 'normal' : 'break-word',
+        wordBreak: isShortToken ? 'keep-all' : 'break-word',
+      }}
+    >
+      {text}
+    </span>
+  );
+}
+
 export interface DeviceDetailContentProps {
   deviceId: number | string;
   activeTab?: string;
@@ -322,7 +339,7 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                   <ProCard title="设备硬件与网络档案" bordered style={{ marginBottom: 16 }}>
                     <AdaptiveDescriptions
                       maxColumns={3}
-                      twoColMinWidth={520}
+                      twoColMinWidth={580}
                       threeColMinWidth={960}
                       size="small"
                       bordered
@@ -335,13 +352,13 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                         {device?.androidVersion || '-'} (API {device?.sdkInt || '-'})
                       </Descriptions.Item>
                       <Descriptions.Item label="IMEI (卡1)">
-                        <span className="pm-mono">{device?.imei || '-'}</span>
+                        {renderCompactIdentifier(device?.imei)}
                       </Descriptions.Item>
                       <Descriptions.Item label="IMEI (卡2)">
-                        <span className="pm-mono">{device?.imei2 || '-'}</span>
+                        {renderCompactIdentifier(device?.imei2)}
                       </Descriptions.Item>
                       <Descriptions.Item label="序列号 (SN)">
-                        <span className="pm-mono">{device?.serialNumber || '-'}</span>
+                        {renderCompactIdentifier(device?.serialNumber)}
                       </Descriptions.Item>
                       <Descriptions.Item label="手机号 / 运营商">
                         {device?.phoneNumber || '-'} ({device?.carrier || '-'})
@@ -392,10 +409,12 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                         {device?.batteryTemp ? ` · ${device.batteryTemp.toFixed(1)}°C` : ''}
                       </Descriptions.Item>
                       <Descriptions.Item label="最新定位" span={3}>
-                        {device?.locationAddress ||
-                          (device?.latitude && device?.longitude
-                            ? `${device.latitude}, ${device.longitude}`
-                            : '暂无定位记录')}
+                        <span style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                          {device?.locationAddress ||
+                            (device?.latitude && device?.longitude
+                              ? `${device.latitude}, ${device.longitude}`
+                              : '暂无定位记录')}
+                        </span>
                       </Descriptions.Item>
                     </AdaptiveDescriptions>
                   </ProCard>
@@ -417,13 +436,13 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                   >
                     <AdaptiveDescriptions
                       maxColumns={3}
-                      twoColMinWidth={520}
+                      twoColMinWidth={580}
                       threeColMinWidth={960}
                       size="small"
                       bordered
                     >
                       <Descriptions.Item label="公网出口 IP">
-                        <span className="pm-mono">{device?.publicIp || '-'}</span>
+                        {renderCompactIdentifier(device?.publicIp)}
                       </Descriptions.Item>
                       <Descriptions.Item label="归属地 / 运营商">
                         {[device?.publicIpLocation, device?.publicIpIsp].filter(Boolean).join(' · ') || '-'}
@@ -506,9 +525,15 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                           <Tag color={mcmsMeta.color}>{mcmsMeta.text}</Tag>
                         </Descriptions.Item>
                         <Descriptions.Item label="当前保管人">
-                          {device.mcmsCustodianName || '-'}
+                          <span style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                            {device.mcmsCustodianName || '-'}
+                          </span>
                         </Descriptions.Item>
-                        <Descriptions.Item label="存放位置">{device.mcmsLocation || '-'}</Descriptions.Item>
+                        <Descriptions.Item label="存放位置">
+                          <span style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                            {device.mcmsLocation || '-'}
+                          </span>
+                        </Descriptions.Item>
                         <Descriptions.Item label="最近同步">
                           {formatTime(device.mcmsSyncedAt)}
                         </Descriptions.Item>
@@ -758,7 +783,7 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                       loading={appsLoading}
                       dataSource={apps}
                       size="small"
-                      scroll={{ x: 620 }}
+                      scroll={{ x: 'max-content' }}
                       pagination={{ pageSize: 15 }}
                       columns={[
                         { title: '应用名', dataIndex: 'appName', width: 160, ellipsis: true },
@@ -873,7 +898,7 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                   </Space>
                 }
               >
-                <div className="pm-terminal" style={{ height: 480 }}>
+                <div className="pm-terminal" style={{ height: 'clamp(300px, 50dvh, 520px)' }}>
                   {logs.length === 0
                     ? '暂无客户端上报日志...'
                     : logs

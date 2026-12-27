@@ -8,13 +8,22 @@ body,
     'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 
-body {
-  overflow-x: clip;
+.ant-pro-layout,
+.ant-pro-layout .ant-pro-layout-container,
+.ant-pro-layout .ant-pro-layout-content,
+.ant-pro-page-container,
+.ant-pro-page-container-children-container {
+  min-width: 0;
 }
 
-.ant-pro-layout .ant-pro-layout-content {
-  padding-block: 20px;
-  padding-inline: 24px;
+/* 消除与 PageContainer 重复的双层横向内边距 */
+.ant-pro-layout .ant-pro-layout-content.ant-pro-layout-content-has-page-container {
+  padding: 0;
+}
+
+.ant-pro-layout .ant-pro-layout-content:not(.ant-pro-layout-content-has-page-container) {
+  padding-block: 16px;
+  padding-inline: 20px;
 }
 
 /* ================= 桌面多档分辨率全局布局护栏 ================= */
@@ -37,13 +46,13 @@ body {
   }
 
   .ant-descriptions-item-content {
-    min-width: 130px;
+    min-width: 96px;
     overflow-wrap: anywhere;
     word-break: normal;
   }
 
   .ant-descriptions-item-container > .ant-descriptions-item-content {
-    min-width: 130px;
+    min-width: 96px;
   }
 }
 
@@ -76,10 +85,96 @@ body {
   max-width: 100%;
 }
 
-.ant-page-header-heading,
+/* ================= PageContainer 页头：主标题与右侧按钮首行对齐，副标题次行完整折行 ================= */
+.ant-pro-page-container .ant-page-header,
+.ant-page-header.ant-page-header {
+  .ant-page-header-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+
+  .ant-page-header-heading-left {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    flex: 1 1 320px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: visible;
+    row-gap: 4px;
+  }
+
+  .ant-page-header-heading-title {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+    line-height: 1.4;
+    padding-block: 2px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .ant-page-header-heading-tags {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+  }
+
+  .ant-page-header-heading-sub-title {
+    order: 10;
+    flex: 1 0 100%;
+    margin-inline-end: 0;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: unset;
+    line-height: 1.5;
+    font-size: 13px;
+    max-width: 100%;
+    overflow-wrap: break-word;
+    word-break: break-word;
+  }
+
+  .ant-page-header-heading-extra {
+    flex: 0 1 auto;
+    max-width: 100%;
+    white-space: normal;
+
+    > .ant-space {
+      flex-wrap: wrap;
+      max-width: 100%;
+    }
+  }
+}
+
+.ant-pro-table-list-toolbar .ant-pro-table-list-toolbar-container,
 .ant-pro-table-list-toolbar-container {
   flex-wrap: wrap;
   gap: 8px 12px;
+  max-width: 100%;
+}
+
+.ant-pro-table-list-toolbar .ant-pro-table-list-toolbar-left,
+.ant-pro-table-list-toolbar .ant-pro-table-list-toolbar-right,
+.ant-pro-table-list-toolbar-left,
+.ant-pro-table-list-toolbar-right {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  gap: 8px;
+}
+
+.ant-pro-table-list-toolbar .ant-pro-table-list-toolbar-right,
+.ant-pro-table-list-toolbar-right {
+  .ant-space {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
 }
 
 .pm-nowrap-code,
@@ -96,13 +191,20 @@ body {
   white-space: nowrap;
 }
 
-@media (max-width: 1366px) {
-  .ant-pro-layout .ant-pro-layout-content {
-    padding-inline: 16px;
+@media (max-width: 1280px) {
+  .ant-pro-layout .ant-pro-layout-content:not(.ant-pro-layout-content-has-page-container) {
+    padding-block: 12px;
+    padding-inline: 14px;
   }
 
-  body {
-    overflow-x: clip;
+  .ant-pro-page-container .ant-pro-page-container-warp-page-header {
+    padding-inline: 14px;
+    padding-block: 8px 10px;
+  }
+
+  .ant-pro-page-container .ant-pro-page-container-children-container {
+    padding-inline: 14px;
+    padding-block-end: 12px;
   }
 }
 
@@ -162,44 +264,123 @@ body {
   position: relative;
 }
 
-/* ================= 居中工作台弹窗（设备详情 / 双通道远控） ================= */
-.pm-workspace-modal .ant-modal-content {
-  border-radius: 14px;
-  overflow: hidden;
+/* ================= 居中工作台弹窗（WorkspaceModal & WorkspaceModalForm） ================= */
+.ant-modal.pm-workspace-modal {
+  max-width: calc(100vw - 16px);
+  padding-bottom: 0;
+
+  .ant-modal-content {
+    display: flex;
+    flex-direction: column;
+    max-height: 90vh;
+    max-height: 90dvh;
+    border-radius: 14px;
+    overflow: hidden;
+    padding: 18px 20px;
+  }
+
+  .ant-modal-close {
+    top: 14px;
+    inset-inline-end: 14px;
+  }
+
+  .ant-modal-header {
+    flex-shrink: 0;
+    margin-bottom: 12px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #eef2f6;
+  }
+
+  .ant-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    padding: 2px 4px 2px 2px;
+  }
+
+  .ant-modal-footer {
+    flex-shrink: 0;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid #eef2f6;
+  }
 }
 
-.pm-workspace-modal .ant-modal-header {
-  margin-bottom: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #eef2f6;
+.pm-workspace-modal-header-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-right: 36px;
 }
 
+.pm-workspace-modal-title-group {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.pm-workspace-modal-title {
+  font-weight: 600;
+  font-size: 16px;
+  line-height: 1.4;
+  color: rgba(15, 23, 42, 0.9);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pm-workspace-modal-subtitle {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: #64748b;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.pm-workspace-modal-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+/* 兼容旧容器类：由 .ant-modal-body 统一承担 Flex 限高滚动，杜绝双滚动条 */
 .pm-workspace-modal-body {
-  max-height: calc(88vh - 110px);
-  max-height: calc(88dvh - 110px);
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding-right: 4px;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
+  min-width: 0;
 }
 
-.pm-workspace-modal-fullscreen {
+.pm-workspace-modal-wrap-fullscreen {
+  overflow: hidden !important;
+
+  &::before {
+    display: none !important;
+  }
+}
+
+.ant-modal.pm-workspace-modal-fullscreen {
+  display: block !important;
+  width: 100vw !important;
   max-width: 100vw !important;
+  height: 100vh;
+  height: 100dvh;
   margin: 0 !important;
   padding: 0 !important;
   top: 0 !important;
-}
 
-.pm-workspace-modal-fullscreen .ant-modal-content {
-  border-radius: 0;
-  min-height: 100vh;
-  min-height: 100dvh;
-}
-
-.pm-workspace-modal-fullscreen .pm-workspace-modal-body {
-  max-height: calc(100vh - 96px);
-  max-height: calc(100dvh - 96px);
+  .ant-modal-content {
+    border-radius: 0;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100vh;
+    max-height: 100dvh;
+  }
 }
 
 /* ================= 仿真手机平铺「设备墙」样式 ================= */

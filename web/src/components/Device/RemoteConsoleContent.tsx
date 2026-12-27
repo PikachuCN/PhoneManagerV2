@@ -4,14 +4,14 @@ import {
   DesktopOutlined,
   DisconnectOutlined,
   FolderOpenOutlined,
+  InfoCircleOutlined,
   LinkOutlined,
   MobileOutlined,
   ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
-import { ProCard } from '@ant-design/pro-components';
 import { useAccess } from '@umijs/max';
-import { Alert, Badge, Button, InputNumber, Space, Tabs, message } from 'antd';
+import { Alert, Badge, Button, InputNumber, Space, Tabs, Tooltip, Typography, message } from 'antd';
 import React, { useCallback, useEffect, useState } from 'react';
 import ApkInstallView from '@/components/WebAdb/ApkInstallView';
 import FileManagerView from '@/components/WebAdb/FileManagerView';
@@ -79,68 +79,103 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
       ),
       children: (
         <div>
-          <ProCard bordered style={{ marginBottom: 16 }}>
-            <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-              <Space wrap>
-                <span>目标本机 ADB 端口:</span>
-                <InputNumber
-                  min={1}
-                  max={65535}
-                  value={adbPort}
-                  onChange={(v) => setAdbPort(v || 5555)}
-                  disabled={remoteAdb.connected}
-                  style={{ width: 100 }}
-                />
-                {!remoteAdb.connected ? (
-                  <Button
-                    type="primary"
-                    icon={<LinkOutlined />}
-                    loading={remoteAdb.connecting}
-                    onClick={() => remoteAdb.connect(adbPort)}
-                  >
-                    通过反向隧道连接远程 WebADB
-                  </Button>
-                ) : (
-                  <Button danger icon={<DisconnectOutlined />} onClick={remoteAdb.disconnect}>
-                    断开远程 WebADB
-                  </Button>
-                )}
+          {/* 紧凑单行连接状态栏，释放 720p 矮屏垂直空间 */}
+          <div
+            style={{
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: 8,
+              padding: '8px 12px',
+              marginBottom: 10,
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <Space wrap size={8}>
+              <span style={{ fontSize: 12, color: '#475569' }}>ADB 端口:</span>
+              <InputNumber
+                size="small"
+                min={1}
+                max={65535}
+                value={adbPort}
+                onChange={(v) => setAdbPort(v || 5555)}
+                disabled={remoteAdb.connected}
+                style={{ width: 84 }}
+              />
+              {!remoteAdb.connected ? (
                 <Button
-                  icon={<ThunderboltOutlined />}
-                  loading={enablingAdb}
-                  onClick={handleEnableRemoteWebAdb}
+                  size="small"
+                  type="primary"
+                  icon={<LinkOutlined />}
+                  loading={remoteAdb.connecting}
+                  onClick={() => remoteAdb.connect(adbPort)}
                 >
-                  远程开启 WebADB / 探测端口
+                  连接远程 WebADB
                 </Button>
-              </Space>
-              <Space>
-                <Badge status={remoteAdb.connected ? 'success' : 'default'} />
-                <span>{remoteAdb.connected ? '远程 ADB 隧道已认证' : '未连接'}</span>
-              </Space>
+              ) : (
+                <Button
+                  size="small"
+                  danger
+                  icon={<DisconnectOutlined />}
+                  onClick={remoteAdb.disconnect}
+                >
+                  断开连接
+                </Button>
+              )}
+              <Button
+                size="small"
+                icon={<ThunderboltOutlined />}
+                loading={enablingAdb}
+                onClick={handleEnableRemoteWebAdb}
+              >
+                远程开启 / 探测端口
+              </Button>
             </Space>
 
-            {remoteAdb.error && (
-              <Alert
-                type="error"
-                showIcon
-                style={{ marginTop: 12 }}
-                message="远程 WebADB 连接失败"
-                description={
-                  <div>
-                    <div>{remoteAdb.error}</div>
-                    <div style={{ marginTop: 4, fontSize: 12, color: '#64748b' }}>
-                      提示：若手机重启导致 5555 端口关闭，请先切换到「无障碍远程桌面」Tab 免 ADB 操控，并点击「打开无线调试设置」恢复！
-                    </div>
+            <Space size={6}>
+              <Badge status={remoteAdb.connected ? 'success' : 'default'} />
+              <span style={{ fontSize: 12, color: remoteAdb.connected ? '#15803d' : '#64748b' }}>
+                {remoteAdb.connected ? '远程 ADB 隧道已认证' : '未连接'}
+              </span>
+              <Tooltip title="免公网暴露 · 零客户端软件：通过手机 Smux v2 反向隧道直连手机 127.0.0.1:5555（或动态无线调试端口），全程经 RBAC 鉴权与操作审计。">
+                <InfoCircleOutlined style={{ color: '#94a3b8', cursor: 'help' }} />
+              </Tooltip>
+            </Space>
+          </div>
+
+          {remoteAdb.error && (
+            <Alert
+              type="error"
+              showIcon
+              style={{ marginBottom: 10 }}
+              message="远程 WebADB 连接失败"
+              description={
+                <div style={{ fontSize: 12 }}>
+                  <div>{remoteAdb.error}</div>
+                  <div style={{ marginTop: 4, color: '#64748b' }}>
+                    提示：若手机重启导致 5555 端口关闭，请先切换到「无障碍远程桌面」Tab 免 ADB 操控，并点击「打开无线调试设置」恢复！
                   </div>
-                }
-              />
-            )}
-          </ProCard>
+                </div>
+              }
+            />
+          )}
 
           {remoteAdb.connected && remoteAdb.adb ? (
-            <ProCard bordered>
+            <div
+              style={{
+                border: '1px solid #e2e8f0',
+                borderRadius: 10,
+                padding: '6px 12px 12px',
+                background: '#ffffff',
+              }}
+            >
               <Tabs
+                size="small"
                 defaultActiveKey="scrcpy"
+                tabBarStyle={{ marginBottom: 10 }}
                 items={[
                   {
                     key: 'scrcpy',
@@ -194,14 +229,48 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
                   },
                 ]}
               />
-            </ProCard>
+            </div>
           ) : (
-            <Alert
-              type="info"
-              showIcon
-              message="免公网暴露 · 零客户端软件"
-              description="远程 WebADB 通过手机已建立的 Smux v2 反向隧道直连手机 127.0.0.1:5555（或动态无线调试端口），所有传输均经 RBAC 鉴权与操作审计。"
-            />
+            <div
+              style={{
+                border: '1px dashed #cbd5e1',
+                borderRadius: 10,
+                background: '#f8fafc',
+                minHeight: 'clamp(240px, 42dvh, 420px)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                textAlign: 'center',
+                padding: '24px 16px',
+                gap: 10,
+              }}
+            >
+              <DesktopOutlined style={{ fontSize: 38, color: '#1677ff' }} />
+              <Typography.Text strong style={{ fontSize: 15 }}>
+                通过 Smux v2 反向隧道直连手机 WebADB（127.0.0.1:{adbPort}）
+              </Typography.Text>
+              <Typography.Text type="secondary" style={{ maxWidth: 520, fontSize: 12 }}>
+                免公网暴露、零客户端软件，连接后即可开启 60fps Scrcpy 实时投屏、Shell 终端、文件管理与 APK 推送安装。若 5555 端口未开启，可切换至「无障碍远程桌面」免 ADB 操控。
+              </Typography.Text>
+              <Space wrap style={{ marginTop: 4 }}>
+                <Button
+                  type="primary"
+                  icon={<LinkOutlined />}
+                  loading={remoteAdb.connecting}
+                  onClick={() => remoteAdb.connect(adbPort)}
+                >
+                  立即连接远程 WebADB
+                </Button>
+                <Button
+                  icon={<ThunderboltOutlined />}
+                  loading={enablingAdb}
+                  onClick={handleEnableRemoteWebAdb}
+                >
+                  远程开启 / 探测端口
+                </Button>
+              </Space>
+            </div>
           )}
         </div>
       ),
@@ -217,11 +286,7 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
           <span>无障碍远程桌面（免 ADB 永驻兜底）</span>
         </Space>
       ),
-      children: (
-        <ProCard bordered>
-          <AccessibilityView deviceId={deviceId} />
-        </ProCard>
-      ),
+      children: <AccessibilityView deviceId={deviceId} />,
     });
   }
 
@@ -229,6 +294,9 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
     <Tabs
       defaultActiveKey={canWebAdb ? 'webadb' : 'accessibility'}
       type="card"
+      size="small"
+      destroyInactiveTabPane
+      tabBarStyle={{ marginBottom: 10 }}
       items={mainTabs}
     />
   );

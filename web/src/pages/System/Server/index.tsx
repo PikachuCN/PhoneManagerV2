@@ -148,19 +148,22 @@ const ServerStatusPage: React.FC = () => {
       ]}
     >
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-        <Col xs={12} md={6}>
+        <Col xs={24} sm={12} xl={6}>
           <ProCard bordered loading={loading} style={{ height: '100%' }}>
             <Statistic
               title="Go 堆内存占用 (Alloc)"
               value={info ? `${info.memAllocMB.toFixed(1)} MB` : '-'}
               prefix={<DashboardOutlined style={{ color: '#1677ff' }} />}
             />
-            <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>
-              系统申请总量 (Sys): {info ? `${info.memSysMB.toFixed(1)} MB` : '-'} · GC: {info?.numGC ?? 0}
-            </div>
+            <Space wrap size={[10, 2]} style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>
+              <span style={{ whiteSpace: 'nowrap' }}>
+                系统申请 (Sys): {info ? `${info.memSysMB.toFixed(1)} MB` : '-'}
+              </span>
+              <span style={{ whiteSpace: 'nowrap' }}>GC: {info?.numGC ?? 0}</span>
+            </Space>
           </ProCard>
         </Col>
-        <Col xs={12} md={6}>
+        <Col xs={24} sm={12} xl={6}>
           <ProCard bordered loading={loading} style={{ height: '100%' }}>
             <Statistic
               title="活跃 Goroutines"
@@ -172,7 +175,7 @@ const ServerStatusPage: React.FC = () => {
             </div>
           </ProCard>
         </Col>
-        <Col xs={12} md={6}>
+        <Col xs={24} sm={12} xl={6}>
           <ProCard bordered loading={loading} style={{ height: '100%' }}>
             <Statistic
               title="活跃 Smux 反向隧道"
@@ -180,13 +183,15 @@ const ServerStatusPage: React.FC = () => {
               suffix="条"
               prefix={<CloudServerOutlined style={{ color: '#0284c7' }} />}
             />
-            <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>
-              Smux 流: {info?.totalSmuxStreams ?? 0} · 代理端口: {info?.socks5ActivePorts ?? 0} (并发{' '}
-              {info?.socks5ActiveConns ?? 0})
-            </div>
+            <Space wrap size={[10, 2]} style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>
+              <span style={{ whiteSpace: 'nowrap' }}>Smux 流: {info?.totalSmuxStreams ?? 0}</span>
+              <span style={{ whiteSpace: 'nowrap' }}>
+                代理端口: {info?.socks5ActivePorts ?? 0}（并发 {info?.socks5ActiveConns ?? 0}）
+              </span>
+            </Space>
           </ProCard>
         </Col>
-        <Col xs={12} md={6}>
+        <Col xs={24} sm={12} xl={6}>
           <ProCard bordered loading={loading} style={{ height: '100%' }}>
             <Statistic
               title="服务持续运行时间"
@@ -195,7 +200,7 @@ const ServerStatusPage: React.FC = () => {
               valueStyle={{ fontSize: 'clamp(16px, 1.4vw, 20px)' }}
             />
             <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>
-              数据库方言: <Tag color="blue">{info?.dbDriver || 'sqlite'}</Tag>
+              数据库方言: <Tag color="blue" style={{ marginInlineEnd: 0 }}>{info?.dbDriver || 'sqlite'}</Tag>
             </div>
           </ProCard>
         </Col>
@@ -241,7 +246,7 @@ const ServerStatusPage: React.FC = () => {
 
         <Row gutter={[16, 16]}>
           {geoItems.map((item) => (
-            <Col key={item.kind} xs={24} md={8}>
+            <Col key={item.kind} xs={24} lg={8}>
               <div
                 style={{
                   border: '1px solid #e2e8f0',
@@ -320,7 +325,7 @@ const ServerStatusPage: React.FC = () => {
       <ProCard title="服务端构建与环境明细" bordered loading={loading}>
         <AdaptiveDescriptions
           maxColumns={3}
-          twoColMinWidth={520}
+          twoColMinWidth={580}
           threeColMinWidth={940}
           bordered
           size="small"

@@ -20,6 +20,7 @@ const RightContent: React.FC = () => {
 
   const user = initialState?.currentUser;
   const versionInfo = initialState?.versionInfo;
+  const displayName = user?.displayName || user?.username || '管理员';
 
   const handleLogout = () => {
     clearToken();
@@ -31,8 +32,8 @@ const RightContent: React.FC = () => {
     {
       key: 'info',
       label: (
-        <div style={{ padding: '4px 0', minWidth: 160 }}>
-          <div style={{ fontWeight: 600 }}>{user?.displayName || user?.username}</div>
+        <div style={{ padding: '4px 0', minWidth: 160, maxWidth: 240 }}>
+          <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{displayName}</div>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             角色:{' '}
             {(user?.roles || [])
@@ -67,7 +68,7 @@ const RightContent: React.FC = () => {
   ];
 
   return (
-    <Space size={14} style={{ paddingRight: 8 }}>
+    <Space size={10} style={{ paddingRight: 4, maxWidth: '100%' }}>
       <Tooltip
         title={
           <div>
@@ -81,18 +82,44 @@ const RightContent: React.FC = () => {
         <Tag
           color="processing"
           icon={<SafetyCertificateOutlined />}
-          style={{ marginInlineEnd: 0, cursor: 'default', borderRadius: 999 }}
+          style={{
+            marginInlineEnd: 0,
+            cursor: 'default',
+            borderRadius: 999,
+            maxWidth: 120,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            verticalAlign: 'middle',
+          }}
         >
           {versionInfo?.version || 'v2.0.0'}
         </Tag>
       </Tooltip>
 
       <Dropdown menu={{ items: menuItems }} placement="bottomRight" trigger={['click']}>
-        <Space style={{ cursor: 'pointer', padding: '0 6px' }}>
-          <Avatar size={28} icon={<UserOutlined />} style={{ backgroundColor: '#1677ff' }} />
-          <span style={{ fontWeight: 500, fontSize: 13 }}>
-            {user?.displayName || user?.username || '管理员'}
-          </span>
+        <Space size={6} style={{ cursor: 'pointer', padding: '0 6px', maxWidth: 184 }}>
+          <Avatar
+            size={28}
+            icon={<UserOutlined />}
+            style={{ backgroundColor: '#1677ff', flexShrink: 0 }}
+          />
+          <Tooltip title={displayName}>
+            <span
+              style={{
+                display: 'inline-block',
+                maxWidth: 128,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                verticalAlign: 'middle',
+                fontWeight: 500,
+                fontSize: 13,
+              }}
+            >
+              {displayName}
+            </span>
+          </Tooltip>
         </Space>
       </Dropdown>
 

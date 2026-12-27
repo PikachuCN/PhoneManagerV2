@@ -7,7 +7,7 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { Button, Popconfirm, Tag, message } from 'antd';
+import { Button, Popconfirm, Space, Tag, message } from 'antd';
 import React, { useRef, useState } from 'react';
 import {
   createDeviceGroup,
@@ -39,56 +39,76 @@ const DeviceGroupsPage: React.FC = () => {
   };
 
   const columns: ProColumns<API.DeviceGroup>[] = [
-    { title: 'ID', dataIndex: 'id', width: 70 },
-    { title: '分组名称', dataIndex: 'name', width: 180 },
+    { title: 'ID', dataIndex: 'id', width: 54 },
+    { title: '分组名称', dataIndex: 'name', width: 136, ellipsis: true },
     {
       title: '路由编码 (code)',
       dataIndex: 'code',
-      width: 160,
+      width: 136,
       render: (_, r) => (
-        <Tag color="blue" className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 136 }}>
+        <Tag
+          color="blue"
+          className="pm-mono pm-tag-ellipsis"
+          style={{ maxWidth: 116, marginInlineEnd: 0 }}
+        >
           {r.code || '-'}
         </Tag>
       ),
     },
     {
       title: '纳管设备数',
-      width: 110,
+      width: 94,
       render: (_, r) => (
-        <span>
+        <span style={{ whiteSpace: 'nowrap' }}>
           <b>{r.deviceCount ?? 0}</b> 台
         </span>
       ),
     },
-    { title: '说明', dataIndex: 'description', width: 200, ellipsis: true },
+    { title: '说明', dataIndex: 'description', width: 150, ellipsis: true },
     {
       title: '创建时间',
       dataIndex: 'createdAt',
-      width: 170,
-      render: (_, r) => formatTime(r.createdAt),
+      width: 146,
+      render: (_, r) => (
+        <span style={{ whiteSpace: 'nowrap' }}>
+          {formatTime(r.createdAt, 'YYYY-MM-DD HH:mm')}
+        </span>
+      ),
     },
     {
       title: '操作',
       valueType: 'option',
-      width: 176,
-      fixed: 'right',
+      width: 138,
       render: (_, r) => [
-        <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
-          编辑
-        </Button>,
-        <Popconfirm
-          key="del"
-          title="确认删除该设备分组？分组下设备将变为未分组。"
-          onConfirm={async () => {
-            await deleteDeviceGroup(r.id);
-            message.success('已删除分组');
-            actionRef.current?.reload();
-          }}
-        >
-          <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-            删除
+        <Space key="ops" size={2}>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 2 }}
+            icon={<EditOutlined />}
+            onClick={() => openEdit(r)}
+          >
+            编辑
           </Button>
-        </Popconfirm>,
+          <Popconfirm
+            title="确认删除该设备分组？分组下设备将变为未分组。"
+            onConfirm={async () => {
+              await deleteDeviceGroup(r.id);
+              message.success('已删除分组');
+              actionRef.current?.reload();
+            }}
+          >
+            <Button
+              type="link"
+              size="small"
+              danger
+              style={{ paddingInline: 2 }}
+              icon={<DeleteOutlined />}
+            >
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>,
       ],
     },
   ];
@@ -102,7 +122,8 @@ const DeviceGroupsPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         search={false}
-        scroll={{ x: 1090 }}
+        tableLayout="fixed"
+        scroll={{ x: 860 }}
         toolBarRender={() => [
           <Button key="add" type="primary" icon={<PlusOutlined />} onClick={openCreate}>
             新建分组
@@ -122,7 +143,7 @@ const DeviceGroupsPage: React.FC = () => {
         onOpenChange={setModalOpen}
         initialValues={editing || undefined}
         width="min(480px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        modalProps={{ destroyOnClose: true, centered: true }}
         onFinish={async (values) => {
           if (editing) {
             await updateDeviceGroup(editing.id, values);

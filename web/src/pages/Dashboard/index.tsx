@@ -98,6 +98,7 @@ const DashboardPage: React.FC = () => {
     ...item,
     version: item.version || '未知',
   }));
+  const versionTotal = versionData.reduce((sum, item) => sum + (item.count || 0), 0);
   const mcmsDist = data?.mcmsDistribution || [];
 
   return (
@@ -206,8 +207,14 @@ const DashboardPage: React.FC = () => {
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={24} lg={16}>
           <ProCard
-            title="近 30 天全网流量拆分趋势（MB）"
-            subTitle="代理业务流量（4G/5G 出口）vs 系统管控开销（APK升级/日志）"
+            title={
+              <div style={{ lineHeight: 1.4 }}>
+                <div style={{ fontWeight: 600 }}>近 30 天全网流量趋势</div>
+                <div style={{ fontSize: 12, fontWeight: 400, color: '#64748b', marginTop: 2 }}>
+                  代理业务流量（4G/5G 出口）与系统管控开销（单位：MB）
+                </div>
+              </div>
+            }
             bordered
             loading={loading}
             style={{ height: '100%' }}
@@ -267,29 +274,97 @@ const DashboardPage: React.FC = () => {
             extra={<a onClick={() => history.push('/ota/releases')}>OTA 升级管理</a>}
           >
             {versionData.length > 0 ? (
-              <div style={{ width: '100%', height: 300 }}>
-                <ResponsiveContainer>
-                  <PieChart>
-                    <Pie
-                      data={versionData}
-                      dataKey="count"
-                      nameKey="version"
-                      cx="50%"
-                      cy="45%"
-                      innerRadius={46}
-                      outerRadius={74}
-                      paddingAngle={3}
-                      label={(entry: any) => `${entry.count ?? 0}台`}
-                      labelLine={{ strokeWidth: 1 }}
+              <div style={{ display: 'flex', flexDirection: 'column', height: 300 }}>
+                <div style={{ position: 'relative', width: '100%', height: 208, flexShrink: 0 }}>
+                  <ResponsiveContainer>
+                    <PieChart margin={{ top: 6, right: 6, bottom: 6, left: 6 }}>
+                      <Pie
+                        data={versionData}
+                        dataKey="count"
+                        nameKey="version"
+                        cx="50%"
+                        cy="50%"
+                        innerRadius="52%"
+                        outerRadius="82%"
+                        paddingAngle={versionData.length > 1 ? 3 : 0}
+                        label={false}
+                        labelLine={false}
+                      >
+                        {versionData.map((_, idx) => (
+                          <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip formatter={(value: any, name: any) => [`${value} 台`, String(name || '未知')]} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    <div style={{ fontSize: 22, fontWeight: 600, color: '#0f172a', lineHeight: 1.2 }}>
+                      {versionTotal}
+                    </div>
+                    <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>台在线/登记</div>
+                  </div>
+                </div>
+                <div
+                  style={{
+                    flex: 1,
+                    minHeight: 0,
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignContent: 'flex-start',
+                    justifyContent: 'center',
+                    gap: '6px 14px',
+                    paddingTop: 8,
+                  }}
+                >
+                  {versionData.map((item, idx) => (
+                    <div
+                      key={`${item.version}-${idx}`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 12,
+                        color: '#334155',
+                        maxWidth: '100%',
+                      }}
                     >
-                      {versionData.map((_, idx) => (
-                        <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip formatter={(value: any, name: any) => [`${value} 台`, String(name || '未知')]} />
-                    <Legend wrapperStyle={{ fontSize: 12 }} />
-                  </PieChart>
-                </ResponsiveContainer>
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: '50%',
+                          backgroundColor: PIE_COLORS[idx % PIE_COLORS.length],
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          maxWidth: 140,
+                        }}
+                        title={item.version}
+                      >
+                        {item.version}
+                      </span>
+                      <Typography.Text strong style={{ fontSize: 12, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                        {item.count ?? 0} 台
+                      </Typography.Text>
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : (
               <Empty description="暂无已上线 Agent 版本数据" style={{ padding: '48px 0' }} />
@@ -313,11 +388,11 @@ const DashboardPage: React.FC = () => {
             headStyle={{ flexWrap: 'wrap', gap: 8 }}
             extra={<a onClick={() => history.push('/integration/mcms')}>同步设置</a>}
           >
-            <Row gutter={16} style={{ marginBottom: 16 }}>
-              <Col span={12}>
+            <Row gutter={[16, 12]} style={{ marginBottom: 16 }}>
+              <Col xs={24} sm={12}>
                 <Statistic title="已绑定资产台账" value={mcmsBound} suffix="台" valueStyle={{ color: '#1677ff' }} />
               </Col>
-              <Col span={12}>
+              <Col xs={24} sm={12}>
                 <Statistic title="未关联设备" value={mcmsUnbound} suffix="台" valueStyle={{ color: '#f59e0b' }} />
               </Col>
             </Row>

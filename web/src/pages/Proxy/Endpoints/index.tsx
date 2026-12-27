@@ -14,7 +14,6 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import {
-  ModalForm,
   PageContainer,
   ProCard,
   ProFormDependency,
@@ -35,7 +34,6 @@ import {
   Dropdown,
   Input,
   Modal,
-  Popconfirm,
   Radio,
   Row,
   Select,
@@ -47,8 +45,11 @@ import {
   Typography,
   message,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
+import { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
   assignProxyPorts,
@@ -63,7 +64,7 @@ import {
 } from '@/services/proxy';
 import { copyText, formatBytes, formatRelativeTime } from '@/utils/format';
 import ProxyBatchExportModal from './ProxyBatchExportModal';
-import ProxyLogsDrawer from './ProxyLogsDrawer';
+import ProxyLogsModal from './ProxyLogsModal';
 import ProxyPolicyModal from './ProxyPolicyModal';
 import ProxyTestModal from './ProxyTestModal';
 import {
@@ -82,6 +83,7 @@ const DOCKER_DEFAULT_PORT_MAX = 10100;
 const ProxyEndpointsPage: React.FC = () => {
   const access = useAccess();
   const actionRef = useRef<ActionType>();
+  const { unpinTableFixed } = useResponsiveLayout();
   const { openDetail, workspaceModals } = useDeviceWorkspace(() => {
     refreshAll();
   });
@@ -98,10 +100,10 @@ const ProxyEndpointsPage: React.FC = () => {
   const [keyword, setKeyword] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
-  // Modals & Drawers state
+  // Modals state
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
-  const [logsDrawerOpen, setLogsDrawerOpen] = useState(false);
+  const [logsModalOpen, setLogsModalOpen] = useState(false);
   const [logsDeviceId, setLogsDeviceId] = useState<number | undefined>(undefined);
   const [testingRecord, setTestingRecord] = useState<API.DeviceProxyPort | null>(null);
 
@@ -319,8 +321,8 @@ const ProxyEndpointsPage: React.FC = () => {
     {
       title: '手机设备',
       dataIndex: 'deviceName',
-      width: 225,
-      fixed: 'left',
+      width: 215,
+      fixed: unpinTableFixed ? undefined : 'left',
       render: (_, r) => {
         const carrierLabel = [r.carrier, r.networkType].filter(Boolean).join(' ');
         return (
@@ -556,21 +558,49 @@ const ProxyEndpointsPage: React.FC = () => {
                 </Tag>
               ) : null}
             </Space>
-            <div style={{ color: '#94a3b8', fontSize: 11, marginTop: 2 }}>
-              {r.lastTestStatus === 'failed' && r.lastTestError
-                ? r.lastTestError
-                : displayLoc ||
+            {r.lastTestStatus === 'failed' && r.lastTestError ? (
+              <Tooltip title={r.lastTestError}>
+                <div
+                  style={{
+                    color: '#dc2626',
+                    fontSize: 11,
+                    marginTop: 2,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    maxWidth: 192,
+                    cursor: 'help',
+                  }}
+                >
+                  {r.lastTestError}
+                </div>
+              </Tooltip>
+            ) : (
+              <div
+                style={{
+                  color: '#94a3b8',
+                  fontSize: 11,
+                  marginTop: 2,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  maxWidth: 192,
+                }}
+                title={displayLoc || undefined}
+              >
+                {displayLoc ||
                   (r.lastTestedAt ? `测于 ${formatRelativeTime(r.lastTestedAt)}` : '尚未实测')}
-            </div>
+              </div>
+            )}
           </div>
         );
       },
     },
     {
       title: '流量 / 并发',
-      width: 135,
+      width: 125,
       render: (_, r) => (
-        <div style={{ fontSize: 12 }}>
+        <div style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
           <div>{formatBytes((r.totalTxBytes || 0) + (r.totalRxBytes || 0))}</div>
           <div style={{ color: '#64748b', fontSize: 11 }}>
             活跃并发: {r.activeConns ?? 0}
@@ -580,57 +610,74 @@ const ProxyEndpointsPage: React.FC = () => {
     },
     {
       title: '操作',
-      valueType: 'option',
-      width: 210,
-      fixed: 'right',
+      width: 150,
+      fixed: unpinTableFixed ? undefined : 'right',
       render: (_, r) => {
         const allocated = hasAllocatedPort(r);
-        return [
-          <Button
-            key="test"
-            type="link"
-            size="small"
-            style={{ padding: '0 4px' }}
-            icon={<ThunderboltOutlined />}
-            onClick={() => setTestingRecord(r)}
-          >
-            实测 / 诊断
-          </Button>,
-          allocated && access.canManageProxy && (
+        const moreItems: MenuProps['items'] = [];
+
+        if (allocated && access.canManageProxy) {
+          moreItems.push({
+            key: 'edit',
+            icon: <EditOutlined />,
+            label: '编辑端口',
+            onClick: () => handleOpenEditPort(r),
+          });
+        }
+
+        moreItems.push({
+          key: 'logs',
+          icon: <FileSearchOutlined />,
+          label: '查看该机日志',
+          onClick: () => {
+            setLogsDeviceId(r.deviceId);
+            setLogsModalOpen(true);
+          },
+        });
+
+        if (allocated && access.canManageProxy) {
+          moreItems.push({ type: 'divider' });
+          moreItems.push({
+            key: 'release',
+            icon: <DeleteOutlined />,
+            label: '释放端口',
+            danger: true,
+            onClick: () => {
+              Modal.confirm({
+                title: `确认释放专属端口 :${r.port}？`,
+                content: '释放后随时可点击「一键生成端口」恢复。',
+                okText: '确认释放',
+                okType: 'danger',
+                cancelText: '取消',
+                centered: true,
+                onOk: async () => {
+                  await deleteProxyPort(r.deviceId);
+                  message.success(`已释放端口 :${r.port}`);
+                  await loadMetaAndPorts();
+                },
+              });
+            },
+          });
+        }
+
+        return (
+          <Space size={4} wrap={false}>
             <Button
-              key="edit"
               type="link"
               size="small"
               style={{ padding: '0 4px' }}
-              icon={<EditOutlined />}
-              onClick={() => handleOpenEditPort(r)}
+              icon={<ThunderboltOutlined />}
+              onClick={() => setTestingRecord(r)}
             >
-              编辑
+              实测
             </Button>
-          ),
-          allocated && access.canManageProxy && (
-            <Popconfirm
-              key="del"
-              title={`确认释放专属端口 :${r.port}？`}
-              description="释放后随时可点击「一键生成端口」恢复"
-              onConfirm={async () => {
-                await deleteProxyPort(r.deviceId);
-                message.success(`已释放端口 :${r.port}`);
-                loadMetaAndPorts();
-              }}
-            >
-              <Button
-                type="link"
-                size="small"
-                danger
-                style={{ padding: '0 4px' }}
-                icon={<DeleteOutlined />}
-              >
-                释放
+            <Dropdown menu={{ items: moreItems }} trigger={['click']}>
+              <Button type="link" size="small" style={{ padding: '0 4px' }}>
+                更多 <DownOutlined style={{ fontSize: 10 }} />
               </Button>
-            </Popconfirm>
-          ),
-        ];
+            </Dropdown>
+          </Space>
+        );
       },
     },
   ];
@@ -689,18 +736,25 @@ const ProxyEndpointsPage: React.FC = () => {
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
-                alignItems: 'flex-start',
-                gap: 8,
+                alignItems: 'center',
+                gap: 6,
+                flexWrap: 'nowrap',
               }}
             >
-              <span style={{ color: 'rgba(0, 0, 0, 0.45)', fontSize: 14 }}>
-                当前默认接入策略
+              <span
+                style={{
+                  color: 'rgba(0, 0, 0, 0.45)',
+                  fontSize: 14,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                默认接入策略
               </span>
               {access.canManageProxy && (
                 <Button
                   type="link"
                   size="small"
-                  style={{ padding: 0, height: 'auto' }}
+                  style={{ padding: 0, height: 'auto', whiteSpace: 'nowrap', flexShrink: 0 }}
                   icon={<SettingOutlined />}
                   onClick={() => setPolicyModalOpen(true)}
                 >
@@ -764,6 +818,51 @@ const ProxyEndpointsPage: React.FC = () => {
         />
       )}
 
+      {/* 独立清爽筛选条：搜索框 + 状态筛选按钮组 */}
+      <ProCard
+        bordered
+        bodyStyle={{ padding: '12px 16px' }}
+        style={{ marginBottom: 12 }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+        >
+          <Input
+            allowClear
+            prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+            placeholder="搜索设备名 / 资产号 / 端口 / 出口IP / 运营商"
+            value={keyword}
+            onChange={(e) => setKeyword(e.target.value)}
+            style={{ width: 'min(260px, 100%)', flex: '0 1 260px' }}
+          />
+          <Space size={[6, 6]} wrap>
+            {(
+              [
+                { value: 'all', label: `全部 (${filterCounts.all})` },
+                { value: 'ready', label: `在线且4G就绪 (${filterCounts.ready})` },
+                { value: 'online', label: `仅在线 (${filterCounts.online})` },
+                { value: 'failed', label: `最近实测异常 (${filterCounts.failed})` },
+              ] as { value: StatusFilter; label: string }[]
+            ).map((item) => (
+              <Button
+                key={item.value}
+                size="small"
+                type={statusFilter === item.value ? 'primary' : 'default'}
+                onClick={() => setStatusFilter(item.value)}
+              >
+                {item.label}
+              </Button>
+            ))}
+          </Space>
+        </div>
+      </ProCard>
+
       {/* 主视图：全量手机 4G 专属代理端口表 */}
       <ProTable<API.DeviceProxyPort>
         actionRef={actionRef}
@@ -772,84 +871,57 @@ const ProxyEndpointsPage: React.FC = () => {
         dataSource={filteredPorts}
         search={false}
         options={false}
-        scroll={{ x: 1300 }}
-        headerTitle={
-          <Space size={10} wrap>
-            <span>手机 4G/5G 专属代理端口列表</span>
-            <Input
-              allowClear
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-              placeholder="搜索设备名 / 资产号 / 端口 / 出口IP / 运营商"
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-              style={{ width: 280 }}
-            />
-            <Radio.Group
-              size="small"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <Radio.Button value="all">全部 ({filterCounts.all})</Radio.Button>
-              <Radio.Button value="ready">
-                在线且4G就绪 ({filterCounts.ready})
-              </Radio.Button>
-              <Radio.Button value="online">仅在线 ({filterCounts.online})</Radio.Button>
-              <Radio.Button value="failed">
-                最近实测异常 ({filterCounts.failed})
-              </Radio.Button>
-            </Radio.Group>
-          </Space>
-        }
+        scroll={{ x: 'max-content' }}
+        headerTitle="手机 4G/5G 专属代理端口列表"
         toolBarRender={() => [
-          <Space.Compact key="batch-test">
+          <Space key="toolbar-actions" size={[8, 8]} wrap>
+            <Space.Compact>
+              <Button
+                type="primary"
+                icon={<ThunderboltOutlined />}
+                loading={batchTesting}
+                onClick={() => handleRunBatchTest()}
+              >
+                一键批量实测
+              </Button>
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'custom-batch',
+                      label: '指定目标网址 / 切换协议批量实测...',
+                      onClick: () => setBatchModalOpen(true),
+                    },
+                  ],
+                }}
+              >
+                <Button type="primary" icon={<DownOutlined />} disabled={batchTesting} />
+              </Dropdown>
+            </Space.Compact>
             <Button
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              loading={batchTesting}
-              onClick={() => handleRunBatchTest()}
+              icon={<ExportOutlined />}
+              onClick={() => setExportModalOpen(true)}
             >
-              一键批量实测
+              批量导出代理
             </Button>
-            <Dropdown
-              menu={{
-                items: [
-                  {
-                    key: 'custom-batch',
-                    label: '指定目标网址 / 切换协议批量实测...',
-                    onClick: () => setBatchModalOpen(true),
-                  },
-                ],
+            <Button
+              icon={<FileSearchOutlined />}
+              onClick={() => {
+                setLogsDeviceId(undefined);
+                setLogsModalOpen(true);
               }}
             >
-              <Button type="primary" icon={<DownOutlined />} disabled={batchTesting} />
-            </Dropdown>
-          </Space.Compact>,
-          <Button
-            key="export"
-            icon={<ExportOutlined />}
-            onClick={() => setExportModalOpen(true)}
-          >
-            批量导出代理
-          </Button>,
-          <Button
-            key="logs"
-            icon={<FileSearchOutlined />}
-            onClick={() => {
-              setLogsDeviceId(undefined);
-              setLogsDrawerOpen(true);
-            }}
-          >
-            代理请求日志
-          </Button>,
-          access.canManageProxy && (
-            <Button
-              key="policy"
-              icon={<SettingOutlined />}
-              onClick={() => setPolicyModalOpen(true)}
-            >
-              全局接入策略
+              代理请求日志
             </Button>
-          ),
+            {access.canManageProxy && (
+              <Button
+                icon={<SettingOutlined />}
+                onClick={() => setPolicyModalOpen(true)}
+              >
+                全局接入策略
+              </Button>
+            )}
+          </Space>,
         ]}
         columns={columns}
         pagination={{ defaultPageSize: 20, showSizeChanger: true }}
@@ -900,7 +972,7 @@ const ProxyEndpointsPage: React.FC = () => {
                 ) : (
                   <>
                     <Row gutter={[12, 12]} align="middle">
-                      <Col xs={24} md={6}>
+                      <Col xs={24} sm={12} lg={routeMode === 'pool' ? 8 : routeMode === 'sticky' ? 5 : 6}>
                         <Select
                           style={{ width: '100%' }}
                           value={routeMode}
@@ -912,7 +984,7 @@ const ProxyEndpointsPage: React.FC = () => {
                           ]}
                         />
                       </Col>
-                      <Col xs={12} md={5}>
+                      <Col xs={24} sm={12} lg={routeMode === 'pool' ? 8 : 5}>
                         <Select
                           style={{ width: '100%' }}
                           value={genUser}
@@ -928,7 +1000,7 @@ const ProxyEndpointsPage: React.FC = () => {
                           }))}
                         />
                       </Col>
-                      <Col xs={12} md={5}>
+                      <Col xs={24} sm={12} lg={routeMode === 'pool' ? 8 : routeMode === 'sticky' ? 4 : 5}>
                         <Input.Password
                           value={genPass}
                           onChange={(e) => setGenPass(e.target.value)}
@@ -936,7 +1008,7 @@ const ProxyEndpointsPage: React.FC = () => {
                         />
                       </Col>
                       {routeMode === 'device' && (
-                        <Col xs={24} md={8}>
+                        <Col xs={24} sm={12} lg={8}>
                           <Select
                             showSearch
                             optionFilterProp="label"
@@ -955,7 +1027,7 @@ const ProxyEndpointsPage: React.FC = () => {
                       )}
                       {routeMode === 'sticky' && (
                         <>
-                          <Col xs={12} md={4}>
+                          <Col xs={24} sm={12} lg={5}>
                             <Select
                               style={{ width: '100%' }}
                               value={genGroupCode}
@@ -967,7 +1039,7 @@ const ProxyEndpointsPage: React.FC = () => {
                               }))}
                             />
                           </Col>
-                          <Col xs={12} md={4}>
+                          <Col xs={24} sm={12} lg={5}>
                             <Input
                               value={genSessionId}
                               onChange={(e) => setGenSessionId(e.target.value)}
@@ -1054,6 +1126,8 @@ const ProxyEndpointsPage: React.FC = () => {
         onCancel={() => setBatchModalOpen(false)}
         confirmLoading={batchTesting}
         okText="开始并发实测"
+        width="min(560px, 94vw)"
+        centered
         onOk={() =>
           handleRunBatchTest({ protocol: batchProtocol, targetUrl: batchTargetUrl })
         }
@@ -1100,16 +1174,16 @@ const ProxyEndpointsPage: React.FC = () => {
         </Space>
       </Modal>
 
-      {/* 单机专属端口编辑弹窗（>=6 字段，grid 两列布局，destroyOnClose） */}
-      <ModalForm
+      {/* 单机专属端口编辑弹窗（>=6 字段，grid 两列布局，居中可全屏） */}
+      <WorkspaceModalForm
         title={`编辑专属代理端口 — ${editingPort?.deviceName || `设备 #${editingPort?.deviceId ?? ''}`}`}
         open={editPortOpen}
         onOpenChange={setEditPortOpen}
         initialValues={editingPort || undefined}
         grid
         rowProps={{ gutter: 16 }}
-        width="min(660px, 95vw)"
-        modalProps={{ destroyOnClose: true }}
+        defaultWidth="min(760px, 94vw)"
+        allowFullscreen
         onFinish={async (values) => {
           if (!editingPort) return false;
           const mode = values.authMode || 'inherit';
@@ -1133,7 +1207,7 @@ const ProxyEndpointsPage: React.FC = () => {
         <ProFormDigit
           name="port"
           label="专属监听端口"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12 }}
           rules={[{ required: true, message: '请输入监听端口号' }]}
           min={1024}
           max={65535}
@@ -1141,16 +1215,16 @@ const ProxyEndpointsPage: React.FC = () => {
         <ProFormSelect
           name="networkPolicy"
           label="手机蜂窝出网策略"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12 }}
           options={NETWORK_POLICY_OPTIONS}
         />
         <ProFormSelect
           name="authMode"
           label="接入鉴权方式"
-          colProps={{ span: 16 }}
+          colProps={{ xs: 24, sm: 12 }}
           options={PORT_AUTH_MODE_OPTIONS}
         />
-        <ProFormSwitch name="enabled" label="启用端口监听" colProps={{ span: 8 }} />
+        <ProFormSwitch name="enabled" label="启用端口监听" colProps={{ xs: 24, sm: 12 }} />
 
         <ProFormDependency name={['authMode']}>
           {({ authMode }) =>
@@ -1159,13 +1233,13 @@ const ProxyEndpointsPage: React.FC = () => {
                 <ProFormText
                   name="username"
                   label="独立认证账号"
-                  colProps={{ span: 12 }}
+                  colProps={{ xs: 24, sm: 12 }}
                   rules={[{ required: true, message: '请填写独立认证账号' }]}
                 />
                 <ProFormText
                   name="password"
                   label="独立认证密码"
-                  colProps={{ span: 12 }}
+                  colProps={{ xs: 24, sm: 12 }}
                   rules={[{ required: true, message: '请填写独立认证密码' }]}
                   fieldProps={{ className: 'pm-mono' }}
                 />
@@ -1180,7 +1254,7 @@ const ProxyEndpointsPage: React.FC = () => {
           colProps={{ span: 24 }}
           placeholder="留空则仅使用全局策略规则"
         />
-      </ModalForm>
+      </WorkspaceModalForm>
 
       {/* 四大专属子面板 */}
       <ProxyPolicyModal
@@ -1207,9 +1281,9 @@ const ProxyEndpointsPage: React.FC = () => {
         policy={effectivePolicy}
       />
 
-      <ProxyLogsDrawer
-        open={logsDrawerOpen}
-        onClose={() => setLogsDrawerOpen(false)}
+      <ProxyLogsModal
+        open={logsModalOpen}
+        onClose={() => setLogsModalOpen(false)}
         ports={ports}
         canManage={access.canManageProxy}
         initialDeviceId={logsDeviceId}

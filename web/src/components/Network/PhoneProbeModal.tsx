@@ -13,7 +13,6 @@ import {
   Button,
   Col,
   Divider,
-  Modal,
   Row,
   Select,
   Space,
@@ -24,6 +23,7 @@ import {
 } from 'antd';
 import { QRCodeSVG } from 'qrcode.react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import WorkspaceModal from '@/components/Layout/WorkspaceModal';
 import { createPhoneProbe, getPhoneProbeStatus } from '@/services/system';
 import { copyText, formatTime } from '@/utils/format';
 
@@ -247,13 +247,13 @@ const PhoneProbeModal: React.FC<PhoneProbeModalProps> = ({
   const hasFullPass = hits.some((h) => h.httpOk && h.wsOk);
 
   return (
-    <Modal
+    <WorkspaceModal
       open={open}
       onCancel={onClose}
-      destroyOnClose
-      width="min(780px, 94vw)"
+      defaultWidth="min(820px, 94vw)"
+      allowFullscreen
       title={
-        <Space>
+        <Space size={8}>
           <QrcodeOutlined style={{ color: '#1677ff' }} />
           <span>手机免装 App 扫码连通快测</span>
         </Space>
@@ -561,7 +561,7 @@ const PhoneProbeModal: React.FC<PhoneProbeModalProps> = ({
           )}
         </Col>
       </Row>
-    </Modal>
+    </WorkspaceModal>
   );
 };
 

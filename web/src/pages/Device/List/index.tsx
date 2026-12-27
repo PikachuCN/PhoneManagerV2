@@ -15,7 +15,6 @@ import {
   UsbOutlined,
 } from '@ant-design/icons';
 import {
-  ModalForm,
   PageContainer,
   ProFormDigit,
   ProFormSelect,
@@ -42,6 +41,8 @@ import {
 } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
 import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
+import WorkspaceModal, { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   deleteDevice,
   getDeviceById,
@@ -58,6 +59,7 @@ import { copyText, formatRelativeTime, MCMS_STATUS_MAP } from '@/utils/format';
 
 const DeviceListPage: React.FC = () => {
   const access = useAccess();
+  const { unpinTableFixed } = useResponsiveLayout();
   const actionRef = useRef<ActionType>();
   const { openDetail, openRemote, workspaceModals } = useDeviceWorkspace(() => {
     actionRef.current?.reload();
@@ -199,39 +201,79 @@ const DeviceListPage: React.FC = () => {
     {
       title: '设备名称 / 标识',
       dataIndex: 'name',
-      width: 230,
-      fixed: 'left',
+      width: 216,
+      fixed: unpinTableFixed ? undefined : 'left',
       search: false,
-      render: (_, r) => (
-        <div>
-          <Space size={6}>
-            <Badge status={r.isOnline ? 'success' : 'default'} />
-            <a style={{ fontWeight: 600 }} onClick={() => openDetail(r.id)}>
-              {r.name || r.marketName || r.model || `设备 #${r.id}`}
-            </a>
-            {r.isEnterpriseMode && (
-              <Tooltip title="企业专机模式 (Device Owner)">
-                <Tag color="purple" icon={<SafetyCertificateOutlined />} style={{ marginInlineEnd: 0 }}>
-                  DO
-                </Tag>
+      render: (_, r) => {
+        const displayName = r.name || r.marketName || r.model || `设备 #${r.id}`;
+        const modelText = r.marketName || `${r.brand || ''} ${r.model || ''}`.trim() || '-';
+        return (
+          <div style={{ minWidth: 0, maxWidth: 196 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <Badge status={r.isOnline ? 'success' : 'default'} style={{ flexShrink: 0 }} />
+              <Tooltip title={displayName}>
+                <a
+                  style={{
+                    fontWeight: 600,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    minWidth: 0,
+                    flex: '0 1 auto',
+                  }}
+                  onClick={() => openDetail(r.id)}
+                >
+                  {displayName}
+                </a>
               </Tooltip>
-            )}
-          </Space>
-          <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-            {r.marketName || `${r.brand || ''} ${r.model || ''}`.trim() || '-'}
-            {(r.mcmsAssetCode || r.assetCode) && (
-              <Tag color="geekblue" style={{ marginLeft: 6, fontSize: 11 }}>
-                {r.mcmsAssetCode || r.assetCode}
-              </Tag>
-            )}
+              {r.isEnterpriseMode && (
+                <Tooltip title="企业专机模式 (Device Owner)">
+                  <Tag
+                    color="purple"
+                    icon={<SafetyCertificateOutlined />}
+                    style={{ marginInlineEnd: 0, flexShrink: 0 }}
+                  >
+                    DO
+                  </Tag>
+                </Tooltip>
+              )}
+            </div>
+            <div
+              style={{
+                fontSize: 12,
+                color: '#64748b',
+                marginTop: 2,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                minWidth: 0,
+              }}
+            >
+              <span
+                title={modelText}
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  minWidth: 0,
+                }}
+              >
+                {modelText}
+              </span>
+              {(r.mcmsAssetCode || r.assetCode) && (
+                <Tag color="geekblue" style={{ marginInlineEnd: 0, fontSize: 11, flexShrink: 0 }}>
+                  {r.mcmsAssetCode || r.assetCode}
+                </Tag>
+              )}
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 90,
+      width: 78,
       valueType: 'select',
       valueEnum: {
         active: { text: '在役', status: 'Success' },
@@ -258,18 +300,25 @@ const DeviceListPage: React.FC = () => {
     {
       title: '分组',
       dataIndex: 'groupId',
-      width: 120,
+      width: 108,
       valueType: 'select',
       valueEnum: groupValueEnum,
-      render: (_, r) => (r.groupName ? <Tag color="blue">{r.groupName}</Tag> : <Tag>未分组</Tag>),
+      render: (_, r) =>
+        r.groupName ? (
+          <Tag color="blue" className="pm-tag-ellipsis" style={{ maxWidth: 92, marginInlineEnd: 0 }}>
+            {r.groupName}
+          </Tag>
+        ) : (
+          <Tag style={{ marginInlineEnd: 0 }}>未分组</Tag>
+        ),
     },
     {
       title: '网络与 4G 代理',
       dataIndex: 'publicIp',
-      width: 225,
+      width: 205,
       search: false,
       render: (_, r) => (
-        <div style={{ fontSize: 12 }}>
+        <div style={{ fontSize: 12, minWidth: 0 }}>
           <Space size={4} wrap>
             {r.cellularReady ? (
               <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
@@ -314,18 +363,29 @@ const DeviceListPage: React.FC = () => {
               </Space>
             ) : null}
           </Space>
-          <div style={{ color: '#475569', marginTop: 2 }} className="pm-mono">
+          <div style={{ color: '#475569', marginTop: 2 }} className="pm-mono pm-nowrap-code">
             {r.publicIp || '-'}
           </div>
           {r.publicIpLocation && (
-            <div style={{ color: '#94a3b8', fontSize: 11 }}>{r.publicIpLocation}</div>
+            <div
+              title={r.publicIpLocation}
+              style={{
+                color: '#94a3b8',
+                fontSize: 11,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {r.publicIpLocation}
+            </div>
           )}
         </div>
       ),
     },
     {
       title: '电量 / 内存 / Agent',
-      width: 165,
+      width: 152,
       search: false,
       render: (_, r) => (
         <div style={{ fontSize: 12 }}>
@@ -348,7 +408,7 @@ const DeviceListPage: React.FC = () => {
     {
       title: 'MCMS 资产台账',
       dataIndex: 'mcmsStatus',
-      width: 145,
+      width: 132,
       valueType: 'select',
       valueEnum: {
         unbound: { text: '未关联台账' },
@@ -364,16 +424,29 @@ const DeviceListPage: React.FC = () => {
           color: 'default',
         };
         return (
-          <div style={{ fontSize: 12 }}>
-            <Tag color={st.color}>{st.text}</Tag>
-            <div style={{ color: '#64748b' }}>{r.mcmsCustodianName || '无保管人'}</div>
+          <div style={{ fontSize: 12, minWidth: 0 }}>
+            <Tag color={st.color} style={{ marginInlineEnd: 0 }}>
+              {st.text}
+            </Tag>
+            <div
+              title={r.mcmsCustodianName || '无保管人'}
+              style={{
+                color: '#64748b',
+                marginTop: 2,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {r.mcmsCustodianName || '无保管人'}
+            </div>
           </div>
         );
       },
     },
     {
       title: '远程通道',
-      width: 125,
+      width: 118,
       search: false,
       render: (_, r) => (
         <Space size={4} wrap>
@@ -391,83 +464,86 @@ const DeviceListPage: React.FC = () => {
     {
       title: '最近心跳',
       dataIndex: 'lastHeartbeatAt',
-      width: 120,
+      width: 102,
       search: false,
       render: (_, r) => (
         <Tooltip title={r.lastHeartbeatAt || '-'}>
-          <span style={{ fontSize: 12, color: '#64748b' }}>{formatRelativeTime(r.lastHeartbeatAt)}</span>
+          <span style={{ fontSize: 12, color: '#64748b', whiteSpace: 'nowrap' }}>
+            {formatRelativeTime(r.lastHeartbeatAt)}
+          </span>
         </Tooltip>
       ),
     },
     {
       title: '操作',
       valueType: 'option',
-      width: 220,
-      fixed: 'right',
+      width: 176,
+      fixed: unpinTableFixed ? undefined : 'right',
       render: (_, r) => [
-        <Button
-          key="detail"
-          type="link"
-          size="small"
-          icon={<EyeOutlined />}
-          onClick={() => openDetail(r.id)}
-        >
-          详情
-        </Button>,
-        access.canRemoteControl && (
+        <Space key="ops" size={2}>
           <Button
-            key="remote"
             type="link"
             size="small"
-            icon={<DesktopOutlined />}
-            onClick={() => openRemote(r.id)}
+            style={{ paddingInline: 2 }}
+            icon={<EyeOutlined />}
+            onClick={() => openDetail(r.id)}
           >
-            远控
+            详情
           </Button>
-        ),
-        <Dropdown
-          key="more"
-          menu={{
-            items: [
-              {
-                key: 'edit',
-                label: '编辑信息',
-                icon: <EditOutlined />,
-                disabled: !access.canEditDevice,
-                onClick: () => openEditModal(r),
-              },
-              ...(r.status < 0
-                ? [
-                    {
-                      key: 'reactivate',
-                      label: '重新启用设备',
-                      onClick: async () => {
-                        await reactivateDevice(r.id);
-                        message.success('设备已重新启用');
-                        actionRef.current?.reload();
-                      },
-                    },
-                  ]
-                : []),
-              {
-                key: 'delete',
-                label: '停用 / 删除',
-                icon: <DeleteOutlined />,
-                danger: true,
-                disabled: !access.canDeleteDevice,
-                onClick: () => {
-                  setDeleteTarget(r);
-                  setDeleteMode('disable');
-                  setDeleteConfirmText('');
+          {access.canRemoteControl && (
+            <Button
+              type="link"
+              size="small"
+              style={{ paddingInline: 2 }}
+              icon={<DesktopOutlined />}
+              onClick={() => openRemote(r.id)}
+            >
+              远控
+            </Button>
+          )}
+          <Dropdown
+            menu={{
+              items: [
+                {
+                  key: 'edit',
+                  label: '编辑信息',
+                  icon: <EditOutlined />,
+                  disabled: !access.canEditDevice,
+                  onClick: () => openEditModal(r),
                 },
-              },
-            ],
-          }}
-        >
-          <Button type="link" size="small">
-            更多
-          </Button>
-        </Dropdown>,
+                ...(r.status < 0
+                  ? [
+                      {
+                        key: 'reactivate',
+                        label: '重新启用设备',
+                        onClick: async () => {
+                          await reactivateDevice(r.id);
+                          message.success('设备已重新启用');
+                          actionRef.current?.reload();
+                        },
+                      },
+                    ]
+                  : []),
+                {
+                  key: 'delete',
+                  label: '停用 / 删除',
+                  icon: <DeleteOutlined />,
+                  danger: true,
+                  disabled: !access.canDeleteDevice,
+                  onClick: () => {
+                    setDeleteTarget(r);
+                    setDeleteMode('disable');
+                    setDeleteConfirmText('');
+                  },
+                },
+              ],
+            }}
+          >
+            <Button type="link" size="small" style={{ paddingInline: 2 }}>
+              更多
+            </Button>
+          </Dropdown>
+        </Space>,
       ],
     },
   ];
@@ -498,8 +574,8 @@ const DeviceListPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         size="middle"
-        scroll={{ x: 1490 }}
-        search={{ labelWidth: 'auto', defaultCollapsed: false }}
+        scroll={{ x: 1340 }}
+        search={{ defaultCollapsed: true, labelWidth: 'auto' }}
         rowSelection={{
           selectedRowKeys,
           onChange: (keys) => setSelectedRowKeys(keys as number[]),
@@ -577,15 +653,15 @@ const DeviceListPage: React.FC = () => {
         pagination={{ defaultPageSize: 20, showSizeChanger: true }}
       />
 
-      <ModalForm
+      <WorkspaceModalForm
         title={`编辑设备信息${editingDevice ? ` (#${editingDevice.id})` : ''}`}
         open={editOpen}
         onOpenChange={setEditOpen}
         initialValues={editingDevice || undefined}
         grid
         rowProps={{ gutter: 16 }}
-        width="min(680px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        defaultWidth="min(760px, 94vw)"
+        allowFullscreen
         onFinish={async (values) => {
           if (!editingDevice) return false;
           await updateDevice(editingDevice.id, values);
@@ -595,36 +671,54 @@ const DeviceListPage: React.FC = () => {
           return true;
         }}
       >
-        <ProFormText name="name" label="设备名称" colProps={{ span: 12 }} rules={[{ required: true }]} />
+        <ProFormText
+          name="name"
+          label="设备名称"
+          colProps={{ xs: 24, sm: 12, md: 12 }}
+          rules={[{ required: true }]}
+        />
         <ProFormSelect
           name="groupId"
           label="所属分组"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           options={groups.map((g) => ({ label: g.name, value: g.id }))}
         />
-        <ProFormText name="assetCode" label="资产编号" colProps={{ span: 12 }} />
-        <ProFormText name="phoneNumber" label="手机号码" colProps={{ span: 12 }} />
+        <ProFormText name="assetCode" label="资产编号" colProps={{ xs: 24, sm: 12, md: 12 }} />
+        <ProFormText name="phoneNumber" label="手机号码" colProps={{ xs: 24, sm: 12, md: 12 }} />
         <ProFormSelect
           name="agentChannel"
           label="OTA 升级通道"
-          colProps={{ span: 8 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
           options={[
             { label: 'stable (正式版)', value: 'stable' },
             { label: 'beta (灰度版)', value: 'beta' },
             { label: 'manual (仅手动)', value: 'manual' },
           ]}
         />
-        <ProFormDigit name="adbdPort" label="本机 ADB 端口" colProps={{ span: 8 }} min={1} max={65535} />
-        <ProFormDigit name="monthlyQuotaMb" label="月流量告警阈值 (MB)" colProps={{ span: 8 }} min={0} />
-        <ProFormText name="tags" label="标签（逗号分隔）" colProps={{ span: 24 }} />
-        <ProFormTextArea name="remark" label="备注说明" colProps={{ span: 24 }} />
-      </ModalForm>
+        <ProFormDigit
+          name="adbdPort"
+          label="本机 ADB 端口"
+          colProps={{ xs: 24, sm: 12, md: 8 }}
+          min={1}
+          max={65535}
+        />
+        <ProFormDigit
+          name="monthlyQuotaMb"
+          label="月流量告警阈值 (MB)"
+          colProps={{ xs: 24, sm: 12, md: 8 }}
+          min={0}
+        />
+        <ProFormText name="tags" label="标签（逗号分隔）" colProps={{ xs: 24 }} />
+        <ProFormTextArea name="remark" label="备注说明" colProps={{ xs: 24 }} />
+      </WorkspaceModalForm>
 
       <Modal
         title={`批量分配分组（已选 ${selectedRowKeys.length} 台设备）`}
         open={batchGroupOpen}
         onCancel={() => setBatchGroupOpen(false)}
         onOk={handleBatchAssignGroup}
+        width="min(480px, 94vw)"
+        centered
         destroyOnClose
       >
         <Select
@@ -644,6 +738,8 @@ const DeviceListPage: React.FC = () => {
         confirmLoading={deleting}
         okButtonProps={{ danger: deleteMode === 'permanent' }}
         okText={deleteMode === 'permanent' ? '确认永久删除' : '确认停用'}
+        width="min(520px, 94vw)"
+        centered
         destroyOnClose
       >
         <Radio.Group
@@ -677,20 +773,25 @@ const DeviceListPage: React.FC = () => {
         )}
       </Modal>
 
-      <Modal
+      <WorkspaceModal
         title="重复设备合并管理"
+        subtitle={`共检测到 ${duplicates.length} 组疑似重复设备，可保留主设备并合并其余历史数据`}
         open={mergeOpen}
         onCancel={() => setMergeOpen(false)}
         footer={null}
-        width="min(760px, 94vw)"
-        destroyOnClose
+        defaultWidth="min(860px, 94vw)"
+        allowFullscreen
       >
         {duplicates.map((grp, idx) => (
           <Alert
             key={idx}
             type="info"
             style={{ marginBottom: 12 }}
-            message={`匹配维度: ${grp.matchType} = ${grp.matchKey}`}
+            message={
+              <span style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                匹配维度: {grp.matchType} = <span className="pm-mono">{grp.matchKey}</span>
+              </span>
+            }
             description={
               <div style={{ marginTop: 8 }}>
                 {grp.devices.map((dev) => (
@@ -706,12 +807,20 @@ const DeviceListPage: React.FC = () => {
                       borderBottom: '1px dashed #e2e8f0',
                     }}
                   >
-                    <Space wrap>
+                    <Space wrap size={6} style={{ minWidth: 0, flex: '1 1 320px' }}>
                       <Badge status={dev.isOnline ? 'success' : 'default'} />
                       <b>
                         #{dev.id} {dev.name}
                       </b>
-                      <span className="pm-mono" style={{ fontSize: 12, color: '#64748b' }}>
+                      <span
+                        className="pm-mono"
+                        style={{
+                          fontSize: 12,
+                          color: '#64748b',
+                          overflowWrap: 'anywhere',
+                          wordBreak: 'break-all',
+                        }}
+                      >
                         {dev.deviceUuid}
                       </span>
                       <span style={{ fontSize: 12, color: '#94a3b8' }}>
@@ -737,7 +846,7 @@ const DeviceListPage: React.FC = () => {
             }
           />
         ))}
-      </Modal>
+      </WorkspaceModal>
 
       {workspaceModals}
     </PageContainer>

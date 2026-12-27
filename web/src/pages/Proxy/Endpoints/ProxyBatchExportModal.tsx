@@ -1,6 +1,7 @@
 import { CopyOutlined, DownloadOutlined } from '@ant-design/icons';
-import { Alert, Button, Col, Input, Modal, Radio, Row, Select, Space, Tag, Typography } from 'antd';
+import { Alert, Button, Col, Input, Radio, Row, Select, Space, Tag, Typography } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
+import WorkspaceModal from '@/components/Layout/WorkspaceModal';
 import { copyText } from '@/utils/format';
 import {
   buildPortConnectionStrings,
@@ -51,6 +52,7 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
   const [authFormat, setAuthFormat] = useState<ExportAuthFormat>('with_auth');
   const [template, setTemplate] = useState<ExportTemplate>('fingerprint');
   const [customHost, setCustomHost] = useState<string>(host);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
 
   useEffect(() => {
     if (open) {
@@ -159,13 +161,24 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const fieldLabelStyle: React.CSSProperties = {
+    fontSize: 12,
+    lineHeight: '20px',
+    color: '#475569',
+    marginBottom: 4,
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  };
+
   return (
-    <Modal
+    <WorkspaceModal
       title="批量导出手机 4G/5G 专属代理列表"
       open={open}
       onCancel={onClose}
-      width="min(840px, 95vw)"
-      destroyOnClose
+      defaultWidth="min(1080px, 94vw)"
+      allowFullscreen
+      onFullscreenChange={setIsFullscreen}
       footer={[
         <Button key="close" onClick={onClose}>
           关闭
@@ -192,8 +205,8 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
       ]}
     >
       <Row gutter={[16, 12]} style={{ marginBottom: 12 }}>
-        <Col xs={24} md={12}>
-          <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>筛选手机范围</div>
+        <Col xs={24} lg={12}>
+          <div style={fieldLabelStyle}>筛选手机范围</div>
           <Radio.Group
             value={scope}
             onChange={(e) => setScope(e.target.value)}
@@ -203,8 +216,8 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
             <Radio.Button value="all_enabled">全部已启用专属端口</Radio.Button>
           </Radio.Group>
         </Col>
-        <Col xs={24} md={12}>
-          <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>连接凭据模式</div>
+        <Col xs={24} lg={12}>
+          <div style={fieldLabelStyle}>连接凭据模式</div>
           <Radio.Group
             value={authFormat}
             onChange={(e) => setAuthFormat(e.target.value)}
@@ -215,7 +228,7 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
           </Radio.Group>
         </Col>
         <Col xs={24} md={10}>
-          <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>导出格式模板</div>
+          <div style={fieldLabelStyle}>导出格式模板</div>
           <Select
             style={{ width: '100%' }}
             value={template}
@@ -244,8 +257,8 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
             ]}
           />
         </Col>
-        <Col xs={12} md={6}>
-          <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>协议标识</div>
+        <Col xs={24} sm={12} md={5}>
+          <div style={fieldLabelStyle}>协议标识</div>
           <Select
             style={{ width: '100%' }}
             value={protocol}
@@ -260,14 +273,14 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
             ]}
           />
         </Col>
-        <Col xs={12} md={8}>
-          <div style={{ fontSize: 12, color: '#475569', marginBottom: 4 }}>
-            代理服务器 IP / 域名（可按需修改）
+        <Col xs={24} sm={12} md={9}>
+          <div style={fieldLabelStyle} title="外部软件访问本服务的 IP 或域名（可按需修改）">
+            代理服务器 IP / 域名
           </div>
           <Input
             value={customHost}
             onChange={(e) => setCustomHost(e.target.value)}
-            placeholder="填写外部软件访问本服务的 IP 或域名"
+            placeholder="外部软件访问本服务的 IP 或域名（可按需修改）"
           />
         </Col>
       </Row>
@@ -289,13 +302,20 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
       ) : (
         <Input.TextArea
           readOnly
-          rows={12}
+          rows={isFullscreen ? 22 : 12}
           value={previewText}
           className="pm-mono"
-          style={{ fontSize: 12, background: '#0f172a', color: '#e2e8f0' }}
+          style={{
+            fontSize: 12,
+            lineHeight: 1.6,
+            background: '#0f172a',
+            color: '#e2e8f0',
+            whiteSpace: 'pre',
+            overflowX: 'auto',
+          }}
         />
       )}
-    </Modal>
+    </WorkspaceModal>
   );
 };
 

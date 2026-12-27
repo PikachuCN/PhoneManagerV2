@@ -28,8 +28,9 @@ import {
   Typography,
   message,
 } from 'antd';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   buildDeviceSnapshotUrl,
   captureDeviceSnapshot,
@@ -43,9 +44,9 @@ import { formatRelativeTime } from '@/utils/format';
 type WallSize = 'compact' | 'standard' | 'large';
 
 const SIZE_WIDTH_MAP: Record<WallSize, number> = {
-  compact: 184,
-  standard: 224,
-  large: 272,
+  compact: 174,
+  standard: 216,
+  large: 264,
 };
 
 const SignalBars: React.FC<{ strength?: number; ready?: boolean }> = ({ strength, ready }) => {
@@ -82,6 +83,8 @@ const SignalBars: React.FC<{ strength?: number; ready?: boolean }> = ({ strength
 
 const DeviceWallPage: React.FC = () => {
   const access = useAccess();
+  const { isCompactDesktop, isShortViewport } = useResponsiveLayout();
+  const userPickedSizeRef = useRef(false);
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
   const [items, setItems] = useState<API.DeviceWallItem[]>([]);
   const [summary, setSummary] = useState({ total: 0, online: 0, withSnapshot: 0, cellularReady: 0 });
@@ -89,15 +92,22 @@ const DeviceWallPage: React.FC = () => {
   const [capturingAll, setCapturingAll] = useState(false);
   const [capturingId, setCapturingId] = useState<number | null>(null);
 
-  // 筛选与巡检参数
+  // 筛选与巡检参数（小屏/720p 矮屏默认采用紧凑机身，首屏即见完整手机卡片）
   const [groupId, setGroupId] = useState<number | undefined>();
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline' | 'cellular'>('all');
   const [keyword, setKeyword] = useState('');
-  const [wallSize, setWallSize] = useState<WallSize>('standard');
+  const [wallSize, setWallSize] = useState<WallSize>(() =>
+    isCompactDesktop || isShortViewport ? 'compact' : 'standard',
+  );
   const [darkNoc, setDarkNoc] = useState<boolean>(false);
   const [pollSec, setPollSec] = useState<number>(0);
   const [bustTick, setBustTick] = useState<number>(() => Date.now());
   const [failedImages, setFailedImages] = useState<Record<number, boolean>>({});
+
+  useEffect(() => {
+    if (userPickedSizeRef.current) return;
+    setWallSize(isCompactDesktop || isShortViewport ? 'compact' : 'standard');
+  }, [isCompactDesktop, isShortViewport]);
 
   useEffect(() => {
     listDeviceGroups()
@@ -226,84 +236,91 @@ const DeviceWallPage: React.FC = () => {
         </Button>,
       ]}
     >
-      {/* 顶部高密度巡检控制栏 */}
+      {/* 顶部紧凑统计 / 筛选 / 密度控制栏 */}
       <div
         style={{
           background: '#ffffff',
           border: '1px solid #e2e8f0',
-          borderRadius: 12,
-          padding: '12px 16px',
-          marginBottom: 16,
+          borderRadius: 10,
+          padding: '8px 12px',
+          marginBottom: 12,
           display: 'flex',
           flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 12,
+          gap: 8,
         }}
       >
-        <Space wrap size={8}>
-          <Tag color="blue" style={{ padding: '3px 10px', borderRadius: 999, margin: 0 }}>
-            总设备 <b>{summary.total}</b>
+        <Space wrap size={6}>
+          <Tag color="blue" style={{ padding: '1px 8px', borderRadius: 999, margin: 0, fontSize: 12 }}>
+            总数 <b>{summary.total}</b>
           </Tag>
-          <Tag color="green" style={{ padding: '3px 10px', borderRadius: 999, margin: 0 }}>
+          <Tag color="green" style={{ padding: '1px 8px', borderRadius: 999, margin: 0, fontSize: 12 }}>
             在线 <b>{summary.online}</b>
           </Tag>
-          <Tag color="cyan" style={{ padding: '3px 10px', borderRadius: 999, margin: 0 }}>
-            4G/5G 就绪 <b>{summary.cellularReady}</b>
+          <Tag color="cyan" style={{ padding: '1px 8px', borderRadius: 999, margin: 0, fontSize: 12 }}>
+            4G <b>{summary.cellularReady}</b>
           </Tag>
-          <Tag color="purple" style={{ padding: '3px 10px', borderRadius: 999, margin: 0 }}>
-            已获画面 <b>{summary.withSnapshot}</b>
+          <Tag color="purple" style={{ padding: '1px 8px', borderRadius: 999, margin: 0, fontSize: 12 }}>
+            画面 <b>{summary.withSnapshot}</b>
           </Tag>
 
           <Select
+            size="small"
             allowClear
             placeholder="全部分组"
-            style={{ width: 145 }}
+            style={{ width: 120 }}
             value={groupId}
             onChange={setGroupId}
             options={groups.map((g) => ({ label: g.name, value: g.id }))}
           />
           <Select
-            style={{ width: 125 }}
+            size="small"
+            style={{ width: 106 }}
             value={statusFilter}
             onChange={setStatusFilter}
             options={[
               { label: '全部状态', value: 'all' },
-              { label: '仅在线设备', value: 'online' },
-              { label: '仅离线设备', value: 'offline' },
-              { label: '仅 4G 就绪', value: 'cellular' },
+              { label: '仅在线', value: 'online' },
+              { label: '仅离线', value: 'offline' },
+              { label: '4G 就绪', value: 'cellular' },
             ]}
           />
           <Input.Search
+            size="small"
             allowClear
-            placeholder="搜索名称 / 资产号 / IP / 型号"
-            style={{ width: 'min(200px, 100%)' }}
+            placeholder="名称 / 资产号 / IP"
+            style={{ width: 'min(176px, 100%)' }}
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             onSearch={() => loadWall()}
           />
         </Space>
 
-        <Space wrap size={10}>
+        <Space wrap size={8}>
           <Segmented
-            size="middle"
+            size="small"
             value={wallSize}
-            onChange={(v) => setWallSize(v as WallSize)}
+            onChange={(v) => {
+              userPickedSizeRef.current = true;
+              setWallSize(v as WallSize);
+            }}
             options={[
-              { label: '紧凑巡检', value: 'compact' },
-              { label: '标准机身', value: 'standard' },
-              { label: '高清大屏', value: 'large' },
+              { label: '紧凑', value: 'compact' },
+              { label: '标准', value: 'standard' },
+              { label: '大屏', value: 'large' },
             ]}
           />
           <Select
-            style={{ width: 126 }}
+            size="small"
+            style={{ width: 112 }}
             value={pollSec}
             onChange={setPollSec}
             options={[
               { label: '手动刷新', value: 0 },
-              { label: '15秒自动巡检', value: 15 },
-              { label: '30秒自动巡检', value: 30 },
-              { label: '60秒自动巡检', value: 60 },
+              { label: '15秒自动', value: 15 },
+              { label: '30秒自动', value: 30 },
+              { label: '60秒自动', value: 60 },
             ]}
           />
           <Tooltip title="切换深色机房监控背景">
@@ -322,7 +339,10 @@ const DeviceWallPage: React.FC = () => {
       </div>
 
       {/* 手机机身平铺矩阵区 */}
-      <div className={`pm-wall-stage ${darkNoc ? 'is-dark' : 'is-light'}`}>
+      <div
+        className={`pm-wall-stage ${darkNoc ? 'is-dark' : 'is-light'}`}
+        style={{ padding: wallSize === 'compact' ? 12 : 16 }}
+      >
         <Spin spinning={loading}>
           {items.length === 0 ? (
             <div style={{ padding: '72px 0' }}>
@@ -405,44 +425,6 @@ const DeviceWallPage: React.FC = () => {
                             )}
                           </span>
                         </Space>
-                      </div>
-
-                      {/* 悬停快捷操作浮层 */}
-                      <div className="pm-phone-hover-actions">
-                        <Tooltip title="即时抓拍单张画面">
-                          <Button
-                            size="small"
-                            type="primary"
-                            ghost
-                            loading={capturingId === dev.id}
-                            icon={<CameraOutlined />}
-                            onClick={() => handleCaptureSingle(dev)}
-                          />
-                        </Tooltip>
-                        {access.canRemoteControl && (
-                          <Tooltip title="打开双通道远程控制台">
-                            <Button
-                              size="small"
-                              type="primary"
-                              icon={<DesktopOutlined />}
-                              onClick={() => openRemote(dev.id)}
-                            />
-                          </Tooltip>
-                        )}
-                        <Tooltip title="响铃找机">
-                          <Button
-                            size="small"
-                            icon={<BellOutlined />}
-                            onClick={() => handleRing(dev)}
-                          />
-                        </Tooltip>
-                        <Tooltip title="查看设备详情">
-                          <Button
-                            size="small"
-                            icon={<EyeOutlined />}
-                            onClick={() => openDetail(dev.id)}
-                          />
-                        </Tooltip>
                       </div>
 
                       {/* 主屏幕内容：有截图铺满展示 WebP vs 无截图展示高对比数字基础信息屏 */}
@@ -808,7 +790,7 @@ const DeviceWallPage: React.FC = () => {
                               textAlign: 'center',
                               fontSize: 10,
                               color: '#64748b',
-                              marginTop: 4,
+                              marginTop: 2,
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
                               whiteSpace: 'nowrap',
@@ -817,7 +799,7 @@ const DeviceWallPage: React.FC = () => {
                             {dev.isOnline ? (
                               <span>
                                 <WifiOutlined style={{ marginRight: 4, color: '#38bdf8' }} />
-                                悬停可抓拍画面或一键远控
+                                最近心跳 {formatRelativeTime(dev.lastHeartbeatAt)}
                               </span>
                             ) : (
                               <span>
@@ -828,6 +810,77 @@ const DeviceWallPage: React.FC = () => {
                           </div>
                         </div>
                       )}
+
+                      {/* 常驻底部轻量操作栏（兼顾桌面端与平板/触屏零悬停点击，不遮挡手机画面） */}
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-around',
+                          gap: 2,
+                          padding: wallSize === 'compact' ? '3px 4px 2px' : '4px 6px 3px',
+                          background: 'rgba(15, 23, 42, 0.92)',
+                          borderTop: '1px solid rgba(148, 163, 184, 0.16)',
+                          flexShrink: 0,
+                          zIndex: 4,
+                        }}
+                      >
+                        {access.canRemoteControl && (
+                          <Tooltip title="远程控制台">
+                            <Button
+                              type="text"
+                              size="small"
+                              aria-label="远程控制台"
+                              icon={<DesktopOutlined style={{ color: '#38bdf8', fontSize: 13 }} />}
+                              style={{ padding: '0 6px', height: 22, minWidth: 26 }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openRemote(dev.id);
+                              }}
+                            />
+                          </Tooltip>
+                        )}
+                        <Tooltip title="设备详情">
+                          <Button
+                            type="text"
+                            size="small"
+                            aria-label="设备详情"
+                            icon={<EyeOutlined style={{ color: '#e2e8f0', fontSize: 13 }} />}
+                            style={{ padding: '0 6px', height: 22, minWidth: 26 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openDetail(dev.id);
+                            }}
+                          />
+                        </Tooltip>
+                        <Tooltip title="即时抓拍">
+                          <Button
+                            type="text"
+                            size="small"
+                            aria-label="即时抓拍"
+                            loading={capturingId === dev.id}
+                            icon={<CameraOutlined style={{ color: '#cbd5e1', fontSize: 13 }} />}
+                            style={{ padding: '0 6px', height: 22, minWidth: 26 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCaptureSingle(dev);
+                            }}
+                          />
+                        </Tooltip>
+                        <Tooltip title="响铃找机">
+                          <Button
+                            type="text"
+                            size="small"
+                            aria-label="响铃找机"
+                            icon={<BellOutlined style={{ color: '#fbbf24', fontSize: 13 }} />}
+                            style={{ padding: '0 6px', height: 22, minWidth: 26 }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRing(dev);
+                            }}
+                          />
+                        </Tooltip>
+                      </div>
 
                       {/* 底部全面屏手势横条 */}
                       <div className="pm-phone-homebar" />

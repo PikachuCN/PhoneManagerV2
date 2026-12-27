@@ -1,11 +1,9 @@
 import {
   ApiOutlined,
   CheckCircleOutlined,
-  CloudOutlined,
   CloudServerOutlined,
   CopyOutlined,
   DownloadOutlined,
-  ExclamationCircleOutlined,
   KeyOutlined,
   LockOutlined,
   ReloadOutlined,
@@ -16,7 +14,6 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import {
-  DrawerForm,
   ProCard,
   ProFormDigit,
   ProFormRadio,
@@ -36,7 +33,6 @@ import {
   Form,
   Input,
   InputNumber,
-  Modal,
   Popconfirm,
   Row,
   Space,
@@ -49,6 +45,7 @@ import {
 } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
 import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
+import WorkspaceModal, { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
 import {
   batchResignApkReleases,
   exportKeystoreBackup,
@@ -69,6 +66,8 @@ export interface EnterpriseSignAndCloudBarProps {
   onAfterResign?: () => void | Promise<void>;
   externalKeystoreOpen?: boolean;
   onExternalKeystoreOpenChange?: (open: boolean) => void;
+  /** 同排追加的其余紧凑状态看板列（如 GitHub 策略、生效版本与分布） */
+  children?: React.ReactNode;
 }
 
 export const DEFAULT_STORAGE_CFG: API.OtaStorageConfig = {
@@ -179,6 +178,7 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
   onAfterResign,
   externalKeystoreOpen,
   onExternalKeystoreOpenChange,
+  children,
 }) => {
   const access = useAccess();
 
@@ -193,9 +193,9 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
   const [ksSubmitting, setKsSubmitting] = useState(false);
   const [batchResigning, setBatchResigning] = useState(false);
 
-  // 云存储抽屉状态
-  const [storageDrawerOpen, setStorageDrawerOpen] = useState(false);
-  const [drawerStorageInit, setDrawerStorageInit] = useState<API.OtaStorageConfig>(DEFAULT_STORAGE_CFG);
+  // 云存储配置弹窗状态
+  const [storageModalOpen, setStorageModalOpen] = useState(false);
+  const [storageInit, setStorageInit] = useState<API.OtaStorageConfig>(DEFAULT_STORAGE_CFG);
   const [activePresetTip, setActivePresetTip] = useState<string>('');
   const [testingStorage, setTestingStorage] = useState(false);
   const [quickTestingStorage, setQuickTestingStorage] = useState(false);
@@ -328,7 +328,7 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
     }
   };
 
-  const openStorageDrawer = async () => {
+  const openStorageModal = async () => {
     setTestResult(null);
     setActivePresetTip('');
     let latest = effectiveStorage;
@@ -340,12 +340,12 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
     } catch {
       // fallback to prop
     }
-    setDrawerStorageInit(latest);
-    setStorageDrawerOpen(true);
+    setStorageInit(latest);
+    setStorageModalOpen(true);
   };
 
   const applyStoragePreset = (preset: StoragePreset) => {
-    const current = storageFormRef.current?.getFieldsValue(true) || drawerStorageInit;
+    const current = storageFormRef.current?.getFieldsValue(true) || storageInit;
     const nextVals: Partial<API.OtaStorageConfig> = {
       ...preset.values,
       // 仅在用户尚未填写真实 endpoint 或仍为占位符时覆盖 endpoint
@@ -361,7 +361,7 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
     message.info(`已应用 ${preset.label} 推荐参数模板`);
   };
 
-  const handleTestStorageInDrawer = async () => {
+  const handleTestStorageInModal = async () => {
     const values = storageFormRef.current?.getFieldsValue(true);
     setTestingStorage(true);
     setTestResult(null);
@@ -411,189 +411,212 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
 
   return (
     <>
-      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-        {/* 左卡：企业统一签名密钥中心 */}
-        <Col xs={24} xl={12}>
+      <Row gutter={[12, 12]} style={{ marginBottom: 14 }}>
+        {/* 卡 ①：企业统一签名与备份状态 */}
+        <Col xs={24} sm={12} xl={6}>
           <ProCard
             bordered
             loading={loading && !keystore}
             style={{
               height: '100%',
               background: 'linear-gradient(135deg, #ffffff 0%, #faf5ff 100%)',
-              borderColor: mismatchedCount > 0 ? '#fbbf24' : '#e9d5ff',
+              borderColor: mismatchedCount > 0 ? '#f59e0b' : '#e9d5ff',
             }}
-            headStyle={{ flexWrap: 'wrap', gap: 8 }}
-            title={
-              <Space size={8} wrap>
-                <SafetyCertificateOutlined style={{ color: '#7c3aed', fontSize: 18 }} />
-                <span style={{ fontWeight: 600 }}>企业统一签名密钥中心</span>
+            bodyStyle={{
+              padding: '10px 12px',
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <Space size={6} style={{ minWidth: 0 }}>
+                  <SafetyCertificateOutlined style={{ color: '#7c3aed', fontSize: 15 }} />
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>企业统一签名</span>
+                </Space>
                 {keystore?.configured ? (
-                  <Tag color="purple" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
-                    已托管 ({keystore.alias || 'default'})
+                  <Tag
+                    color={mismatchedCount > 0 ? 'error' : unbackedUp ? 'orange' : 'purple'}
+                    style={{ marginInlineEnd: 0, fontSize: 11 }}
+                  >
+                    {mismatchedCount > 0
+                      ? `${mismatchedCount}包待重签`
+                      : unbackedUp
+                      ? '未备份'
+                      : '已托管'}
                   </Tag>
                 ) : (
-                  <Tag color="warning" icon={<ExclamationCircleOutlined />} style={{ marginInlineEnd: 0 }}>
+                  <Tag color="warning" style={{ marginInlineEnd: 0, fontSize: 11 }}>
                     未初始化
                   </Tag>
                 )}
-                {unbackedUp && (
-                  <Tag color="orange" icon={<WarningOutlined />} style={{ marginInlineEnd: 0 }}>
-                    {keystore?.autoGenerated ? '自动生成·未备份' : '尚未导出备份'}
-                  </Tag>
-                )}
-              </Space>
-            }
-            extra={
-              access.canPushOta ? (
-                <Space size={6} wrap>
-                  {keystore?.configured && (
-                    <Button
-                      size="small"
-                      type={unbackedUp ? 'primary' : 'default'}
-                      ghost={unbackedUp}
-                      icon={<DownloadOutlined />}
-                      onClick={() => openKeystoreModal('backup')}
-                    >
-                      导出备份
-                    </Button>
-                  )}
-                  <Button
-                    size="small"
-                    icon={<KeyOutlined />}
-                    onClick={() => openKeystoreModal(keystore?.configured ? 'backup' : 'generate')}
-                  >
-                    密钥管理
-                  </Button>
-                </Space>
-              ) : null
-            }
-          >
-            <Space direction="vertical" size={10} style={{ width: '100%' }}>
+              </div>
+
               {keystore?.configured ? (
                 <>
                   <div
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      justifyContent: 'space-between',
-                      flexWrap: 'wrap',
-                      gap: 8,
-                      background: 'rgba(255,255,255,0.8)',
+                      gap: 4,
+                      background: 'rgba(255,255,255,0.85)',
                       border: '1px solid #ede9fe',
-                      borderRadius: 8,
-                      padding: '8px 12px',
+                      borderRadius: 6,
+                      padding: '3px 7px',
+                      minWidth: 0,
                     }}
                   >
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontSize: 11, color: '#64748b', marginBottom: 2 }}>
-                        企业扫码 SIGNATURE_CHECKSUM（全链路 OTA / USB / 扫码统一指纹）
-                      </div>
+                    <Tooltip
+                      title={
+                        <div>
+                          <div>企业扫码 SIGNATURE_CHECKSUM</div>
+                          <div className="pm-mono" style={{ fontSize: 11, marginTop: 2 }}>
+                            {keystore.signatureChecksum || '-'}
+                          </div>
+                          <div style={{ fontSize: 11, marginTop: 4 }}>
+                            别名：{keystore.alias || 'default'} · 体积：{formatBytes(keystore.fileSize)}
+                            {keystore.updatedAt
+                              ? ` · 更新：${formatTime(keystore.updatedAt, 'MM-DD HH:mm')}`
+                              : ''}
+                          </div>
+                        </div>
+                      }
+                    >
                       <Typography.Text
                         code
                         className="pm-mono"
-                        style={{
-                          fontSize: 12,
-                          wordBreak: 'break-all',
-                          overflowWrap: 'anywhere',
-                        }}
+                        ellipsis
+                        style={{ fontSize: 11, flex: 1, minWidth: 0 }}
                       >
                         {keystore.signatureChecksum || '-'}
                       </Typography.Text>
-                    </div>
+                    </Tooltip>
                     {keystore.signatureChecksum && (
-                      <Button
-                        size="small"
-                        icon={<CopyOutlined />}
-                        onClick={() =>
-                          copyText(keystore.signatureChecksum!, '已复制企业 SIGNATURE_CHECKSUM')
-                        }
-                      >
-                        复制指纹
-                      </Button>
+                      <Tooltip title="复制企业 SIGNATURE_CHECKSUM">
+                        <Button
+                          type="text"
+                          size="small"
+                          style={{ paddingInline: 4, height: 20, flexShrink: 0 }}
+                          icon={<CopyOutlined />}
+                          onClick={() =>
+                            copyText(keystore.signatureChecksum!, '已复制企业 SIGNATURE_CHECKSUM')
+                          }
+                        />
+                      </Tooltip>
                     )}
                   </div>
 
-                  <Space wrap size={[12, 6]} style={{ fontSize: 12, color: '#475569' }}>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: '#475569',
+                      display: 'flex',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '2px 8px',
+                    }}
+                  >
                     <span>
-                      密钥体积：<b>{formatBytes(keystore.fileSize)}</b>
+                      别名 <b>{keystore.alias || 'default'}</b> · {formatBytes(keystore.fileSize)}
                     </span>
-                    <span>
-                      备份状态：
-                      {keystore.backupExportedAt ? (
-                        <Tag color="green" style={{ marginInlineStart: 4, marginInlineEnd: 0 }}>
-                          已备份 ({formatRelativeTime(keystore.backupExportedAt)})
-                        </Tag>
-                      ) : (
-                        <Tag color="warning" style={{ marginInlineStart: 4, marginInlineEnd: 0 }}>
-                          未导出备份
-                        </Tag>
-                      )}
-                    </span>
-                    {keystore.updatedAt && (
-                      <span>更新：{formatTime(keystore.updatedAt, 'MM-DD HH:mm')}</span>
+                    {keystore.backupExportedAt ? (
+                      <span style={{ color: '#15803d' }}>
+                        已备份({formatRelativeTime(keystore.backupExportedAt)})
+                      </span>
+                    ) : (
+                      <Tooltip title="当前企业密钥尚未导出备份，请点击下方「导出备份」安全留存，防止迁移服务器后丢失签名">
+                        <span style={{ color: '#d97706', fontWeight: 500 }}>
+                          <WarningOutlined />{' '}
+                          {keystore.autoGenerated ? '自动生成·未备份' : '尚未导出备份'}
+                        </span>
+                      </Tooltip>
                     )}
-                  </Space>
-
-                  {unbackedUp && (
-                    <Alert
-                      type="warning"
-                      showIcon
-                      banner
-                      style={{ borderRadius: 6 }}
-                      message="当前企业密钥尚未导出备份，请务必点击右上角「导出备份」安全留存，防止迁移服务器后丢失签名。"
-                    />
-                  )}
+                  </div>
 
                   {mismatchedCount > 0 ? (
-                    <Alert
-                      type="error"
-                      showIcon
-                      style={{ borderRadius: 6 }}
-                      message={
-                        <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>
-                          <span>
-                            检测到 <b>{mismatchedCount}</b> 个库存 Agent 包与当前企业签名不一致，直接推送将触发签名冲突！
-                          </span>
-                          {access.canPushOta && (
-                            <Popconfirm
-                              title={`确认使用当前企业密钥一键重签全部 ${mismatchedCount} 个不一致的 Agent 包？`}
-                              description="重签后将更新本地 APK、SHA-256 与 SIGNATURE_CHECKSUM；已同步云端的版本将自动重新上传覆盖。"
-                              onConfirm={handleBatchResign}
-                            >
-                              <Button
-                                size="small"
-                                type="primary"
-                                danger
-                                icon={<SyncOutlined />}
-                                loading={batchResigning}
-                              >
-                                一键重签全部旧包
-                              </Button>
-                            </Popconfirm>
-                          )}
-                        </Space>
-                      }
-                    />
+                    <div style={{ fontSize: 11.5, color: '#cf1322', lineHeight: 1.35 }}>
+                      <WarningOutlined /> <b>{mismatchedCount}</b> 个库存 Agent 包签名不一致，覆盖安装将冲突
+                    </div>
                   ) : (
-                    <div style={{ fontSize: 12, color: '#15803d', display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <CheckCircleOutlined />
-                      <span>库存 Agent 包已全部与企业统一签名一致，支持无缝覆盖升级与零接触企业扫码。</span>
+                    <div style={{ fontSize: 11.5, color: '#15803d', lineHeight: 1.35 }}>
+                      <CheckCircleOutlined /> 库存 Agent 包签名全部一致
                     </div>
                   )}
                 </>
               ) : (
-                <Alert
-                  type="warning"
-                  showIcon
-                  message="尚未检测到托管企业签名密钥，点击右上角「密钥管理」即可零 JDK 一键初始化或上传自有密钥。"
-                />
+                <div style={{ fontSize: 11.5, color: '#b45309', lineHeight: 1.45 }}>
+                  尚未检测到托管企业签名密钥，点击「密钥管理」即可零 JDK 一键初始化或上传自有密钥。
+                </div>
               )}
-            </Space>
+            </div>
+
+            {access.canPushOta && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: 4,
+                  paddingTop: 6,
+                  borderTop: '1px solid rgba(124, 58, 237, 0.12)',
+                }}
+              >
+                {mismatchedCount > 0 && (
+                  <Popconfirm
+                    title={`确认使用当前企业密钥一键重签全部 ${mismatchedCount} 个不一致的 Agent 包？`}
+                    description="重签后将更新本地 APK、SHA-256 与 SIGNATURE_CHECKSUM；已同步云端的版本将自动重新上传覆盖。"
+                    onConfirm={handleBatchResign}
+                  >
+                    <Button
+                      size="small"
+                      type="primary"
+                      danger
+                      style={{ paddingInline: 6, fontSize: 12 }}
+                      icon={<SyncOutlined />}
+                      loading={batchResigning}
+                    >
+                      一键重签
+                    </Button>
+                  </Popconfirm>
+                )}
+                {keystore?.configured && (
+                  <Button
+                    size="small"
+                    type={unbackedUp && mismatchedCount === 0 ? 'primary' : 'default'}
+                    ghost={unbackedUp && mismatchedCount === 0}
+                    style={{ paddingInline: 6, fontSize: 12 }}
+                    icon={<DownloadOutlined />}
+                    onClick={() => openKeystoreModal('backup')}
+                  >
+                    导出备份
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  style={{ paddingInline: 6, fontSize: 12 }}
+                  icon={<KeyOutlined />}
+                  onClick={() => openKeystoreModal(keystore?.configured ? 'backup' : 'generate')}
+                >
+                  密钥管理
+                </Button>
+              </div>
+            )}
           </ProCard>
         </Col>
 
-        {/* 右卡：OSS / Cloudflare R2 云存储加速 */}
-        <Col xs={24} xl={12}>
+        {/* 卡 ②：OSS / Cloudflare R2 云存储加速 */}
+        <Col xs={24} sm={12} xl={6}>
           <ProCard
             bordered
             loading={loading && !storageCfg}
@@ -602,153 +625,156 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
               background: 'linear-gradient(135deg, #ffffff 0%, #f0f9ff 100%)',
               borderColor: effectiveStorage.enabled ? '#bae6fd' : '#e2e8f0',
             }}
-            headStyle={{ flexWrap: 'wrap', gap: 8 }}
-            title={
-              <Space size={8} wrap>
-                <CloudServerOutlined style={{ color: '#0284c7', fontSize: 18 }} />
-                <span style={{ fontWeight: 600 }}>OSS / Cloudflare R2 云存储加速</span>
+            bodyStyle={{
+              padding: '10px 12px',
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <Space size={6} style={{ minWidth: 0 }}>
+                  <CloudServerOutlined style={{ color: '#0284c7', fontSize: 15 }} />
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>OSS / R2 云加速</span>
+                </Space>
                 {effectiveStorage.enabled ? (
-                  <Tag color="blue" icon={<CloudOutlined />} style={{ marginInlineEnd: 0 }}>
+                  <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11 }}>
                     {PROVIDER_LABELS[effectiveStorage.provider] || effectiveStorage.provider}
                   </Tag>
                 ) : (
-                  <Tag style={{ marginInlineEnd: 0 }}>未启用 · 仅本地直连</Tag>
+                  <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>本地直连</Tag>
                 )}
-              </Space>
-            }
-            extra={
-              access.canPushOta ? (
-                <Space size={6} wrap>
-                  {effectiveStorage.enabled && (
-                    <Button
-                      size="small"
-                      icon={<ApiOutlined />}
-                      loading={quickTestingStorage}
-                      onClick={handleQuickTestStorage}
-                    >
-                      测试连通性
-                    </Button>
-                  )}
-                  <Button
-                    size="small"
-                    type="primary"
-                    ghost
-                    icon={<SettingOutlined />}
-                    onClick={openStorageDrawer}
-                  >
-                    配置云存储
-                  </Button>
-                </Space>
-              ) : null
-            }
-          >
-            <Space direction="vertical" size={10} style={{ width: '100%' }}>
+              </div>
+
               {effectiveStorage.enabled ? (
                 <>
                   <div
                     style={{
-                      background: 'rgba(255,255,255,0.82)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      background: 'rgba(255,255,255,0.85)',
                       border: '1px solid #e0f2fe',
-                      borderRadius: 8,
-                      padding: '8px 12px',
-                      fontSize: 12,
+                      borderRadius: 6,
+                      padding: '3px 7px',
+                      minWidth: 0,
                     }}
                   >
-                    <Space wrap size={[12, 6]}>
-                      <span>
-                        存储桶：
-                        <Typography.Text code className="pm-mono">
-                          {effectiveStorage.bucket || '-'}
-                        </Typography.Text>
-                      </span>
-                      <span>
-                        访问模式：
-                        {effectiveStorage.accessMode === 'presigned' ? (
-                          <Tag color="cyan" style={{ marginInlineStart: 4, marginInlineEnd: 0 }}>
-                            私有桶预签名 ({effectiveStorage.presignExpireSeconds || 3600}s)
-                          </Tag>
-                        ) : (
-                          <Tag color="green" style={{ marginInlineStart: 4, marginInlineEnd: 0 }}>
-                            CDN 公网域名
-                          </Tag>
-                        )}
-                      </span>
-                      {effectiveStorage.accessMode !== 'presigned' && effectiveStorage.publicBaseUrl && (
-                        <Tooltip title={effectiveStorage.publicBaseUrl}>
-                          <Typography.Text
-                            type="secondary"
-                            className="pm-mono"
-                            style={{ fontSize: 11, maxWidth: 260 }}
-                            ellipsis
-                          >
-                            {effectiveStorage.publicBaseUrl}
-                          </Typography.Text>
-                        </Tooltip>
-                      )}
-                    </Space>
+                    <Typography.Text
+                      code
+                      className="pm-mono"
+                      ellipsis={{ tooltip: effectiveStorage.bucket || '-' }}
+                      style={{ fontSize: 11, flex: 1, minWidth: 0 }}
+                    >
+                      {effectiveStorage.bucket || '-'}
+                    </Typography.Text>
+                    <Tooltip
+                      title={
+                        effectiveStorage.accessMode === 'presigned'
+                          ? `私有桶预签名 URL（有效期 ${effectiveStorage.presignExpireSeconds || 3600}s）`
+                          : effectiveStorage.publicBaseUrl || 'CDN 公网域名直链'
+                      }
+                    >
+                      <Tag
+                        color={effectiveStorage.accessMode === 'presigned' ? 'cyan' : 'green'}
+                        style={{ marginInlineEnd: 0, fontSize: 11, flexShrink: 0 }}
+                      >
+                        {effectiveStorage.accessMode === 'presigned' ? '预签名' : 'CDN直链'}
+                      </Tag>
+                    </Tooltip>
                   </div>
 
-                  <Space wrap size={[8, 6]}>
-                    <Tag color={effectiveStorage.autoUploadOnImport ? 'green' : 'default'}>
-                      {effectiveStorage.autoUploadOnImport ? '拉取/上传后自动推云' : '手动触发推云'}
-                    </Tag>
-                    <Tag color={effectiveStorage.deleteRemoteOnReleaseDelete ? 'blue' : 'default'}>
-                      {effectiveStorage.deleteRemoteOnReleaseDelete ? '删版同步清云' : '删版保留云端'}
-                    </Tag>
-                    <Tag color="geekblue">云端异常自动回退本地兜底</Tag>
-                  </Space>
+                  <div style={{ fontSize: 11.5, color: '#475569', lineHeight: 1.35 }}>
+                    {effectiveStorage.autoUploadOnImport ? '自动推云' : '手动推云'} ·{' '}
+                    {effectiveStorage.deleteRemoteOnReleaseDelete ? '删版清云' : '删版留云'} · 本地兜底
+                  </div>
 
-                  <div style={{ fontSize: 12, color: '#475569' }}>
-                    最近连通性自检：
+                  <div style={{ fontSize: 11.5, color: '#475569' }}>
                     {effectiveStorage.lastTestAt ? (
-                      <Space size={6} wrap style={{ display: 'inline-flex', marginLeft: 4 }}>
+                      <Tooltip title={effectiveStorage.lastTestMessage || undefined}>
                         <Badge
                           status={testStatusOk ? 'success' : testStatusFailed ? 'error' : 'default'}
                           text={
-                            testStatusOk
-                              ? '连通正常'
-                              : testStatusFailed
-                              ? '连通失败'
-                              : effectiveStorage.lastTestStatus || '已测试'
+                            <span style={{ fontSize: 11.5 }}>
+                              {testStatusOk
+                                ? '连通正常'
+                                : testStatusFailed
+                                ? '连通失败'
+                                : effectiveStorage.lastTestStatus || '已测试'}{' '}
+                              ({formatRelativeTime(effectiveStorage.lastTestAt)})
+                            </span>
                           }
                         />
-                        <span style={{ color: '#64748b' }}>
-                          ({formatRelativeTime(effectiveStorage.lastTestAt)})
-                        </span>
-                        {effectiveStorage.lastTestMessage && (
-                          <Typography.Text
-                            type={testStatusFailed ? 'danger' : 'secondary'}
-                            style={{ fontSize: 12 }}
-                          >
-                            {effectiveStorage.lastTestMessage}
-                          </Typography.Text>
-                        )}
-                      </Space>
+                      </Tooltip>
                     ) : (
-                      <Typography.Text type="secondary" style={{ marginLeft: 4 }}>
-                        尚未执行测试，建议点击「测试连通性」验证写入权限
+                      <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                        尚未自检，建议点击「测通」验证权限
                       </Typography.Text>
                     )}
                   </div>
                 </>
               ) : (
-                <>
-                  <Alert
-                    type="info"
-                    showIcon
-                    style={{ borderRadius: 6 }}
-                    message="未启用云存储加速：当前 OTA 升级与企业扫码默认由管理服务端本地直出 APK。"
-                    description="接入 Cloudflare R2（免流出费用）、阿里云 OSS、腾讯云 COS 或自建 MinIO 后，重签包自动上传云端，手机群升级零占用业务服务器带宽，且云端故障自动回退本地兜底。"
-                  />
-                </>
+                <div style={{ fontSize: 11.5, color: '#475569', lineHeight: 1.45 }}>
+                  当前由管理端本地直出 APK。接入 R2 / OSS / COS / MinIO 后重签包自动推云，零占用业务带宽，云端故障自动回退本地。
+                </div>
               )}
-            </Space>
+            </div>
+
+            {access.canPushOta && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: 4,
+                  paddingTop: 6,
+                  borderTop: '1px solid rgba(2, 132, 199, 0.12)',
+                }}
+              >
+                {effectiveStorage.enabled && (
+                  <Button
+                    size="small"
+                    style={{ paddingInline: 6, fontSize: 12 }}
+                    icon={<ApiOutlined />}
+                    loading={quickTestingStorage}
+                    onClick={handleQuickTestStorage}
+                  >
+                    测通
+                  </Button>
+                )}
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  style={{ paddingInline: 6, fontSize: 12 }}
+                  icon={<SettingOutlined />}
+                  onClick={openStorageModal}
+                >
+                  配置云存储
+                </Button>
+              </div>
+            )}
           </ProCard>
         </Col>
+
+        {/* 卡 ③ & 卡 ④ 由父页面同排传入 */}
+        {children}
       </Row>
 
-      {/* 企业统一签名密钥管理与备份 Modal */}
-      <Modal
+      {/* 企业统一签名密钥管理与备份 WorkspaceModal */}
+      <WorkspaceModal
         title={
           <Space>
             <KeyOutlined style={{ color: '#7c3aed' }} />
@@ -758,8 +784,8 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
         open={ksModalOpen}
         onCancel={() => setKeystoreOpen(false)}
         footer={null}
-        width="min(720px, 94vw)"
-        destroyOnClose
+        defaultWidth="min(820px, 94vw)"
+        allowFullscreen
       >
         <Alert
           type={effectiveKeystore?.configured ? 'success' : 'warning'}
@@ -775,7 +801,7 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
         {effectiveKeystore?.configured && (
           <AdaptiveDescriptions
             maxColumns={2}
-            twoColMinWidth={480}
+            twoColMinWidth={560}
             size="small"
             bordered
             style={{ marginBottom: 16 }}
@@ -1060,26 +1086,26 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
             },
           ]}
         />
-      </Modal>
+      </WorkspaceModal>
 
-      {/* OSS / Cloudflare R2 云存储加速配置 DrawerForm (grid={true} 两列布局 + destroyOnClose) */}
-      <DrawerForm<API.OtaStorageConfig>
+      {/* OSS / Cloudflare R2 云存储加速配置 WorkspaceModalForm */}
+      <WorkspaceModalForm<API.OtaStorageConfig>
         title="配置 OSS / Cloudflare R2 对象存储加速分发"
-        open={storageDrawerOpen}
-        onOpenChange={setStorageDrawerOpen}
+        open={storageModalOpen}
+        onOpenChange={setStorageModalOpen}
         formRef={storageFormRef}
-        initialValues={drawerStorageInit}
+        initialValues={storageInit}
         grid
-        rowProps={{ gutter: 16 }}
-        width="min(740px, 94vw)"
-        drawerProps={{ destroyOnClose: true }}
+        rowProps={{ gutter: [16, 4] }}
+        defaultWidth="min(900px, 94vw)"
+        allowFullscreen
         submitter={{
           render: (_, defaultDoms) => [
             <Button
               key="test"
               icon={<ApiOutlined />}
               loading={testingStorage}
-              onClick={handleTestStorageInDrawer}
+              onClick={handleTestStorageInModal}
             >
               测试连通性并校验上传
             </Button>,
@@ -1089,7 +1115,7 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
         onFinish={async (values) => {
           await updateOtaStorageConfig(values);
           message.success('OSS / R2 云存储加速配置已保存并生效');
-          setStorageDrawerOpen(false);
+          setStorageModalOpen(false);
           await onRefresh();
           return true;
         }}
@@ -1157,11 +1183,15 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
           </Divider>
         </Col>
 
-        <ProFormSwitch name="enabled" label="启用云存储加速分发" colProps={{ span: 8 }} />
+        <ProFormSwitch
+          name="enabled"
+          label="启用云存储加速分发"
+          colProps={{ xs: 24, sm: 12, md: 8 }}
+        />
         <ProFormSelect
           name="provider"
           label="对象存储厂商"
-          colProps={{ span: 8 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
           options={[
             { label: 'Cloudflare R2', value: 'r2' },
             { label: '阿里云 OSS', value: 'oss' },
@@ -1173,13 +1203,13 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
           name="forcePathStyle"
           label="强制 Path-Style 路径模式"
           tooltip="Cloudflare R2 与自建 MinIO 建议开启；阿里云 OSS / 腾讯云 COS 建议关闭（Virtual-Hosted）"
-          colProps={{ span: 8 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
         />
 
         <ProFormText
           name="endpoint"
           label="S3 Endpoint 地址"
-          colProps={{ span: 15 }}
+          colProps={{ xs: 24, sm: 24, md: 16 }}
           placeholder="https://<account_id>.r2.cloudflarestorage.com 或 https://oss-cn-hangzhou.aliyuncs.com"
           rules={[
             ({ getFieldValue }) => ({
@@ -1195,14 +1225,14 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
         <ProFormText
           name="region"
           label="Region 区域"
-          colProps={{ span: 9 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
           placeholder="auto / cn-hangzhou / us-east-1"
         />
 
         <ProFormText
           name="bucket"
           label="Bucket 存储桶名称"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           placeholder="例如：phonemanager-ota"
           rules={[
             ({ getFieldValue }) => ({
@@ -1218,14 +1248,14 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
         <ProFormText
           name="keyPrefix"
           label="对象路径前缀 (Key Prefix)"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           placeholder="phonemanager/apks"
         />
 
         <ProFormText
           name="accessKeyId"
           label="Access Key ID"
-          colProps={{ span: 10 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           placeholder="S3 API Access Key ID"
           rules={[
             ({ getFieldValue }) => ({
@@ -1241,13 +1271,13 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
         <ProFormText.Password
           name="secretAccessKey"
           label={
-            drawerStorageInit.hasSecretAccessKey
+            storageInit.hasSecretAccessKey
               ? 'Secret Access Key（已保存，留空保持不变）'
               : 'Secret Access Key'
           }
-          colProps={{ span: 10 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           placeholder={
-            drawerStorageInit.hasSecretAccessKey
+            storageInit.hasSecretAccessKey
               ? '留空则继续使用已加密保存的密钥'
               : 'S3 API Secret Access Key'
           }
@@ -1255,7 +1285,7 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
         <ProFormSwitch
           name="clearSecretKey"
           label="清除已存密钥"
-          colProps={{ span: 4 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
         />
 
         <Col span={24}>
@@ -1265,7 +1295,7 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
         <ProFormRadio.Group
           name="accessMode"
           label="客户端下载访问模式"
-          colProps={{ span: 14 }}
+          colProps={{ xs: 24, sm: 24, md: 16 }}
           options={[
             { label: 'CDN 公网域名直链（推荐：永久链接适配二维码）', value: 'public_cdn' },
             { label: '私有桶临时预签名 URL（适合内网/安全隔离）', value: 'presigned' },
@@ -1275,7 +1305,7 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
           name="presignExpireSeconds"
           label="预签名链接有效期 (秒)"
           tooltip="私有桶预签名模式下单个临时下载链接的有效时长（推荐 3600~86400 秒）"
-          colProps={{ span: 10 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
           min={60}
           max={604800}
         />
@@ -1284,7 +1314,7 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
           name="publicBaseUrl"
           label="自定义公网 CDN / R2 域名 (publicBaseUrl)"
           tooltip="CDN 公网域名模式下必填，例如 https://ota-cdn.yourcompany.com（不含对象 Key 后缀）"
-          colProps={{ span: 24 }}
+          colProps={{ xs: 24 }}
           placeholder="https://ota-cdn.yourcompany.com"
           rules={[
             ({ getFieldValue }) => ({
@@ -1306,15 +1336,15 @@ const EnterpriseSignAndCloudBar: React.FC<EnterpriseSignAndCloudBarProps> = ({
           name="autoUploadOnImport"
           label="拉取或上传重签后自动同步至云存储"
           tooltip="开启后，从 GitHub 拉取或本地上传 APK 完成重签名后立即推云，推送升级自动优先下发云端链接"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
         />
         <ProFormSwitch
           name="deleteRemoteOnReleaseDelete"
           label="删除或清理旧版本时同步清理云端对象"
           tooltip="开启后，在后台删除版本或执行保留最近 N 版清理时将同步删除云桶中的对应 APK 文件"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
         />
-      </DrawerForm>
+      </WorkspaceModalForm>
     </>
   );
 };

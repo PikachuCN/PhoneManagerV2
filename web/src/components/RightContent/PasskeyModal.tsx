@@ -100,8 +100,10 @@ const PasskeyModal: React.FC<Props> = ({ open, onClose }) => {
       open={open}
       onCancel={onClose}
       footer={null}
+      centered
       destroyOnClose
-      width={580}
+      className="pm-workspace-modal"
+      width="min(620px, 94vw)"
     >
       <Alert
         type="info"
@@ -112,6 +114,7 @@ const PasskeyModal: React.FC<Props> = ({ open, onClose }) => {
 
       <Space.Compact style={{ width: '100%', marginBottom: 16 }}>
         <Input
+          style={{ minWidth: 0 }}
           placeholder="输入新 Passkey 备注名（如：公司办公电脑 Windows Hello）"
           value={keyName}
           onChange={(e) => setKeyName(e.target.value)}
@@ -126,43 +129,47 @@ const PasskeyModal: React.FC<Props> = ({ open, onClose }) => {
         </Button>
       </Space.Compact>
 
-      <List
-        loading={loading}
-        bordered
-        dataSource={items}
-        locale={{ emptyText: '暂未绑定任何 Passkey' }}
-        renderItem={(item) => (
-          <List.Item
-            actions={[
-              <Popconfirm
-                key="del"
-                title="确认移除该 Passkey？"
-                onConfirm={() => handleDelete(item.id)}
-              >
-                <Button type="link" danger size="small" icon={<DeleteOutlined />}>
-                  移除
-                </Button>
-              </Popconfirm>,
-            ]}
-          >
-            <List.Item.Meta
-              avatar={<KeyOutlined style={{ fontSize: 20, color: '#1677ff', marginTop: 4 }} />}
-              title={
-                <Space>
-                  <span>{item.name}</span>
-                  <Tag color="blue">WebAuthn</Tag>
-                </Space>
-              }
-              description={
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  绑定于 {formatTime(item.createdAt)}
-                  {item.lastUsedAt ? ` · 最近使用 ${formatTime(item.lastUsedAt)}` : ''}
-                </Typography.Text>
-              }
-            />
-          </List.Item>
-        )}
-      />
+      <div style={{ maxHeight: 'min(48dvh, 380px)', overflowY: 'auto', paddingRight: 2 }}>
+        <List
+          loading={loading}
+          bordered
+          dataSource={items}
+          locale={{ emptyText: '暂未绑定任何 Passkey' }}
+          renderItem={(item) => (
+            <List.Item
+              actions={[
+                <Popconfirm
+                  key="del"
+                  title="确认移除该 Passkey？"
+                  onConfirm={() => handleDelete(item.id)}
+                >
+                  <Button type="link" danger size="small" icon={<DeleteOutlined />}>
+                    移除
+                  </Button>
+                </Popconfirm>,
+              ]}
+            >
+              <List.Item.Meta
+                avatar={<KeyOutlined style={{ fontSize: 20, color: '#1677ff', marginTop: 4 }} />}
+                title={
+                  <Space wrap size={6}>
+                    <span style={{ overflowWrap: 'anywhere' }}>{item.name}</span>
+                    <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                      WebAuthn
+                    </Tag>
+                  </Space>
+                }
+                description={
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    绑定于 {formatTime(item.createdAt)}
+                    {item.lastUsedAt ? ` · 最近使用 ${formatTime(item.lastUsedAt)}` : ''}
+                  </Typography.Text>
+                }
+              />
+            </List.Item>
+          )}
+        />
+      </div>
     </Modal>
   );
 };

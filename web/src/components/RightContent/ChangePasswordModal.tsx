@@ -45,8 +45,10 @@ const ChangePasswordModal: React.FC<Props> = ({ open, onClose }) => {
       onOk={handleOk}
       onCancel={onClose}
       confirmLoading={loading}
+      centered
       destroyOnClose
-      width={440}
+      className="pm-workspace-modal"
+      width="min(460px, 94vw)"
     >
       <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
         <Form.Item

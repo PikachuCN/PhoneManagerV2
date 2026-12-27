@@ -6,18 +6,19 @@ import {
   Col,
   Form,
   Input,
-  Modal,
   Popconfirm,
   Radio,
   Row,
   Select,
   Space,
   Tag,
+  Tooltip,
   Tree,
   message,
 } from 'antd';
 import type { DataNode } from 'antd/es/tree';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import WorkspaceModal from '@/components/Layout/WorkspaceModal';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
   createRole,
@@ -34,6 +35,7 @@ const RolesPage: React.FC = () => {
   const [permissions, setPermissions] = useState<API.PermissionItem[]>([]);
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
+  const [isModalFullscreen, setIsModalFullscreen] = useState(false);
   const [editing, setEditing] = useState<API.SysRole | null>(null);
   const [checkedPerms, setCheckedPerms] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -61,11 +63,16 @@ const RolesPage: React.FC = () => {
       children: list.map((item) => ({
         key: item.code,
         title: (
-          <Space size={6}>
-            <span>{item.name}</span>
-            <Tag className="pm-mono" style={{ fontSize: 11 }}>
-              {item.code}
-            </Tag>
+          <Space size={[6, 4]} wrap style={{ maxWidth: '100%' }}>
+            <span style={{ wordBreak: 'break-word' }}>{item.name}</span>
+            <Tooltip title={item.code}>
+              <Tag
+                className="pm-mono pm-tag-ellipsis"
+                style={{ fontSize: 11, maxWidth: 260, marginInlineEnd: 0 }}
+              >
+                {item.code}
+              </Tag>
+            </Tooltip>
           </Space>
         ),
       })),
@@ -124,49 +131,75 @@ const RolesPage: React.FC = () => {
   };
 
   const columns: ProColumns<API.SysRole>[] = [
-    { title: '角色名称', dataIndex: 'name', width: 160 },
-    { title: '角色编码', dataIndex: 'code', width: 140, render: (_, r) => <Tag className="pm-mono">{r.code}</Tag> },
+    { title: '角色名称', dataIndex: 'name', width: 130, ellipsis: true },
     {
-      title: '数据范围 (行级隔离)',
+      title: '角色编码',
+      dataIndex: 'code',
+      width: 125,
+      ellipsis: true,
+      render: (_, r) => (
+        <Tooltip title={r.code}>
+          <Tag className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 110, marginInlineEnd: 0 }}>
+            {r.code}
+          </Tag>
+        </Tooltip>
+      ),
+    },
+    {
+      title: '数据范围',
       dataIndex: 'dataScope',
-      width: 170,
+      width: 148,
       render: (_, r) =>
         r.dataScope === 'custom_groups' ? (
-          <Tag color="orange">指定设备分组 ({(r.groupIds || []).length}组)</Tag>
+          <Tag color="orange" style={{ marginInlineEnd: 0 }}>
+            指定设备分组 ({(r.groupIds || []).length}组)
+          </Tag>
         ) : (
-          <Tag color="green">全部设备</Tag>
+          <Tag color="green" style={{ marginInlineEnd: 0 }}>
+            全部设备
+          </Tag>
         ),
     },
     {
-      title: '已授功能权限',
-      width: 130,
-      render: (_, r) => <Tag color="blue">{(r.permissionCodes || []).length} 项权限</Tag>,
+      title: '已授权限',
+      width: 105,
+      render: (_, r) => (
+        <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+          {(r.permissionCodes || []).length} 项权限
+        </Tag>
+      ),
     },
-    { title: '说明', dataIndex: 'description', width: 220, ellipsis: true },
+    { title: '说明', dataIndex: 'description', width: 190, ellipsis: true },
     {
       title: '操作',
       valueType: 'option',
-      width: 205,
-      fixed: 'right',
+      width: 172,
       render: (_, r) => [
-        <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
-          配置权限
-        </Button>,
-        !r.isSystem && (
-          <Popconfirm
-            key="del"
-            title={`确认删除角色 ${r.name}？`}
-            onConfirm={async () => {
-              await deleteRole(r.id);
-              message.success('角色已删除');
-              actionRef.current?.reload();
-            }}
+        <Space key="actions" size={4} style={{ whiteSpace: 'nowrap' }}>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 4 }}
+            icon={<EditOutlined />}
+            onClick={() => openEdit(r)}
           >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-              删除
-            </Button>
-          </Popconfirm>
-        ),
+            配置权限
+          </Button>
+          {!r.isSystem && (
+            <Popconfirm
+              title={`确认删除角色 ${r.name}？`}
+              onConfirm={async () => {
+                await deleteRole(r.id);
+                message.success('角色已删除');
+                actionRef.current?.reload();
+              }}
+            >
+              <Button type="link" size="small" danger style={{ paddingInline: 4 }} icon={<DeleteOutlined />}>
+                删除
+              </Button>
+            </Popconfirm>
+          )}
+        </Space>,
       ],
     },
   ];
@@ -180,7 +213,8 @@ const RolesPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         search={false}
-        scroll={{ x: 1060 }}
+        tableLayout="fixed"
+        scroll={{ x: 880 }}
         toolBarRender={() => [
           <Button key="add" type="primary" icon={<PlusOutlined />} onClick={openCreate}>
             新建自定义角色
@@ -194,16 +228,18 @@ const RolesPage: React.FC = () => {
         pagination={false}
       />
 
-      <Modal
+      <WorkspaceModal
         title={editing ? `配置角色权限 — ${editing.name}` : '新建自定义角色'}
+        subtitle="支持三级功能权限码精确勾选，以及按设备分组的 RBAC 行级数据权限控制"
         open={modalOpen}
         onCancel={() => setModalOpen(false)}
         onOk={handleSave}
         confirmLoading={saving}
-        width="min(760px, 94vw)"
-        destroyOnClose
+        defaultWidth="min(920px, 94vw)"
+        allowFullscreen
+        onFullscreenChange={setIsModalFullscreen}
       >
-        <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
+        <Form form={form} layout="vertical" style={{ marginTop: 4 }}>
           <Row gutter={16}>
             <Col xs={24} sm={12}>
               <Form.Item name="name" label="角色名称" rules={[{ required: true }]}>
@@ -249,14 +285,17 @@ const RolesPage: React.FC = () => {
             </Col>
           </Row>
 
-          <Form.Item label={`功能权限树（已选 ${checkedPerms.filter((k) => allPermCodes.has(k)).length} 项）`}>
+          <Form.Item
+            label={`功能权限树（已选 ${checkedPerms.filter((k) => allPermCodes.has(k)).length} 项）`}
+            style={{ marginBottom: 0 }}
+          >
             <div
               style={{
                 border: '1px solid #e2e8f0',
                 borderRadius: 8,
                 padding: 12,
-                maxHeight: 300,
-                overflow: 'auto',
+                minHeight: isModalFullscreen ? 'max(320px, calc(100dvh - 380px))' : 280,
+                overflowX: 'auto',
                 background: '#fafafa',
               }}
             >
@@ -273,7 +312,7 @@ const RolesPage: React.FC = () => {
             </div>
           </Form.Item>
         </Form>
-      </Modal>
+      </WorkspaceModal>
     </PageContainer>
   );
 };

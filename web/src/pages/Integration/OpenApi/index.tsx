@@ -1,13 +1,5 @@
+import { CopyOutlined, KeyOutlined, PlusOutlined } from '@ant-design/icons';
 import {
-  CopyOutlined,
-  DeleteOutlined,
-  EditOutlined,
-  KeyOutlined,
-  PlusOutlined,
-  SyncOutlined,
-} from '@ant-design/icons';
-import {
-  ModalForm,
   PageContainer,
   ProFormCheckbox,
   ProFormSwitch,
@@ -18,6 +10,7 @@ import {
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
 import { Alert, Button, Modal, Popconfirm, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
+import { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
 import {
   createOpenApiKey,
   deleteOpenApiKey,
@@ -61,88 +54,134 @@ const OpenApiPage: React.FC = () => {
   };
 
   const keyColumns: ProColumns<API.OpenApiKey>[] = [
-    { title: '应用名称', dataIndex: 'name', width: 160 },
+    { title: '应用名称', dataIndex: 'name', width: 100, ellipsis: true },
     {
       title: 'AccessKey ID',
       dataIndex: 'accessKeyId',
-      width: 260,
+      width: 142,
+      ellipsis: true,
       render: (_, r) => (
-        <Space size={4}>
-          <Typography.Text code className="pm-nowrap-code">
-            {r.accessKeyId}
-          </Typography.Text>
-          <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => copyText(r.accessKeyId)} />
-        </Space>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, maxWidth: '100%' }}>
+          <Tooltip title={r.accessKeyId}>
+            <Typography.Text
+              code
+              className="pm-nowrap-code"
+              style={{
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {r.accessKeyId}
+            </Typography.Text>
+          </Tooltip>
+          <Button
+            type="link"
+            size="small"
+            style={{ flexShrink: 0, paddingInline: 2 }}
+            icon={<CopyOutlined />}
+            onClick={() => copyText(r.accessKeyId)}
+          />
+        </div>
       ),
     },
     {
       title: '状态',
       dataIndex: 'enabled',
-      width: 85,
-      render: (_, r) => (r.enabled ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
+      width: 60,
+      render: (_, r) =>
+        r.enabled ? (
+          <Tag color="green" style={{ marginInlineEnd: 0 }}>
+            启用
+          </Tag>
+        ) : (
+          <Tag style={{ marginInlineEnd: 0 }}>停用</Tag>
+        ),
     },
     {
       title: '授权范围',
       dataIndex: 'permissionList',
-      width: 240,
+      width: 128,
       render: (_, r) => (
-        <Space size={4} wrap>
+        <Space size={[4, 4]} wrap>
           {(r.permissionList || []).map((p) => (
-            <Tag key={p} color="blue">
-              {p}
-            </Tag>
+            <Tooltip key={p} title={p}>
+              <Tag color="blue" className="pm-tag-ellipsis" style={{ maxWidth: 112, marginInlineEnd: 0 }}>
+                {p}
+              </Tag>
+            </Tooltip>
           ))}
         </Space>
       ),
     },
-    { title: '调用次数', dataIndex: 'callCount', width: 90 },
-    { title: '最近来源 IP', dataIndex: 'lastUsedIp', width: 130, render: (_, r) => r.lastUsedIp || '-' },
-    { title: '最近调用', dataIndex: 'lastUsedAt', width: 160, render: (_, r) => formatTime(r.lastUsedAt) },
+    { title: '调用次数', dataIndex: 'callCount', width: 86 },
+    {
+      title: '来源 IP',
+      dataIndex: 'lastUsedIp',
+      width: 96,
+      ellipsis: true,
+      render: (_, r) => r.lastUsedIp || '-',
+    },
+    {
+      title: '最近调用',
+      dataIndex: 'lastUsedAt',
+      width: 134,
+      render: (_, r) => (
+        <span style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{formatTime(r.lastUsedAt)}</span>
+      ),
+    },
     {
       title: '操作',
       valueType: 'option',
-      width: 275,
-      fixed: 'right',
+      width: 154,
       render: (_, r) => [
-        <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
-          编辑
-        </Button>,
-        <Popconfirm
-          key="rotate"
-          title="轮换后旧 SecretKey 立即失效，是否继续？"
-          onConfirm={async () => {
-            const rotated = await refreshOpenApiKeySecret(r.id);
-            setRevealPair(rotated);
-            keyActionRef.current?.reload();
-          }}
-        >
-          <Button type="link" size="small" icon={<SyncOutlined />}>
-            重置密钥
+        <Space key="actions" size={2} style={{ whiteSpace: 'nowrap' }}>
+          <Button type="link" size="small" style={{ paddingInline: 2 }} onClick={() => openEdit(r)}>
+            编辑
           </Button>
-        </Popconfirm>,
-        <Popconfirm
-          key="del"
-          title="确认删除该 OpenAPI 访问密钥？"
-          onConfirm={async () => {
-            await deleteOpenApiKey(r.id);
-            message.success('已删除');
-            keyActionRef.current?.reload();
-          }}
-        >
-          <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-            删除
-          </Button>
-        </Popconfirm>,
+          <Popconfirm
+            title="轮换后旧 SecretKey 立即失效，是否继续？"
+            onConfirm={async () => {
+              const rotated = await refreshOpenApiKeySecret(r.id);
+              setRevealPair(rotated);
+              keyActionRef.current?.reload();
+            }}
+          >
+            <Button type="link" size="small" style={{ paddingInline: 2 }}>
+              重置密钥
+            </Button>
+          </Popconfirm>
+          <Popconfirm
+            title="确认删除该 OpenAPI 访问密钥？"
+            onConfirm={async () => {
+              await deleteOpenApiKey(r.id);
+              message.success('已删除');
+              keyActionRef.current?.reload();
+            }}
+          >
+            <Button type="link" size="small" danger style={{ paddingInline: 2 }}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>,
       ],
     },
   ];
 
   const logColumns: ProColumns<API.OpenApiLog>[] = [
-    { title: '时间', dataIndex: 'createdAt', width: 170, render: (_, r) => formatTime(r.createdAt) },
+    {
+      title: '时间',
+      dataIndex: 'createdAt',
+      width: 146,
+      render: (_, r) => (
+        <span style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{formatTime(r.createdAt)}</span>
+      ),
+    },
     {
       title: 'AccessKey',
       dataIndex: 'accessKeyId',
-      width: 220,
+      width: 175,
       ellipsis: true,
       render: (_, r) => (
         <Tooltip title={r.accessKeyId || ''}>
@@ -162,11 +201,20 @@ const OpenApiPage: React.FC = () => {
         </Tooltip>
       ),
     },
-    { title: '方法', dataIndex: 'method', width: 80, render: (_, r) => <Tag color="blue">{r.method || '-'}</Tag> },
+    {
+      title: '方法',
+      dataIndex: 'method',
+      width: 68,
+      render: (_, r) => (
+        <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+          {r.method || '-'}
+        </Tag>
+      ),
+    },
     {
       title: '接口路径',
       dataIndex: 'endpoint',
-      width: 240,
+      width: 205,
       ellipsis: true,
       render: (_, r) => (
         <Tooltip title={r.endpoint || ''}>
@@ -189,11 +237,15 @@ const OpenApiPage: React.FC = () => {
     {
       title: '状态码',
       dataIndex: 'statusCode',
-      width: 90,
-      render: (_, r) => <Tag color={r.statusCode < 400 ? 'green' : 'red'}>{r.statusCode}</Tag>,
+      width: 74,
+      render: (_, r) => (
+        <Tag color={r.statusCode < 400 ? 'green' : 'red'} style={{ marginInlineEnd: 0 }}>
+          {r.statusCode}
+        </Tag>
+      ),
     },
-    { title: '来源 IP', dataIndex: 'clientIp', width: 130 },
-    { title: '耗时 (ms)', dataIndex: 'durationMs', width: 95 },
+    { title: '来源 IP', dataIndex: 'clientIp', width: 115, ellipsis: true },
+    { title: '耗时 (ms)', dataIndex: 'durationMs', width: 88 },
   ];
 
   return (
@@ -212,7 +264,8 @@ const OpenApiPage: React.FC = () => {
                 actionRef={keyActionRef}
                 rowKey="id"
                 search={false}
-                scroll={{ x: 1440 }}
+                tableLayout="fixed"
+                scroll={{ x: 900 }}
                 toolBarRender={() => [
                   <Button
                     key="add"
@@ -242,7 +295,8 @@ const OpenApiPage: React.FC = () => {
               <ProTable<API.OpenApiLog>
                 rowKey="id"
                 search={false}
-                scroll={{ x: 1060 }}
+                tableLayout="fixed"
+                scroll={{ x: 880 }}
                 request={async (params) => {
                   const res = await listOpenApiLogs({ page: params.current || 1, pageSize: params.pageSize || 20 });
                   const items = Array.isArray(res) ? res : res?.list || [];
@@ -257,7 +311,7 @@ const OpenApiPage: React.FC = () => {
         ]}
       />
 
-      <ModalForm
+      <WorkspaceModalForm
         title={editing ? `编辑 OpenAPI 密钥 — ${editing.name}` : '颁发新的 OpenAPI AccessKey'}
         open={modalOpen}
         onOpenChange={setModalOpen}
@@ -271,8 +325,8 @@ const OpenApiPage: React.FC = () => {
               }
             : { enabled: true, permissions: permDefs.map((p) => p.code) }
         }
-        width="min(600px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        defaultWidth="min(640px, 94vw)"
+        allowFullscreen
         onFinish={async (values) => {
           if (editing) {
             await updateOpenApiKey(editing.id, values as any);
@@ -298,7 +352,7 @@ const OpenApiPage: React.FC = () => {
         />
         <ProFormSwitch name="enabled" label="立即启用" />
         <ProFormTextArea name="remark" label="备注说明" />
-      </ModalForm>
+      </WorkspaceModalForm>
 
       <Modal
         title={
@@ -309,6 +363,7 @@ const OpenApiPage: React.FC = () => {
         }
         open={!!revealPair}
         width="min(560px, 94vw)"
+        centered
         onOk={() => setRevealPair(null)}
         onCancel={() => setRevealPair(null)}
         cancelButtonProps={{ style: { display: 'none' } }}

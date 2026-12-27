@@ -2,8 +2,9 @@ import { history } from '@umijs/max';
 import type { RunTimeLayoutConfig } from '@umijs/max';
 import { Alert, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import RightContent from './components/RightContent';
+import { useResponsiveLayout } from './hooks/useResponsiveLayout';
 import { clearToken, getToken } from './services/api';
 import { getBootstrapStatus, getCurrentUser } from './services/auth';
 import { getSystemVersion } from './services/system';
@@ -84,6 +85,19 @@ export async function getInitialState(): Promise<InitialState> {
 }
 
 export const layout: RunTimeLayoutConfig = ({ initialState }) => {
+  const { viewportWidth, isCompactDesktop } = useResponsiveLayout();
+  const [siderCollapsed, setSiderCollapsed] = useState<boolean>(isCompactDesktop);
+  const prevCompactRef = useRef<boolean>(isCompactDesktop);
+
+  useEffect(() => {
+    if (prevCompactRef.current !== isCompactDesktop) {
+      prevCompactRef.current = isCompactDesktop;
+      setSiderCollapsed(isCompactDesktop);
+    }
+  }, [isCompactDesktop]);
+
+  const isCompactPadding = viewportWidth <= 1280;
+
   return {
     title: 'PhoneManager v2',
     logo: (
@@ -104,7 +118,12 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
     splitMenus: false,
     fixedHeader: true,
     fixSiderbar: true,
-    siderWidth: 224,
+    siderWidth: 216,
+    breakpoint: false,
+    collapsed: siderCollapsed,
+    onCollapse: (nextCollapsed) => {
+      setSiderCollapsed(nextCollapsed);
+    },
     contentWidth: 'Fluid',
     colorPrimary: '#1677ff',
     rightContentRender: () => <RightContent />,
@@ -119,8 +138,8 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
         colorBgMenuItemSelected: '#e6f4ff',
       },
       pageContainer: {
-        paddingBlockPageContainerContent: 16,
-        paddingInlinePageContainerContent: 20,
+        paddingBlockPageContainerContent: isCompactPadding ? 12 : 16,
+        paddingInlinePageContainerContent: isCompactPadding ? 14 : 20,
       },
     },
     onPageChange: () => {

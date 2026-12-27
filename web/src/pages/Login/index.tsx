@@ -291,7 +291,11 @@ const LoginPage: React.FC = () => {
 
         <footer className="pm-login-footer">
           <SafetyCertificateOutlined aria-hidden="true" />
-          <span>RBAC 细粒度鉴权 · 设备分组行级隔离 · 全量操作审计</span>
+          <span className="pm-login-footer-item">RBAC 细粒度鉴权</span>
+          <span className="pm-login-footer-sep" aria-hidden="true">·</span>
+          <span className="pm-login-footer-item">设备分组行级隔离</span>
+          <span className="pm-login-footer-sep" aria-hidden="true">·</span>
+          <span className="pm-login-footer-item">全量操作审计</span>
         </footer>
       </div>
     </main>

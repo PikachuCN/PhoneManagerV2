@@ -185,6 +185,7 @@ const WallpapersPage: React.FC = () => {
         onOk={handleUpload}
         confirmLoading={uploading}
         width="min(520px, 94vw)"
+        centered
         destroyOnClose
       >
         <Space direction="vertical" style={{ width: '100%', marginTop: 8 }} size={12}>
@@ -215,8 +216,8 @@ const WallpapersPage: React.FC = () => {
         title={`批量下发壁纸 — ${dispatchTarget?.name || ''}`}
         open={!!dispatchTarget}
         onOpenChange={(o) => !o && setDispatchTarget(null)}
-        width="min(520px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        width="min(560px, 94vw)"
+        modalProps={{ destroyOnClose: true, centered: true }}
         initialValues={{ target: 'both' }}
         onFinish={async (values) => {
           if (!dispatchTarget) return false;

@@ -9,6 +9,7 @@ import {
   CodeOutlined,
   CopyOutlined,
   DeleteOutlined,
+  DownOutlined,
   DownloadOutlined,
   EditOutlined,
   GithubOutlined,
@@ -22,7 +23,6 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import {
-  DrawerForm,
   ModalForm,
   PageContainer,
   ProCard,
@@ -44,6 +44,7 @@ import {
   Checkbox,
   Col,
   Divider,
+  Dropdown,
   Form,
   Input,
   Modal,
@@ -59,7 +60,10 @@ import {
   Upload,
   message,
 } from 'antd';
+import type { MenuProps } from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { listDevices } from '@/services/device';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
@@ -125,6 +129,7 @@ type PackageScopeFilter = 'all' | 'agent' | 'third_party';
 
 const OtaReleasesPage: React.FC = () => {
   const access = useAccess();
+  const { unpinTableFixed } = useResponsiveLayout();
   const relActionRef = useRef<ActionType>();
   const taskActionRef = useRef<ActionType>();
 
@@ -135,7 +140,7 @@ const OtaReleasesPage: React.FC = () => {
   const [storageCfg, setStorageCfg] = useState<API.OtaStorageConfig>(DEFAULT_STORAGE_CFG);
   const [externalKeystoreOpen, setExternalKeystoreOpen] = useState<boolean | undefined>(undefined);
 
-  const [autoDrawerOpen, setAutoDrawerOpen] = useState(false);
+  const [autoModalOpen, setAutoModalOpen] = useState(false);
   const [quickSyncing, setQuickSyncing] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -240,14 +245,14 @@ const OtaReleasesPage: React.FC = () => {
     }
   };
 
-  const handleOpenAutoDrawer = async () => {
+  const handleOpenAutoModal = async () => {
     try {
       const fresh = await getOtaAutomationConfig();
       if (fresh) setAutoCfg({ ...DEFAULT_AUTO_CFG, ...fresh, githubToken: '' });
     } catch {
       // keep existing state
     }
-    setAutoDrawerOpen(true);
+    setAutoModalOpen(true);
   };
 
   const handleUploadSubmit = async () => {
@@ -375,8 +380,8 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: '版本与包名',
       dataIndex: 'versionName',
-      width: 230,
-      fixed: 'left',
+      width: 220,
+      fixed: unpinTableFixed ? undefined : 'left',
       render: (_, r) => {
         const isAgent = r.isAgentPackage !== false;
         return (
@@ -392,8 +397,8 @@ const OtaReleasesPage: React.FC = () => {
             </Space>
             <Typography.Text
               type="secondary"
-              className="pm-mono"
-              style={{ fontSize: 11, display: 'block', marginTop: 2, maxWidth: 210 }}
+              className="pm-mono pm-nowrap-code"
+              style={{ fontSize: 11, display: 'block', marginTop: 2, maxWidth: 200 }}
               ellipsis={{ tooltip: r.packageName }}
             >
               {r.packageName}
@@ -404,7 +409,7 @@ const OtaReleasesPage: React.FC = () => {
     },
     {
       title: '通道 / 生效态',
-      width: 145,
+      width: 135,
       render: (_, r) => (
         <Space size={4} wrap>
           <Tag color={r.channel === 'stable' ? 'blue' : 'orange'} style={{ marginInlineEnd: 0 }}>
@@ -421,7 +426,7 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: '企业签名状态',
       dataIndex: 'signatureChecksum',
-      width: 205,
+      width: 195,
       render: (_, r) => {
         const matched = isSignatureMatched(r);
         const isAgent = r.isAgentPackage !== false;
@@ -665,7 +670,7 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: '体积 / SHA-256',
       dataIndex: 'sha256',
-      width: 175,
+      width: 160,
       render: (_, r) => (
         <div style={{ fontSize: 12 }}>
           <div>{formatBytes(r.fileSize)}</div>
@@ -691,136 +696,171 @@ const OtaReleasesPage: React.FC = () => {
         </div>
       ),
     },
-    { title: '更新说明', dataIndex: 'releaseNotes', width: 185, ellipsis: true },
-    { title: '发布时间', dataIndex: 'createdAt', width: 155, render: (_, r) => formatTime(r.createdAt) },
+    { title: '更新说明', dataIndex: 'releaseNotes', width: 170, ellipsis: true },
+    { title: '发布时间', dataIndex: 'createdAt', width: 150, render: (_, r) => formatTime(r.createdAt) },
     {
       title: '操作',
       valueType: 'option',
-      width: 315,
-      fixed: 'right',
-      render: (_, r) => [
-        access.canPushOta && (
-          <Button
-            key="push"
-            type="link"
-            size="small"
-            style={{ paddingInline: 3 }}
-            icon={<RocketOutlined />}
-            onClick={() => openPushModal(r)}
-          >
-            推送
-          </Button>
-        ),
-        access.canPushOta && r.channel === 'beta' && r.isAgentPackage !== false && (
-          <Popconfirm
-            key="promote"
-            title={`确认将 v${r.versionName} 晋升为 stable 正式生效版？`}
-            description="晋升后将在 stable 通道激活并按自动升级策略推广全网设备。"
-            onConfirm={async () => {
-              const res = await promoteApkRelease(r.id, {
-                targetChannel: 'stable',
-                triggerAutoUpgrade: true,
+      width: 160,
+      fixed: unpinTableFixed ? undefined : 'right',
+      render: (_, r) => {
+        const downloadUrl = r.localDownloadUrl || `/api/v1/agent/apk-download/${r.id}`;
+        if (!access.canPushOta) {
+          return (
+            <Tooltip title="下载当前重签名后的 APK 文件">
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 2 }}
+                icon={<DownloadOutlined />}
+                href={downloadUrl}
+                target="_blank"
+              >
+                下载
+              </Button>
+            </Tooltip>
+          );
+        }
+
+        const moreItems: MenuProps['items'] = [];
+
+        if (storageCfg.enabled && !r.externalDownloadUrl && r.cloudSyncStatus !== 'synced') {
+          moreItems.push({
+            key: 'cloud-sync',
+            icon: <CloudUploadOutlined />,
+            label: cloudSyncingId === r.id ? '正在同步云端...' : '同步云端',
+            disabled: cloudSyncingId === r.id,
+            onClick: () => handleSyncToCloudSingle(r),
+          });
+        }
+
+        moreItems.push({
+          key: 'resign',
+          icon: <SyncOutlined />,
+          label: resigningId === r.id ? '正在重签...' : '企业重签',
+          disabled: resigningId === r.id,
+          onClick: () => {
+            Modal.confirm({
+              title: `确认使用当前企业密钥重新签名 v${r.versionName}？`,
+              content:
+                '重签将重新生成 v1+v2+v3 签名并刷新 SHA-256；若已同步云存储将自动重新上传。',
+              onOk: () => handleResignSingle(r),
+            });
+          },
+        });
+
+        if (r.channel === 'beta' && r.isAgentPackage !== false) {
+          moreItems.push({
+            key: 'promote',
+            icon: <ArrowUpOutlined />,
+            label: '晋升正式版',
+            onClick: () => {
+              Modal.confirm({
+                title: `确认将 v${r.versionName} 晋升为 stable 正式生效版？`,
+                content: '晋升后将在 stable 通道激活并按自动升级策略推广全网设备。',
+                onOk: async () => {
+                  const res = await promoteApkRelease(r.id, {
+                    targetChannel: 'stable',
+                    triggerAutoUpgrade: true,
+                  });
+                  const created = res?.autoUpgradeCreated ?? 0;
+                  const dispatched = res?.autoUpgradeDispatched ?? 0;
+                  message.success(
+                    `v${r.versionName} 已晋升为 stable 正式生效版${
+                      created > 0
+                        ? `，已自动创建 ${created} 条升级任务（即时推送 ${dispatched} 台）`
+                        : ''
+                    }`,
+                  );
+                  relActionRef.current?.reload();
+                  taskActionRef.current?.reload();
+                  await loadMeta();
+                },
               });
-              const created = res?.autoUpgradeCreated ?? 0;
-              const dispatched = res?.autoUpgradeDispatched ?? 0;
-              message.success(
-                `v${r.versionName} 已晋升为 stable 正式生效版${
-                  created > 0
-                    ? `，已自动创建 ${created} 条升级任务（即时推送 ${dispatched} 台）`
-                    : ''
-                }`,
-              );
-              relActionRef.current?.reload();
-              taskActionRef.current?.reload();
-              await loadMeta();
-            }}
-          >
-            <Button type="link" size="small" style={{ paddingInline: 3 }} icon={<ArrowUpOutlined />}>
-              晋升
-            </Button>
-          </Popconfirm>
-        ),
-        access.canPushOta && !r.isActive && (
-          <Button
-            key="act"
-            type="link"
-            size="small"
-            style={{ paddingInline: 3 }}
-            onClick={async () => {
-              await activateApkRelease(r.id);
-              message.success(`已将 v${r.versionName} 设为 ${r.channel} 通道生效版本`);
-              relActionRef.current?.reload();
-              taskActionRef.current?.reload();
-              await loadMeta();
-            }}
-          >
-            生效
-          </Button>
-        ),
-        <Tooltip key="dl" title="下载当前重签名后的 APK 文件">
-          <Button
-            type="link"
-            size="small"
-            style={{ paddingInline: 3 }}
-            icon={<DownloadOutlined />}
-            href={r.localDownloadUrl || `/api/v1/agent/apk-download/${r.id}`}
-            target="_blank"
-          >
-            下载
-          </Button>
-        </Tooltip>,
-        access.canPushOta && (
-          <Button
-            key="edit"
-            type="link"
-            size="small"
-            style={{ paddingInline: 3 }}
-            icon={<EditOutlined />}
-            loading={editLoadingId === r.id}
-            onClick={() => handleOpenEditRelease(r)}
-          >
-            编辑
-          </Button>
-        ),
-        access.canPushOta && (
-          <Popconfirm
-            key="resign"
-            title={`确认使用当前企业密钥重新签名 v${r.versionName}？`}
-            description="重签将重新生成 v1+v2+v3 签名并刷新 SHA-256；若已同步云存储将自动重新上传。"
-            onConfirm={() => handleResignSingle(r)}
-          >
+            },
+          });
+        }
+
+        moreItems.push(
+          {
+            key: 'edit',
+            icon: <EditOutlined />,
+            label: editLoadingId === r.id ? '加载中...' : '编辑说明/外链',
+            disabled: editLoadingId === r.id,
+            onClick: () => handleOpenEditRelease(r),
+          },
+          {
+            key: 'download',
+            icon: <DownloadOutlined />,
+            label: '下载 APK',
+            onClick: () => {
+              window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+            },
+          },
+          { type: 'divider' },
+          {
+            key: 'delete',
+            icon: <DeleteOutlined />,
+            label: '删除版本',
+            danger: true,
+            onClick: () => {
+              Modal.confirm({
+                title: '确认删除该 APK 版本？',
+                content:
+                  storageCfg.deleteRemoteOnReleaseDelete && r.cloudSyncStatus === 'synced'
+                    ? '将同步删除本地文件及云存储中的对应对象。'
+                    : '将从版本库移除该记录并清理本地磁盘文件。',
+                okType: 'danger',
+                onOk: async () => {
+                  await deleteApkRelease(r.id);
+                  message.success('已删除 APK 版本');
+                  relActionRef.current?.reload();
+                  await loadMeta();
+                },
+              });
+            },
+          },
+        );
+
+        return (
+          <Space size={2} wrap={false}>
             <Button
               type="link"
               size="small"
-              style={{ paddingInline: 3 }}
-              loading={resigningId === r.id}
+              style={{ paddingInline: 2 }}
+              onClick={() => openPushModal(r)}
             >
-              重签
+              推送
             </Button>
-          </Popconfirm>
-        ),
-        access.canPushOta && (
-          <Popconfirm
-            key="del"
-            title="确认删除该 APK 版本？"
-            description={
-              storageCfg.deleteRemoteOnReleaseDelete && r.cloudSyncStatus === 'synced'
-                ? '将同步删除本地文件及云存储中的对应对象。'
-                : '将从版本库移除该记录并清理本地磁盘文件。'
-            }
-            onConfirm={async () => {
-              await deleteApkRelease(r.id);
-              message.success('已删除 APK 版本');
-              relActionRef.current?.reload();
-              await loadMeta();
-            }}
-          >
-            <Button type="link" size="small" danger style={{ paddingInline: 3 }} icon={<DeleteOutlined />}>
-              删除
-            </Button>
-          </Popconfirm>
-        ),
-      ],
+            {r.isActive ? (
+              <Button type="link" size="small" disabled style={{ paddingInline: 2 }}>
+                已生效
+              </Button>
+            ) : (
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 2 }}
+                onClick={async () => {
+                  await activateApkRelease(r.id);
+                  message.success(`已将 v${r.versionName} 设为 ${r.channel} 通道生效版本`);
+                  relActionRef.current?.reload();
+                  taskActionRef.current?.reload();
+                  await loadMeta();
+                }}
+              >
+                生效
+              </Button>
+            )}
+            <Dropdown menu={{ items: moreItems }} trigger={['click']}>
+              <Button type="link" size="small" style={{ paddingInline: 2 }}>
+                更多
+                <DownOutlined style={{ fontSize: 10, marginInlineStart: 2 }} />
+              </Button>
+            </Dropdown>
+          </Space>
+        );
+      },
     },
   ];
 
@@ -886,7 +926,7 @@ const OtaReleasesPage: React.FC = () => {
         </Button>,
       ]}
     >
-      {/* 一、顶部双核心卡片：企业统一签名密钥中心 + OSS / Cloudflare R2 云存储加速 */}
+      {/* 一、紧凑统一的 4 卡单排「OTA 全局状态看板」 */}
       <EnterpriseSignAndCloudBar
         keystore={keystore}
         storageCfg={storageCfg}
@@ -897,179 +937,373 @@ const OtaReleasesPage: React.FC = () => {
         }}
         externalKeystoreOpen={externalKeystoreOpen}
         onExternalKeystoreOpenChange={setExternalKeystoreOpen}
-      />
-
-      {/* 二、GitHub 自动同步与重签名策略总控栏 */}
-      <ProCard
-        bordered
-        style={{
-          marginBottom: 16,
-          background: 'linear-gradient(90deg, #f8fafc 0%, #eff6ff 100%)',
-          borderColor: '#bfdbfe',
-        }}
-        headStyle={{ flexWrap: 'wrap', gap: 8 }}
-        title={
-          <Space wrap size={8}>
-            <GithubOutlined style={{ fontSize: 18 }} />
-            <span style={{ fontWeight: 600 }}>GitHub 自动同步与重签名分发策略</span>
-            <Tag color="geekblue" className="pm-mono" style={{ marginInlineEnd: 0 }}>
-              {autoCfg.githubRepo || 'PikachuCN/PhoneManagerV2'}
-            </Tag>
-            <Tag color="purple" style={{ marginInlineEnd: 0 }}>
-              拉取自动企业重签{storageCfg.enabled && storageCfg.autoUploadOnImport ? ' + 自动推云' : ''}
-            </Tag>
-          </Space>
-        }
-        extra={
-          <Space wrap>
-            {access.canPushOta && (
-              <Button icon={<CloudDownloadOutlined />} onClick={() => setPickerOpen(true)}>
-                浏览历史选版拉取
-              </Button>
-            )}
-            {access.canPushOta && (
-              <Button icon={<SyncOutlined />} loading={quickSyncing} onClick={handleQuickSyncGitHub}>
-                立即检查最新版
-              </Button>
-            )}
-            {access.canPushOta && (
-              <Button type="primary" icon={<SettingOutlined />} onClick={handleOpenAutoDrawer}>
-                自动同步与升级策略
-              </Button>
-            )}
-          </Space>
-        }
       >
-        <Row gutter={[16, 10]} align="middle">
-          <Col xs={24} md={8}>
-            <Space size={8} wrap>
-              <Badge status={autoCfg.autoSyncEnabled ? 'processing' : 'default'} />
-              <span>
-                定时轮询:{' '}
-                <b>
-                  {autoCfg.autoSyncEnabled
-                    ? `每 ${autoCfg.syncIntervalMinutes || 30} 分钟`
-                    : '已关闭'}
-                </b>
-              </span>
-              {autoCfg.autoActivateOnSync && <Tag color="green">新包自动激活</Tag>}
-            </Space>
-          </Col>
-          <Col xs={24} md={9}>
-            <Space size={8} wrap>
-              <Badge status={autoCfg.autoUpgradeEnabled ? 'success' : 'default'} />
-              <span>
-                全网自动升级: <b>{autoCfg.autoUpgradeEnabled ? '已开启' : '仅手动推送'}</b>
-              </span>
-              {autoCfg.autoUpgradeEnabled && (
-                <>
-                  <Tag color="purple">
-                    {autoCfg.autoUpgradeMode === 'silent' ? '静默模式' : '两段确认'}
-                  </Tag>
-                  <Tag color={autoCfg.autoUpgradeAllowMetered ? 'orange' : 'cyan'}>
-                    {autoCfg.autoUpgradeAllowMetered ? '含4G流量' : '仅WiFi免流'}
-                  </Tag>
-                  <Tag>连败 {autoCfg.maxConsecutiveFailures || 3} 次熔断</Tag>
-                </>
-              )}
-            </Space>
-          </Col>
-          <Col xs={24} md={7}>
-            <div style={{ fontSize: 12, color: '#475569' }}>
-              最近同步:{' '}
-              {autoCfg.lastSyncAt ? (
-                <>
-                  <Tag color={SYNC_STATUS_COLOR[autoCfg.lastSyncStatus || ''] || 'default'}>
-                    {autoCfg.lastSyncTag || autoCfg.lastSyncStatus || '已检查'}
-                  </Tag>
-                  <span>{formatRelativeTime(autoCfg.lastSyncAt)}</span>
-                </>
-              ) : (
-                <Typography.Text type="secondary">等待首次检查</Typography.Text>
-              )}
-              {autoCfg.lastSyncMessage && (
-                <div style={{ color: '#64748b', marginTop: 2 }}>{autoCfg.lastSyncMessage}</div>
-              )}
+        {/* 卡 ③：GitHub 自动同步与全自动升级策略 */}
+        <Col xs={24} sm={12} xl={6}>
+          <ProCard
+            bordered
+            style={{
+              height: '100%',
+              background: 'linear-gradient(135deg, #ffffff 0%, #eff6ff 100%)',
+              borderColor: '#bfdbfe',
+            }}
+            bodyStyle={{
+              padding: '10px 12px',
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <Space size={6} style={{ minWidth: 0 }}>
+                  <GithubOutlined style={{ color: '#1d4ed8', fontSize: 15 }} />
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>GitHub 自动同步</span>
+                </Space>
+                <Badge
+                  status={autoCfg.autoSyncEnabled ? 'processing' : 'default'}
+                  text={
+                    <span style={{ fontSize: 11 }}>
+                      {autoCfg.autoSyncEnabled ? `每${autoCfg.syncIntervalMinutes || 30}分` : '手动'}
+                    </span>
+                  }
+                />
+              </div>
+
+              <div
+                style={{
+                  background: 'rgba(255,255,255,0.85)',
+                  border: '1px solid #dbeafe',
+                  borderRadius: 6,
+                  padding: '3px 7px',
+                  minWidth: 0,
+                }}
+              >
+                <Typography.Text
+                  code
+                  className="pm-mono"
+                  ellipsis={{
+                    tooltip: `${autoCfg.githubRepo || 'PikachuCN/PhoneManagerV2'} · 拉取自动企业重签${
+                      storageCfg.enabled && storageCfg.autoUploadOnImport ? ' + 自动推云' : ''
+                    }`,
+                  }}
+                  style={{ fontSize: 11, display: 'block' }}
+                >
+                  {autoCfg.githubRepo || 'PikachuCN/PhoneManagerV2'}
+                </Typography.Text>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                <Tag
+                  color={autoCfg.autoUpgradeEnabled ? 'green' : 'default'}
+                  style={{ marginInlineEnd: 0, fontSize: 11 }}
+                >
+                  {autoCfg.autoUpgradeEnabled
+                    ? autoCfg.autoUpgradeMode === 'silent'
+                      ? '自动静默升'
+                      : '预下待审'
+                    : '仅手动推送'}
+                </Tag>
+                {autoCfg.autoUpgradeEnabled ? (
+                  <>
+                    <Tag
+                      color={autoCfg.autoUpgradeAllowMetered ? 'orange' : 'cyan'}
+                      style={{ marginInlineEnd: 0, fontSize: 11 }}
+                    >
+                      {autoCfg.autoUpgradeAllowMetered ? '含4G' : '仅WiFi'}
+                    </Tag>
+                    <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                      连败{autoCfg.maxConsecutiveFailures || 3}熔断
+                    </Tag>
+                  </>
+                ) : (
+                  autoCfg.autoActivateOnSync && (
+                    <Tag color="purple" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                      同步自动激活
+                    </Tag>
+                  )
+                )}
+              </div>
+
+              <div style={{ fontSize: 11.5, color: '#475569' }}>
+                {autoCfg.lastSyncAt ? (
+                  <Tooltip title={autoCfg.lastSyncMessage || undefined}>
+                    <Space size={4} wrap>
+                      <Tag
+                        color={SYNC_STATUS_COLOR[autoCfg.lastSyncStatus || ''] || 'default'}
+                        style={{ marginInlineEnd: 0, fontSize: 11 }}
+                      >
+                        {autoCfg.lastSyncTag || autoCfg.lastSyncStatus || '已检查'}
+                      </Tag>
+                      <span>{formatRelativeTime(autoCfg.lastSyncAt)}</span>
+                    </Space>
+                  </Tooltip>
+                ) : (
+                  <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                    等待首次检查同步
+                  </Typography.Text>
+                )}
+              </div>
             </div>
-          </Col>
-        </Row>
-      </ProCard>
 
-      {/* 三、通道生效概览与版本分布 */}
-      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-        <Col xs={24} md={8}>
-          <ProCard bordered title="Stable 稳定通道生效版" style={{ height: '100%' }}>
-            {activeStable ? (
-              <div>
-                <Space wrap size={6}>
-                  <Typography.Title level={4} style={{ margin: 0 }}>
-                    v{activeStable.versionName}
-                  </Typography.Title>
-                  <Tag color="green">Code {activeStable.versionCode}</Tag>
-                  {isSignatureMatched(activeStable) ? (
-                    <Tag color="purple" icon={<SafetyCertificateOutlined />}>
-                      企业签名一致
-                    </Tag>
-                  ) : (
-                    <Tag color="warning">签名待重签</Tag>
-                  )}
-                  {activeStable.cloudSyncStatus === 'synced' && (
-                    <Tag color="cyan" icon={<CloudOutlined />}>
-                      云加速
-                    </Tag>
-                  )}
-                </Space>
-                <div style={{ marginTop: 6, fontSize: 12, color: '#64748b' }}>
-                  体积: {formatBytes(activeStable.fileSize)} · 待升级设备: {dashboard?.outdatedDevices ?? 0} 台
-                </div>
+            {access.canPushOta && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: 4,
+                  paddingTop: 6,
+                  borderTop: '1px solid rgba(37, 99, 235, 0.12)',
+                }}
+              >
+                <Button
+                  size="small"
+                  style={{ paddingInline: 6, fontSize: 12 }}
+                  icon={<SyncOutlined />}
+                  loading={quickSyncing}
+                  onClick={handleQuickSyncGitHub}
+                >
+                  立即同步
+                </Button>
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  style={{ paddingInline: 6, fontSize: 12 }}
+                  icon={<SettingOutlined />}
+                  onClick={handleOpenAutoModal}
+                >
+                  策略配置
+                </Button>
+                <Tooltip title="从 GitHub Releases 浏览历史选版拉取并重签">
+                  <Button
+                    size="small"
+                    style={{ paddingInline: 6, fontSize: 12 }}
+                    icon={<CloudDownloadOutlined />}
+                    onClick={() => setPickerOpen(true)}
+                  />
+                </Tooltip>
               </div>
-            ) : (
-              <Typography.Text type="secondary">尚未设置 Stable 生效版本</Typography.Text>
             )}
           </ProCard>
         </Col>
-        <Col xs={24} md={8}>
-          <ProCard bordered title="Beta 灰度通道生效版" style={{ height: '100%' }}>
-            {activeBeta ? (
-              <div>
-                <Space wrap size={6}>
-                  <Typography.Title level={4} style={{ margin: 0 }}>
-                    v{activeBeta.versionName}
-                  </Typography.Title>
-                  <Tag color="orange">Code {activeBeta.versionCode}</Tag>
-                  {activeBeta.cloudSyncStatus === 'synced' && (
-                    <Tag color="cyan" icon={<CloudOutlined />}>
-                      云加速
-                    </Tag>
-                  )}
+
+        {/* 卡 ④：Stable / Beta 当前生效版本与设备分布 */}
+        <Col xs={24} sm={12} xl={6}>
+          <ProCard
+            bordered
+            style={{
+              height: '100%',
+              background: 'linear-gradient(135deg, #ffffff 0%, #f0fdf4 100%)',
+              borderColor: '#bbf7d0',
+            }}
+            bodyStyle={{
+              padding: '10px 12px',
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <Space size={6} style={{ minWidth: 0 }}>
+                  <AndroidOutlined style={{ color: '#15803d', fontSize: 15 }} />
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>生效版本与分布</span>
                 </Space>
-                <div style={{ marginTop: 6, fontSize: 12, color: '#64748b' }}>
-                  体积: {formatBytes(activeBeta.fileSize)} · 已下载待确认: {dashboard?.downloadedTasks ?? 0} 台
-                </div>
-              </div>
-            ) : (
-              <Typography.Text type="secondary">尚未设置 Beta 灰度版本</Typography.Text>
-            )}
-          </ProCard>
-        </Col>
-        <Col xs={24} md={8}>
-          <ProCard bordered title="全网设备版本分布" style={{ height: '100%' }}>
-            <Space wrap>
-              {(dashboard?.versionDistribution || []).length > 0 ? (
-                dashboard!.versionDistribution.map((v) => (
-                  <Tag key={v.version} color="blue" style={{ padding: '4px 10px' }}>
-                    v{v.version || '未知'}: <b>{v.count}</b> 台
+                <Tooltip
+                  title={`待升级设备 ${dashboard?.outdatedDevices ?? 0} 台 · 已下载待确认 ${
+                    dashboard?.downloadedTasks ?? 0
+                  } 台`}
+                >
+                  <Tag
+                    color={(dashboard?.outdatedDevices ?? 0) > 0 ? 'orange' : 'green'}
+                    style={{ marginInlineEnd: 0, fontSize: 11 }}
+                  >
+                    {(dashboard?.outdatedDevices ?? 0) > 0
+                      ? `待升 ${dashboard?.outdatedDevices} 台`
+                      : '全网最新'}
                   </Tag>
-                ))
-              ) : (
-                <Typography.Text type="secondary">暂无在线版本分布</Typography.Text>
-              )}
-            </Space>
+                </Tooltip>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 4,
+                    fontSize: 12,
+                  }}
+                >
+                  <Space size={4} style={{ minWidth: 0 }}>
+                    <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4 }}>
+                      Stable
+                    </Tag>
+                    {activeStable ? (
+                      <Tooltip
+                        title={`v${activeStable.versionName} (Code ${activeStable.versionCode}) · 体积 ${formatBytes(
+                          activeStable.fileSize,
+                        )}`}
+                      >
+                        <span className="pm-mono" style={{ fontWeight: 600, fontSize: 12 }}>
+                          v{activeStable.versionName}
+                        </span>
+                      </Tooltip>
+                    ) : (
+                      <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                        未设置
+                      </Typography.Text>
+                    )}
+                  </Space>
+                  {activeStable && (
+                    <Space size={4}>
+                      {isSignatureMatched(activeStable) ? (
+                        <Tooltip title="企业签名一致">
+                          <SafetyCertificateOutlined style={{ color: '#7c3aed', fontSize: 12 }} />
+                        </Tooltip>
+                      ) : (
+                        <Tooltip title="签名待重签">
+                          <WarningOutlined style={{ color: '#f59e0b', fontSize: 12 }} />
+                        </Tooltip>
+                      )}
+                      {activeStable.cloudSyncStatus === 'synced' && (
+                        <Tooltip title="已同步云加速">
+                          <CloudOutlined style={{ color: '#0891b2', fontSize: 12 }} />
+                        </Tooltip>
+                      )}
+                    </Space>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 4,
+                    fontSize: 12,
+                  }}
+                >
+                  <Space size={4} style={{ minWidth: 0 }}>
+                    <Tag color="orange" style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 4 }}>
+                      Beta
+                    </Tag>
+                    {activeBeta ? (
+                      <Tooltip
+                        title={`v${activeBeta.versionName} (Code ${activeBeta.versionCode}) · 体积 ${formatBytes(
+                          activeBeta.fileSize,
+                        )}`}
+                      >
+                        <span className="pm-mono" style={{ fontWeight: 600, fontSize: 12 }}>
+                          v{activeBeta.versionName}
+                        </span>
+                      </Tooltip>
+                    ) : (
+                      <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                        未设置
+                      </Typography.Text>
+                    )}
+                  </Space>
+                  {(dashboard?.downloadedTasks ?? 0) > 0 && (
+                    <Tag color="cyan" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                      待审 {dashboard?.downloadedTasks}
+                    </Tag>
+                  )}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                {(dashboard?.versionDistribution || []).length > 0 ? (
+                  <>
+                    {dashboard!.versionDistribution.slice(0, 3).map((v) => (
+                      <Tag
+                        key={v.version}
+                        color="geekblue"
+                        style={{ marginInlineEnd: 0, fontSize: 11, paddingInline: 5 }}
+                      >
+                        v{v.version || '?'}: <b>{v.count}</b>
+                      </Tag>
+                    ))}
+                    {dashboard!.versionDistribution.length > 3 && (
+                      <Tooltip
+                        title={dashboard!.versionDistribution
+                          .map((v) => `v${v.version || '未知'}: ${v.count} 台`)
+                          .join(' / ')}
+                      >
+                        <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                          +{dashboard!.versionDistribution.length - 3}
+                        </Tag>
+                      </Tooltip>
+                    )}
+                  </>
+                ) : (
+                  <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                    暂无在线设备版本分布
+                  </Typography.Text>
+                )}
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 4,
+                paddingTop: 6,
+                borderTop: '1px solid rgba(21, 128, 61, 0.12)',
+              }}
+            >
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                style={{ paddingInline: 6, fontSize: 12 }}
+                icon={<DownloadOutlined />}
+                href="/api/v1/agent/download-latest"
+                target="_blank"
+              >
+                下载最新
+              </Button>
+              <Tooltip title="从管理服务端本地直下（绕过云端 CDN）">
+                <Button
+                  size="small"
+                  style={{ paddingInline: 6, fontSize: 12 }}
+                  icon={<CloudDownloadOutlined />}
+                  href="/api/v1/agent/download-latest?source=local"
+                  target="_blank"
+                >
+                  内网直下
+                </Button>
+              </Tooltip>
+            </div>
           </ProCard>
         </Col>
-      </Row>
+      </EnterpriseSignAndCloudBar>
 
-      {/* 四、主工作区 Tabs：APK 版本管理 / 升级推送任务记录 / 高级：源码自动编译 */}
+      {/* 二、主工作区 Tabs：APK 版本管理 / 升级推送任务记录 / 高级：源码自动编译 */}
       <Tabs
         type="card"
         items={[
@@ -1077,27 +1311,37 @@ const OtaReleasesPage: React.FC = () => {
             key: 'releases',
             label: 'APK 版本管理',
             children: (
-              <ProTable<API.ApkRelease>
-                actionRef={relActionRef}
-                rowKey="id"
-                search={false}
-                scroll={{ x: 1680 }}
-                params={{ packageScope, channel: channelFilter, keyword }}
-                headerTitle={
-                  <Space wrap size={10}>
+              <div>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '8px 12px',
+                    background: '#ffffff',
+                    border: '1px solid #f0f0f0',
+                    borderRadius: 8,
+                    padding: '8px 12px',
+                    marginBottom: 10,
+                  }}
+                >
+                  <Space wrap size={8} style={{ maxWidth: '100%' }}>
                     <Segmented
+                      size="small"
                       value={packageScope}
                       onChange={(val) => setPackageScope(val as PackageScopeFilter)}
                       options={[
                         { label: '全部安装包', value: 'all' },
-                        { label: 'Agent 客户端主包', value: 'agent' },
-                        { label: '第三方业务 APK', value: 'third_party' },
+                        { label: 'Agent 主包', value: 'agent' },
+                        { label: '第三方 APK', value: 'third_party' },
                       ]}
                     />
                     <Select
                       allowClear
+                      size="small"
                       placeholder="全部通道"
-                      style={{ width: 125 }}
+                      style={{ width: 120 }}
                       value={channelFilter || undefined}
                       onChange={(v) => setChannelFilter(v || '')}
                       options={[
@@ -1107,81 +1351,110 @@ const OtaReleasesPage: React.FC = () => {
                     />
                     <Input.Search
                       allowClear
+                      size="small"
                       placeholder="搜索包名 / 版本号 / 说明"
-                      style={{ width: 220 }}
+                      style={{ width: 'min(220px, 100%)' }}
                       onSearch={(val) => setKeyword(val.trim())}
                       onChange={(e) => {
                         if (!e.target.value) setKeyword('');
                       }}
                     />
                   </Space>
-                }
-                toolBarRender={() => [
-                  access.canPushOta && (
-                    <Button key="picker" icon={<GithubOutlined />} onClick={() => setPickerOpen(true)}>
-                      从 GitHub 选版拉取重签
-                    </Button>
-                  ),
-                  access.canPushOta && (
-                    <Button key="cleanup" icon={<ClearOutlined />} onClick={() => setCleanupOpen(true)}>
-                      清理历史旧包
-                    </Button>
-                  ),
-                  access.canPushOta && (
-                    <Button
-                      key="upload"
-                      type="primary"
-                      icon={<UploadOutlined />}
-                      onClick={() => {
-                        setUploadFile(null);
-                        setUploadChannel('stable');
-                        setUploadAutoResign(true);
-                        setUploadExternalUrl('');
-                        setUploadNotes('');
-                        setUploadOpen(true);
-                      }}
-                    >
-                      上传本地 APK
-                    </Button>
-                  ),
-                ]}
-                request={async (params) => {
-                  const query: Record<string, any> = {};
-                  if (params.packageScope && params.packageScope !== 'all') {
-                    query.packageScope = params.packageScope;
-                  }
-                  if (params.channel) {
-                    query.channel = params.channel;
-                  }
-                  if (params.keyword) {
-                    query.keyword = params.keyword;
-                  }
-                  const list = await listApkReleases(query);
-                  let arr = Array.isArray(list) ? [...list] : [];
-                  // 客户端二次兜底筛选与按 ID 倒序（最新在前）
-                  if (params.packageScope === 'agent') {
-                    arr = arr.filter((r) => r.isAgentPackage !== false);
-                  } else if (params.packageScope === 'third_party') {
-                    arr = arr.filter((r) => r.isAgentPackage === false);
-                  }
-                  if (params.channel) {
-                    arr = arr.filter((r) => r.channel === params.channel);
-                  }
-                  if (params.keyword) {
-                    const kw = String(params.keyword).toLowerCase();
-                    arr = arr.filter(
-                      (r) =>
-                        (r.versionName || '').toLowerCase().includes(kw) ||
-                        (r.packageName || '').toLowerCase().includes(kw) ||
-                        (r.releaseNotes || '').toLowerCase().includes(kw),
-                    );
-                  }
-                  arr.sort((a, b) => b.id - a.id);
-                  return { data: arr, success: true };
-                }}
-                columns={releaseColumns}
-                pagination={{ defaultPageSize: 20, showSizeChanger: true }}
-              />
+
+                  <Space wrap size={8}>
+                    {access.canPushOta && (
+                      <Button
+                        size="small"
+                        icon={<GithubOutlined />}
+                        onClick={() => setPickerOpen(true)}
+                      >
+                        GitHub 选版拉取
+                      </Button>
+                    )}
+                    {access.canPushOta && (
+                      <Button
+                        size="small"
+                        icon={<ClearOutlined />}
+                        onClick={() => setCleanupOpen(true)}
+                      >
+                        清理旧包
+                      </Button>
+                    )}
+                    {access.canPushOta && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<UploadOutlined />}
+                        onClick={() => {
+                          setUploadFile(null);
+                          setUploadChannel('stable');
+                          setUploadAutoResign(true);
+                          setUploadExternalUrl('');
+                          setUploadNotes('');
+                          setUploadOpen(true);
+                        }}
+                      >
+                        上传本地 APK
+                      </Button>
+                    )}
+                    <Tooltip title="刷新版本列表">
+                      <Button
+                        size="small"
+                        icon={<SyncOutlined />}
+                        onClick={() => {
+                          relActionRef.current?.reload();
+                          loadMeta();
+                        }}
+                      />
+                    </Tooltip>
+                  </Space>
+                </div>
+
+                <ProTable<API.ApkRelease>
+                  actionRef={relActionRef}
+                  rowKey="id"
+                  search={false}
+                  toolBarRender={false}
+                  scroll={{ x: 1460 }}
+                  params={{ packageScope, channel: channelFilter, keyword }}
+                  request={async (params) => {
+                    const query: Record<string, any> = {};
+                    if (params.packageScope && params.packageScope !== 'all') {
+                      query.packageScope = params.packageScope;
+                    }
+                    if (params.channel) {
+                      query.channel = params.channel;
+                    }
+                    if (params.keyword) {
+                      query.keyword = params.keyword;
+                    }
+                    const list = await listApkReleases(query);
+                    let arr = Array.isArray(list) ? [...list] : [];
+                    // 客户端二次兜底筛选与按 ID 倒序（最新在前）
+                    if (params.packageScope === 'agent') {
+                      arr = arr.filter((r) => r.isAgentPackage !== false);
+                    } else if (params.packageScope === 'third_party') {
+                      arr = arr.filter((r) => r.isAgentPackage === false);
+                    }
+                    if (params.channel) {
+                      arr = arr.filter((r) => r.channel === params.channel);
+                    }
+                    if (params.keyword) {
+                      const kw = String(params.keyword).toLowerCase();
+                      arr = arr.filter(
+                        (r) =>
+                          (r.versionName || '').toLowerCase().includes(kw) ||
+                          (r.packageName || '').toLowerCase().includes(kw) ||
+                          (r.releaseNotes || '').toLowerCase().includes(kw),
+                      );
+                    }
+                    arr.sort((a, b) => b.id - a.id);
+                    return { data: arr, success: true };
+                  }}
+                  columns={releaseColumns}
+                  pagination={{ defaultPageSize: 20, showSizeChanger: true }}
+                />
+              </div>
             ),
           },
           {
@@ -1257,21 +1530,21 @@ const OtaReleasesPage: React.FC = () => {
         }}
       />
 
-      {/* GitHub 自动同步与全自动升级策略 DrawerForm (grid={true} + destroyOnClose) */}
-      <DrawerForm
+      {/* GitHub 自动同步与全自动升级策略 WorkspaceModalForm */}
+      <WorkspaceModalForm<API.OtaAutomationConfig>
         title="GitHub 自动同步与已配手机全自动 OTA 升级策略"
-        open={autoDrawerOpen}
-        onOpenChange={setAutoDrawerOpen}
+        open={autoModalOpen}
+        onOpenChange={setAutoModalOpen}
         initialValues={autoCfg}
         grid
-        rowProps={{ gutter: 16 }}
-        width="min(680px, 92vw)"
-        drawerProps={{ destroyOnClose: true }}
+        rowProps={{ gutter: [16, 4] }}
+        defaultWidth="min(880px, 94vw)"
+        allowFullscreen
         onFinish={async (values) => {
           const saved = await updateOtaAutomationConfig(values);
           if (saved) setAutoCfg({ ...DEFAULT_AUTO_CFG, ...saved });
           message.success('GitHub 自动同步与自动升级策略已保存并生效');
-          setAutoDrawerOpen(false);
+          setAutoModalOpen(false);
           await loadMeta();
           return true;
         }}
@@ -1284,14 +1557,14 @@ const OtaReleasesPage: React.FC = () => {
         <ProFormText
           name="githubRepo"
           label="绑定 GitHub 仓库 (owner/repo)"
-          colProps={{ span: 14 }}
+          colProps={{ xs: 24, sm: 14, md: 16 }}
           rules={[{ required: true, message: '请输入 GitHub 仓库' }]}
           placeholder="PikachuCN/PhoneManagerV2"
         />
         <ProFormDigit
           name="syncIntervalMinutes"
           label="定时轮询周期 (分钟)"
-          colProps={{ span: 10 }}
+          colProps={{ xs: 24, sm: 10, md: 8 }}
           min={5}
           max={1440}
         />
@@ -1302,20 +1575,28 @@ const OtaReleasesPage: React.FC = () => {
               ? 'GitHub PAT Token（已保存，留空保持不变）'
               : 'GitHub PAT Token（公开库可留空）'
           }
-          colProps={{ span: 16 }}
+          colProps={{ xs: 24, sm: 16, md: 16 }}
           placeholder="提高 API 速率配额或访问私有仓库时填写"
         />
-        <ProFormSwitch name="clearToken" label="清除已保存 Token" colProps={{ span: 8 }} />
-        <ProFormSwitch name="autoSyncEnabled" label="开启后台定时自动拉取" colProps={{ span: 8 }} />
+        <ProFormSwitch
+          name="clearToken"
+          label="清除已保存 Token"
+          colProps={{ xs: 24, sm: 8, md: 8 }}
+        />
+        <ProFormSwitch
+          name="autoSyncEnabled"
+          label="开启后台定时自动拉取"
+          colProps={{ xs: 24, sm: 12, md: 8 }}
+        />
         <ProFormSwitch
           name="syncIncludePrerelease"
           label="同步 Pre-release 至 Beta"
-          colProps={{ span: 8 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
         />
         <ProFormSwitch
           name="autoActivateOnSync"
           label="同步重签后自动设为生效"
-          colProps={{ span: 8 }}
+          colProps={{ xs: 24, sm: 12, md: 8 }}
         />
 
         <Col span={24}>
@@ -1330,12 +1611,12 @@ const OtaReleasesPage: React.FC = () => {
         <ProFormSwitch
           name="autoUpgradeEnabled"
           label="启用已配手机全自动升级"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
         />
         <ProFormCheckbox.Group
           name="autoUpgradeChannels"
           label="自动升级目标通道"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           options={[
             { label: 'stable 正式通道', value: 'stable' },
             { label: 'beta 灰度通道', value: 'beta' },
@@ -1344,14 +1625,14 @@ const OtaReleasesPage: React.FC = () => {
         <ProFormSelect
           name="autoUpgradeGroupIds"
           label="限定自动升级设备分组（留空表示全部授权分组）"
-          colProps={{ span: 24 }}
+          colProps={{ xs: 24 }}
           mode="multiple"
           options={groups.map((g) => ({ label: g.name, value: g.id }))}
         />
         <ProFormRadio.Group
           name="autoUpgradeMode"
           label="自动升级安装方式"
-          colProps={{ span: 12 }}
+          colProps={{ xs: 24, sm: 24, md: 24 }}
           options={[
             { label: '静默自动安装 (DO/无障碍)', value: 'silent' },
             { label: '仅预下载待后台批准', value: 'confirm' },
@@ -1361,17 +1642,17 @@ const OtaReleasesPage: React.FC = () => {
           name="autoUpgradeAllowMetered"
           label="允许使用 4G 移动数据下载"
           tooltip="默认关闭，手机仅在连接办公 WiFi 时自动免流下载升级包"
-          colProps={{ span: 6 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
         />
         <ProFormDigit
           name="maxConsecutiveFailures"
           label="连败熔断次数"
           tooltip="连续失败达该次数自动将设备通道切为 manual"
-          colProps={{ span: 6 }}
+          colProps={{ xs: 24, sm: 12, md: 12 }}
           min={1}
           max={10}
         />
-      </DrawerForm>
+      </WorkspaceModalForm>
 
       {/* 上传本地 APK 弹窗 */}
       <Modal
@@ -1381,6 +1662,7 @@ const OtaReleasesPage: React.FC = () => {
         onOk={handleUploadSubmit}
         confirmLoading={uploading}
         width="min(560px, 94vw)"
+        centered
         destroyOnClose
       >
         <Space direction="vertical" style={{ width: '100%', marginTop: 8 }} size={14}>
@@ -1467,8 +1749,8 @@ const OtaReleasesPage: React.FC = () => {
         title={`编辑版本信息 — v${editingRelease?.versionName || ''}`}
         open={editModalOpen}
         onOpenChange={setEditModalOpen}
-        width="min(560px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        width="min(580px, 94vw)"
+        modalProps={{ destroyOnClose: true, centered: true }}
         initialValues={
           editingRelease
             ? {
@@ -1519,8 +1801,8 @@ const OtaReleasesPage: React.FC = () => {
         title="清理历史旧版 APK（释放本地磁盘与云存储空间）"
         open={cleanupOpen}
         onOpenChange={setCleanupOpen}
-        width="min(520px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        width="min(540px, 94vw)"
+        modalProps={{ destroyOnClose: true, centered: true }}
         initialValues={{
           keepCount: 5,
           packageScope: 'all',
@@ -1579,7 +1861,8 @@ const OtaReleasesPage: React.FC = () => {
         title={`推送 OTA 升级 — v${pushTargetRelease?.versionName || ''}`}
         open={pushOpen}
         onCancel={() => setPushOpen(false)}
-        width="min(640px, 94vw)"
+        width="min(740px, 94vw)"
+        centered
         destroyOnClose
         footer={[
           <Button key="cancel" onClick={() => setPushOpen(false)}>
@@ -1662,8 +1945,8 @@ const OtaReleasesPage: React.FC = () => {
             }}
           </Form.Item>
 
-          <Row gutter={16}>
-            <Col span={14}>
+          <Row gutter={[16, 8]}>
+            <Col xs={24} md={14}>
               <ProFormRadio.Group
                 name="installMode"
                 label="安装模式"
@@ -1673,7 +1956,7 @@ const OtaReleasesPage: React.FC = () => {
                 ]}
               />
             </Col>
-            <Col span={10}>
+            <Col xs={24} md={10}>
               <ProFormSwitch
                 name="allowMetered"
                 label="允许使用 4G 移动网络下载"

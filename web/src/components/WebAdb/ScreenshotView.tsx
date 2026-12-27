@@ -99,11 +99,12 @@ const ScreenshotView: React.FC<Props> = ({ adb }) => {
           border: '1px solid #e2e8f0',
           borderRadius: 8,
           background: '#f8fafc',
-          minHeight: 420,
+          height: 'clamp(300px, 54dvh, 520px)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: 16,
+          padding: 12,
+          overflow: 'hidden',
         }}
       >
         {loading ? (
@@ -112,7 +113,12 @@ const ScreenshotView: React.FC<Props> = ({ adb }) => {
           <Image
             src={imgUrl}
             alt="screenshot"
-            style={{ maxWidth: '100%', maxHeight: 680, objectFit: 'contain', borderRadius: 6 }}
+            style={{
+              maxWidth: '100%',
+              maxHeight: 'clamp(268px, 48dvh, 488px)',
+              objectFit: 'contain',
+              borderRadius: 6,
+            }}
             preview={{
               visible: previewOpen,
               onVisibleChange: (v) => setPreviewOpen(v),

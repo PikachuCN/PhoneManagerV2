@@ -10,7 +10,6 @@ import {
   WifiOutlined,
 } from '@ant-design/icons';
 import {
-  ModalForm,
   PageContainer,
   ProCard,
   ProFormSelect,
@@ -38,6 +37,7 @@ import {
 } from 'antd';
 import type { InputRef } from 'antd';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
   deleteRemoteConfig,
@@ -399,13 +399,20 @@ const RemoteConfigPage: React.FC = () => {
     {
       title: '配置键 (cfgKey)',
       dataIndex: 'cfgKey',
-      width: 280,
+      width: 230,
       render: (_, r) => {
         const meta = catalogMap.get(r.cfgKey);
         return (
-          <Space direction="vertical" size={2}>
-            <Space size={6} wrap>
-              <b className="pm-mono pm-nowrap-code">{r.cfgKey}</b>
+          <div style={{ minWidth: 0 }}>
+            <Typography.Text
+              strong
+              className="pm-mono pm-nowrap-code"
+              ellipsis={{ tooltip: r.cfgKey }}
+              style={{ display: 'block', maxWidth: '100%' }}
+            >
+              {r.cfgKey}
+            </Typography.Text>
+            <div style={{ marginTop: 2 }}>
               {meta?.wiredSince ? (
                 <Tag color="green" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
                   已接通 v{meta.wiredSince}
@@ -413,31 +420,35 @@ const RemoteConfigPage: React.FC = () => {
               ) : (
                 <Tag style={{ marginInlineEnd: 0 }}>自定义键</Tag>
               )}
-            </Space>
-          </Space>
+            </div>
+          </div>
         );
       },
     },
     {
       title: '作用域',
-      width: 135,
+      width: 88,
       render: (_, r) =>
         r.groupId > 0 ? (
-          <Tag color="blue">{groupNameMap.get(r.groupId) || `分组 #${r.groupId}`}</Tag>
+          <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+            {groupNameMap.get(r.groupId) || `分组 #${r.groupId}`}
+          </Tag>
         ) : (
-          <Tag color="purple">全局默认</Tag>
+          <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+            全局默认
+          </Tag>
         ),
     },
     {
       title: '配置值',
       dataIndex: 'value',
-      width: 240,
-      render: (v) => {
-        const text = String(v ?? '');
+      width: 146,
+      render: (_, r) => {
+        const text = String(r.value ?? '');
         return (
           <Tooltip title={text}>
-            <span style={{ display: 'inline-block', maxWidth: 205, verticalAlign: 'middle' }}>
-              <Tag className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 205, marginInlineEnd: 0 }}>
+            <span style={{ display: 'inline-block', maxWidth: 126, verticalAlign: 'middle' }}>
+              <Tag className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 126, marginInlineEnd: 0 }}>
                 {text}
               </Tag>
             </span>
@@ -448,51 +459,53 @@ const RemoteConfigPage: React.FC = () => {
     {
       title: '类型',
       dataIndex: 'valueType',
-      width: 85,
-      render: (v) => <Tag>{String(v || 'string')}</Tag>,
+      width: 64,
+      render: (_, r) => <Tag style={{ marginInlineEnd: 0 }}>{String(r.valueType || 'string')}</Tag>,
     },
     {
       title: '说明',
       dataIndex: 'description',
-      width: 220,
+      width: 146,
       ellipsis: true,
       render: (_, r) => r.description || catalogMap.get(r.cfgKey)?.description || '-',
     },
     {
       title: '更新时间',
       dataIndex: 'updatedAt',
-      width: 165,
-      render: (_, r) => formatTime(r.updatedAt),
+      width: 138,
+      render: (_, r) => (
+        <span style={{ whiteSpace: 'nowrap' }}>{formatTime(r.updatedAt, 'YYYY-MM-DD HH:mm')}</span>
+      ),
     },
     {
       title: '操作',
       valueType: 'option',
-      width: 130,
-      fixed: 'right',
+      width: 108,
       render: (_, r) => [
-        <Button
-          key="edit"
-          type="link"
-          size="small"
-          loading={editLoadingId === r.id}
-          onClick={() => handleOpenEditModal(r)}
-        >
-          修改
-        </Button>,
-        <Popconfirm
-          key="del"
-          title="确认删除该配置项？"
-          onConfirm={async () => {
-            await deleteRemoteConfig(r.id);
-            message.success('配置已删除');
-            actionRef.current?.reload();
-            loadNotificationEditorState(scopeGroupId);
-          }}
-        >
-          <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-            删除
+        <Space key="actions" size={2} style={{ whiteSpace: 'nowrap' }}>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 2 }}
+            loading={editLoadingId === r.id}
+            onClick={() => handleOpenEditModal(r)}
+          >
+            修改
           </Button>
-        </Popconfirm>,
+          <Popconfirm
+            title="确认删除该配置项？"
+            onConfirm={async () => {
+              await deleteRemoteConfig(r.id);
+              message.success('配置已删除');
+              actionRef.current?.reload();
+              loadNotificationEditorState(scopeGroupId);
+            }}
+          >
+            <Button type="link" size="small" danger style={{ paddingInline: 2 }} icon={<DeleteOutlined />}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>,
       ],
     },
   ];
@@ -536,7 +549,7 @@ const RemoteConfigPage: React.FC = () => {
         extra={
           <Space wrap size={8}>
             <Select
-              style={{ width: 220 }}
+              style={{ width: 'min(220px, 100%)' }}
               value={scopeGroupId}
               onChange={setScopeGroupId}
               options={[
@@ -920,16 +933,17 @@ const RemoteConfigPage: React.FC = () => {
       />
 
       <ProTable<API.RemoteConfigItem>
-        headerTitle="全部远程配置项明细（与上方作用域联动）"
+        headerTitle="远程配置明细"
         actionRef={actionRef}
         rowKey="id"
         search={false}
-        scroll={{ x: 1280 }}
+        tableLayout="fixed"
+        scroll={{ x: 920 }}
         params={{ groupId: scopeGroupId }}
         toolBarRender={() => [
           <Select
             key="scope"
-            style={{ width: 210 }}
+            style={{ width: 'min(220px, 100%)' }}
             value={scopeGroupId}
             onChange={setScopeGroupId}
             options={[
@@ -959,13 +973,13 @@ const RemoteConfigPage: React.FC = () => {
         pagination={false}
       />
 
-      <ModalForm
+      <WorkspaceModalForm
         title={editing?.id ? `编辑配置项 — ${editing.cfgKey}` : '新增 / 覆盖远程配置'}
         open={modalOpen}
         onOpenChange={setModalOpen}
         initialValues={editing || undefined}
-        width="min(580px, 94vw)"
-        modalProps={{ destroyOnClose: true }}
+        defaultWidth="min(680px, 94vw)"
+        allowFullscreen
         onFinish={async (values) => {
           const meta = catalogMap.get(values.cfgKey);
           await saveRemoteConfig({
@@ -1023,7 +1037,7 @@ const RemoteConfigPage: React.FC = () => {
           ]}
         />
         <ProFormTextArea name="description" label="说明" />
-      </ModalForm>
+      </WorkspaceModalForm>
     </PageContainer>
   );
 };

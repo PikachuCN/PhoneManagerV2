@@ -71,7 +71,7 @@ const BackupPage: React.FC = () => {
     {
       title: '备份文件名',
       dataIndex: 'fileName',
-      width: 280,
+      width: 260,
       ellipsis: true,
       render: (_, r) => (
         <Tooltip title={r.fileName || ''}>
@@ -91,37 +91,53 @@ const BackupPage: React.FC = () => {
         </Tooltip>
       ),
     },
-    { title: '格式', dataIndex: 'format', width: 110, render: (_, r) => <Tag color="blue">{r.format || 'snapshot'}</Tag> },
-    { title: '大小', dataIndex: 'size', width: 120, render: (_, r) => formatBytes(r.size) },
-    { title: '创建时间', dataIndex: 'createdAt', width: 180, render: (_, r) => formatTime(r.createdAt) },
+    {
+      title: '格式',
+      dataIndex: 'format',
+      width: 100,
+      render: (_, r) => (
+        <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+          {r.format || 'snapshot'}
+        </Tag>
+      ),
+    },
+    { title: '大小', dataIndex: 'size', width: 105, render: (_, r) => formatBytes(r.size) },
+    {
+      title: '创建时间',
+      dataIndex: 'createdAt',
+      width: 155,
+      render: (_, r) => (
+        <span style={{ whiteSpace: 'nowrap' }}>{formatTime(r.createdAt)}</span>
+      ),
+    },
     {
       title: '操作',
       valueType: 'option',
-      width: 176,
-      fixed: 'right',
+      width: 145,
       render: (_, r) => [
-        <Button
-          key="dl"
-          type="link"
-          size="small"
-          icon={<CloudDownloadOutlined />}
-          onClick={() => downloadBackup(r.fileName)}
-        >
-          下载
-        </Button>,
-        <Popconfirm
-          key="del"
-          title={`确认删除备份文件 ${r.fileName}？`}
-          onConfirm={async () => {
-            await deleteBackup(r.fileName);
-            message.success('已删除');
-            actionRef.current?.reload();
-          }}
-        >
-          <Button type="link" size="small" danger icon={<DeleteOutlined />}>
-            删除
+        <Space key="actions" size={4} style={{ whiteSpace: 'nowrap' }}>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 4 }}
+            icon={<CloudDownloadOutlined />}
+            onClick={() => downloadBackup(r.fileName)}
+          >
+            下载
           </Button>
-        </Popconfirm>,
+          <Popconfirm
+            title={`确认删除备份文件 ${r.fileName}？`}
+            onConfirm={async () => {
+              await deleteBackup(r.fileName);
+              message.success('已删除');
+              actionRef.current?.reload();
+            }}
+          >
+            <Button type="link" size="small" danger style={{ paddingInline: 4 }} icon={<DeleteOutlined />}>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>,
       ],
     },
   ];
@@ -143,7 +159,8 @@ const BackupPage: React.FC = () => {
             actionRef={actionRef}
             rowKey="fileName"
             search={false}
-            scroll={{ x: 890 }}
+            tableLayout="fixed"
+            scroll={{ x: 780 }}
             toolBarRender={() => [
               <Button
                 key="create"
@@ -190,6 +207,7 @@ const BackupPage: React.FC = () => {
               <Checkbox.Group
                 value={targets}
                 onChange={(vals) => setTargets(vals as string[])}
+                style={{ display: 'flex', flexWrap: 'wrap', gap: '8px 16px' }}
                 options={[
                   { label: '设备客户端日志 (DeviceLog)', value: 'logs' },
                   { label: '时序状态快照 (DeviceStatusSnapshot)', value: 'snapshots' },
