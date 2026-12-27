@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -10,24 +9,18 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/phonemanager/phonemanager-server/internal/api"
+	"github.com/phonemanager/phonemanager-server/internal/app"
 	"github.com/phonemanager/phonemanager-server/internal/auth"
 	"github.com/phonemanager/phonemanager-server/internal/config"
-	"github.com/phonemanager/phonemanager-server/internal/mcms"
 	"github.com/phonemanager/phonemanager-server/internal/model"
 	"github.com/phonemanager/phonemanager-server/internal/netdiag"
-	"github.com/phonemanager/phonemanager-server/internal/netiputil"
-	"github.com/phonemanager/phonemanager-server/internal/ota"
-	"github.com/phonemanager/phonemanager-server/internal/remote"
-	"github.com/phonemanager/phonemanager-server/internal/socks5"
 	"github.com/phonemanager/phonemanager-server/internal/store"
-	"github.com/phonemanager/phonemanager-server/internal/tunnel"
-	"github.com/phonemanager/phonemanager-server/internal/worker"
 )
 
 // Build metadata injected via -ldflags="-X main.Version=... -X main.Commit=... -X main.BuildTime=..."
@@ -46,6 +39,12 @@ func main() {
 		log.Fatalf("[boot] 加载配置失败: %v", err)
 	}
 
+	buildInfo := config.BuildInfo{
+		Version:   Version,
+		Commit:    Commit,
+		BuildTime: BuildTime,
+	}
+
 	// 1. Bind HTTP listener FIRST so port conflicts or invalid addresses fail immediately.
 	httpLn, err := net.Listen("tcp", cfg.Server.HttpAddr)
 	if err != nil {
@@ -59,155 +58,91 @@ func main() {
 		}
 	}()
 
-	st, err := store.Open(cfg.Database)
-	if err != nil {
-		log.Fatalf("[boot] open database (%s) failed: %v", cfg.Database.Driver, err)
-	}
-	defer st.Close()
-
-	if err := st.Seed(); err != nil {
-		log.Fatalf("[boot] seed database failed: %v", err)
-	}
-
-	jwtMgr := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.TokenExpireHours)
-	passkeySvc, err := auth.NewPasskeyService(st.DB, cfg.Auth)
-	if err != nil {
-		log.Printf("[boot] webauthn passkey disabled: %v", err)
-	}
-
-	geoResolver := netiputil.NewGeoResolver(filepath.Join(cfg.Server.DataDir, "geo"))
-	defer geoResolver.Close()
-
-	snapshotStore := remote.NewSnapshotStore(filepath.Join(cfg.Server.DataDir, "snapshots"))
-
-	hub := tunnel.NewHub()
-	socksSrv := socks5.NewServer(st.DB, hub, cfg.Socks5)
-	portMgr := socks5.NewPortManager(st.DB, hub, socksSrv, cfg.Socks5)
-	portMgr.SetGeoResolver(geoResolver)
-
-	// Start Dual-Mode SOCKS5 Engine early so quick network summary sees its bound address.
-	if err := socksSrv.Start(); err != nil {
-		log.Printf("[socks5] start unified listener (%s) failed: %v", cfg.Socks5.UnifiedAddr, err)
-	} else if cfg.Socks5.Enabled {
-		log.Printf("[socks5] unified smart-routing server listening on %s", socksSrv.Addr())
-	}
-	if err := portMgr.SyncAllFromDB(); err != nil {
-		log.Printf("[socks5] sync dedicated ports failed: %v", err)
-	}
-
-	// 2. Collect fast startup network & firewall summary (bounded <= 2.5s).
-	summaryCtx, summaryCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
-	quickSummary := netdiag.CollectQuickSummary(summaryCtx, netdiag.SummaryOptions{
-		RawHTTPAddr:       cfg.Server.HttpAddr,
-		BoundHTTPAddr:     boundHTTPAddr,
-		ExternalURL:       cfg.Server.ExternalURL,
-		Socks5Enabled:     cfg.Socks5.Enabled,
-		Socks5UnifiedAddr: cfg.Socks5.UnifiedAddr,
-		Socks5BoundAddr:   socksSrv.Addr(),
-		Socks5PublicHost:  cfg.Socks5.PublicHost,
-		Socks5PortPoolMin: cfg.Socks5.PortPoolMin,
-		Socks5PortPoolMax: cfg.Socks5.PortPoolMax,
-		TunnelTLSAddr:     cfg.Server.TunnelTLSAddr,
-	})
-	summaryCancel()
-
-	// Derive non-loopback fallback external URL for background OTA/heartbeat links when externalUrl is unset/loopback.
-	effectiveExternalURL := strings.TrimRight(strings.TrimSpace(cfg.Server.ExternalURL), "/")
-	if effectiveExternalURL == "" || netdiag.IsLoopbackHost(effectiveExternalURL) {
-		if quickSummary.RecommendedURL != "" {
-			effectiveExternalURL = quickSummary.RecommendedURL
-		}
-	}
-
-	webAdbGW := remote.NewWebAdbGateway(st.DB, hub)
-	accHub := remote.NewAccessibilityHub(st.DB, hub)
-	accHub.SetSnapshotStore(snapshotStore)
-
-	otaSvc := ota.NewService(st.DB, hub, filepath.Join(cfg.Server.DataDir, "apks"))
-	otaSvc.SetDataDir(cfg.Server.DataDir)
-	otaSvc.SetExternalURL(effectiveExternalURL)
-	otaSvc.SetGitHubDefaults(cfg.GitHub.Repo, cfg.GitHub.Token, cfg.GitHub.APIBase)
-
-	mcmsSvc := mcms.NewSyncService(st.DB)
-	cfgCache := worker.NewRemoteConfigCache(st.DB)
-	geocoder := worker.NewGeocoder(st.DB, cfg.AMap.Key)
-	ipIntel := worker.NewIPIntelService(st.DB)
-	hbProc := worker.NewHeartbeatProcessor(st.DB, otaSvc, cfgCache, geocoder, ipIntel, effectiveExternalURL)
-	hbProc.SetGeoResolver(geoResolver)
-	alertEval := worker.NewAlertEvaluator(st.DB, hub)
-
-	// Wire Tunnel Hub callbacks
-	hub.OnConnect = func(sess *tunnel.AgentSession) {
-		now := time.Now().UTC()
-		_ = st.DB.Model(&model.Device{}).Where("id = ?", sess.DeviceID).Update("last_online_at", now).Error
-		log.Printf("[tunnel] device connected: id=%d uuid=%s remote=%s", sess.DeviceID, sess.DeviceUUID, sess.RemoteAddr)
-	}
-	hub.OnDisconnect = func(sess *tunnel.AgentSession) {
-		log.Printf("[tunnel] device disconnected: id=%d uuid=%s", sess.DeviceID, sess.DeviceUUID)
-	}
-	hub.OnHeartbeat = func(sess *tunnel.AgentSession, payload json.RawMessage) (any, error) {
-		return hbProc.ProcessHeartbeat(sess, payload)
-	}
-	hub.OnCommandAck = func(sess *tunnel.AgentSession, payload json.RawMessage) {
-		hbProc.HandleCommandAck(sess.DeviceID, payload)
-	}
-	hub.OnLogs = func(sess *tunnel.AgentSession, payload json.RawMessage) {
-		hbProc.HandleLogs(sess, payload)
-	}
-	hub.OnAccMessage = func(sess *tunnel.AgentSession, msg *tunnel.ControlMessage) {
-		accHub.HandleAgentMessage(sess, msg)
-	}
-	hub.OnSnapshot = func(sess *tunnel.AgentSession, payload json.RawMessage) {
-		snapshotStore.HandleSnapshotResult(sess.DeviceID, payload)
-	}
-
-	phoneProbes := netdiag.NewPhoneProbeStore()
-
-	apiSrv := api.NewServer(api.Dependencies{
-		Cfg:           cfg,
-		BuildInfo:     config.BuildInfo{Version: Version, Commit: Commit, BuildTime: BuildTime},
-		Store:         st,
-		JWT:           jwtMgr,
-		Passkeys:      passkeySvc,
-		Hub:           hub,
-		SocksSrv:      socksSrv,
-		PortMgr:       portMgr,
-		WebAdbGW:      webAdbGW,
-		AccHub:        accHub,
-		OtaSvc:        otaSvc,
-		McmsSvc:       mcmsSvc,
-		CfgCache:      cfgCache,
-		HbProc:        hbProc,
-		AlertEval:     alertEval,
-		Geo:           geoResolver,
-		Snapshots:     snapshotStore,
-		PhoneProbes:   phoneProbes,
-		BoundHTTPAddr: boundHTTPAddr,
-	})
-
-	// Optional raw TCP+TLS direct tunnel listener
-	if cfg.Server.TunnelTLSAddr != "" {
-		if err := hub.StartTLSListener(cfg.Server.TunnelTLSAddr, cfg.Server.TunnelTLSCert, cfg.Server.TunnelTLSKey, apiSrv.AuthenticateAgent); err != nil {
-			log.Printf("[tunnel] start raw TLS listener (%s) failed: %v", cfg.Server.TunnelTLSAddr, err)
-		} else {
-			log.Printf("[tunnel] raw TCP/TLS tunnel listening on %s", cfg.Server.TunnelTLSAddr)
-		}
-	}
-
-	// Start Background Workers (including 10s boot + scheduled PikachuCN/PhoneManagerV2 Auto-OTA sync)
-	sched := worker.NewScheduler(st.DB, cfg, alertEval, geocoder, ipIntel, mcmsSvc)
-	sched.SetOtaService(otaSvc, effectiveExternalURL)
-	sched.Start()
-
+	switcher := app.NewSwitchableHandler(nil)
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.HttpAddr,
-		Handler:           apiSrv.Router(),
+		Handler:           switcher,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	log.Printf("[boot] PhoneManager v2 (%s, commit=%s, db=%s) listening on %s", Version, Commit, st.Driver, boundHTTPAddr)
-	printStartupNetworkBanner(quickSummary)
-	printFirstRunBannerIfDefaultAdmin(st, quickSummary)
+	var (
+		runtimeMu     sync.Mutex
+		activeRuntime *app.Runtime
+	)
+
+	// 2. Detect startup mode: setup.yaml -> existing DB -> PM_INIT_ADMIN_* -> Setup Mode
+	startupRes, err := app.PrepareStartup(context.Background(), cfg)
+	if err != nil {
+		log.Fatalf("[boot] 启动初始化检测失败: %v", err)
+	}
+
+	if !startupRes.NeedsSetup {
+		if startupRes.Reason == "headless_init" {
+			log.Printf("[boot] 已通过 PM_INIT_ADMIN_* 完成无人值守初始化（管理员: %s）", startupRes.HeadlessAdmin)
+		}
+		rt, err := app.Boot(app.BootOptions{
+			Cfg:           cfg,
+			BuildInfo:     buildInfo,
+			BoundHTTPAddr: boundHTTPAddr,
+			ExistingStore: startupRes.ExistingStore,
+		})
+		if err != nil {
+			if startupRes.ExistingStore != nil {
+				_ = startupRes.ExistingStore.Close()
+			}
+			log.Fatalf("[boot] 启动业务服务失败: %v", err)
+		}
+		activeRuntime = rt
+		switcher.Swap(rt.Router)
+
+		log.Printf("[boot] PhoneManager v2 (%s, commit=%s, db=%s) listening on %s", Version, Commit, rt.Store.Driver, boundHTTPAddr)
+		printStartupNetworkBanner(rt.QuickSummary)
+		printLegacyWeakPasswordNoticeIfNeeded(rt.Store, rt.QuickSummary)
+	} else {
+		summaryCtx, summaryCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		quickSummary := netdiag.CollectQuickSummary(summaryCtx, netdiag.SummaryOptions{
+			RawHTTPAddr:       cfg.Server.HttpAddr,
+			BoundHTTPAddr:     boundHTTPAddr,
+			ExternalURL:       cfg.Server.ExternalURL,
+			Socks5Enabled:     cfg.Socks5.Enabled,
+			Socks5UnifiedAddr: cfg.Socks5.UnifiedAddr,
+			Socks5PublicHost:  cfg.Socks5.PublicHost,
+			Socks5PortPoolMin: cfg.Socks5.PortPoolMin,
+			Socks5PortPoolMax: cfg.Socks5.PortPoolMax,
+			TunnelTLSAddr:     cfg.Server.TunnelTLSAddr,
+		})
+		summaryCancel()
+
+		setupSrv := api.NewSetupServer(api.SetupServerDeps{
+			Cfg:           cfg,
+			BuildInfo:     buildInfo,
+			BoundHTTPAddr: boundHTTPAddr,
+			QuickSummary:  quickSummary,
+			OnComplete: func(nextCfg *config.Config, st *store.Store) error {
+				rt, err := app.Boot(app.BootOptions{
+					Cfg:           nextCfg,
+					BuildInfo:     buildInfo,
+					BoundHTTPAddr: boundHTTPAddr,
+					ExistingStore: st,
+				})
+				if err != nil {
+					return err
+				}
+				runtimeMu.Lock()
+				activeRuntime = rt
+				runtimeMu.Unlock()
+
+				switcher.Swap(rt.Router)
+				log.Printf("[setup] 初始化已完成并进程内热启动成功 (db=%s)，初始化接口已永久锁定", rt.Store.Driver)
+				printStartupNetworkBanner(rt.QuickSummary)
+				return nil
+			},
+		})
+		switcher.Swap(setupSrv.Router())
+
+		log.Printf("[boot] PhoneManager v2 (%s, commit=%s) running in FIRST-RUN SETUP MODE on %s", Version, Commit, boundHTTPAddr)
+		printSetupModeBanner(cfg, quickSummary)
+	}
 
 	servingHTTP = true
 	go func() {
@@ -222,17 +157,49 @@ func main() {
 	sig := <-sigCh
 	log.Printf("[shutdown] received signal %v, draining services...", sig)
 
-	sched.Stop()
-	portMgr.CloseAll()
-	_ = socksSrv.Close()
-	hub.CloseAll()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(ctx); err != nil {
 		log.Printf("[shutdown] http shutdown error: %v", err)
 	}
+
+	runtimeMu.Lock()
+	rt := activeRuntime
+	runtimeMu.Unlock()
+	if rt != nil {
+		rt.Shutdown()
+	}
 	log.Println("[shutdown] completed cleanly")
+}
+
+func printSetupModeBanner(cfg *config.Config, s netdiag.NetworkSummary) {
+	setupURL := s.RecommendedURL
+	if setupURL == "" || netdiag.IsLoopbackHost(setupURL) {
+		port := s.Listen.Port
+		if port <= 0 {
+			port = 5000
+		}
+		setupURL = fmt.Sprintf("http://<本机局域网IP>:%d", port)
+	}
+	setupURL = strings.TrimRight(setupURL, "/") + "/setup"
+
+	var b strings.Builder
+	b.WriteString("\n================================================================================\n")
+	b.WriteString(fmt.Sprintf("  PhoneManager v2 首次部署初始化向导 (%s)\n", Version))
+	b.WriteString("--------------------------------------------------------------------------------\n")
+	b.WriteString("  当前状态     : 尚未初始化（仅开放 /setup 向导与健康探针，业务接口已保护）\n")
+	b.WriteString(fmt.Sprintf("  推荐向导地址 : ★ %s\n", setupURL))
+	if s.LocalDebugURL != "" {
+		b.WriteString(fmt.Sprintf("  本机访问地址 : %s/setup\n", strings.TrimRight(s.LocalDebugURL, "/")))
+	}
+	if strings.TrimSpace(cfg.Setup.SetupToken) != "" {
+		b.WriteString("  防抢注口令   : 已启用 PM_SETUP_TOKEN 保护（提交向导时需输入环境变量中的口令）\n")
+	} else {
+		b.WriteString("  防抢注口令   : 未启用（完成初始化后 /setup 接口将自动永久锁定；公网部署建议设置 PM_SETUP_TOKEN）\n")
+	}
+	b.WriteString("  无人值守提示 : 也可通过设置环境变量 PM_INIT_ADMIN_USER 与 PM_INIT_ADMIN_PASSWORD(>=8位) 跳过向导。\n")
+	b.WriteString("================================================================================")
+	log.Println(b.String())
 }
 
 func printStartupNetworkBanner(s netdiag.NetworkSummary) {
@@ -382,7 +349,7 @@ func printStartupNetworkBanner(s netdiag.NetworkSummary) {
 	log.Println(b.String())
 }
 
-func printFirstRunBannerIfDefaultAdmin(st *store.Store, summary netdiag.NetworkSummary) {
+func printLegacyWeakPasswordNoticeIfNeeded(st *store.Store, summary netdiag.NetworkSummary) {
 	var admin model.SysUser
 	if err := st.DB.Where("username = ? AND status = 1", "admin").First(&admin).Error; err != nil {
 		return
@@ -402,14 +369,9 @@ func printFirstRunBannerIfDefaultAdmin(st *store.Store, summary netdiag.NetworkS
 
 	var b strings.Builder
 	b.WriteString("\n================================================================================\n")
-	b.WriteString("  PhoneManager v2 首次启动 / 默认管理员引导提示\n")
-	b.WriteString(fmt.Sprintf("  局域网管理台 : %s (推荐局域网访问与手机接入)\n", displayURL))
-	if summary.LocalDebugURL != "" {
-		b.WriteString(fmt.Sprintf("  本机调试后台 : %s (仅本机测试 / USB WebADB / Passkey 专用)\n", summary.LocalDebugURL))
-	}
-	b.WriteString("  默认管理员   : admin\n")
-	b.WriteString("  初始测试密码 : admin123\n")
-	b.WriteString("  安全提醒     : 请登录后尽快在右上角「修改密码」，改密后本提示与登录页引导将自动隐藏。\n")
+	b.WriteString("  [安全提醒] 检测到历史升级账号 admin 仍在使用弱默认密码\n")
+	b.WriteString(fmt.Sprintf("  管理后台地址 : %s\n", displayURL))
+	b.WriteString("  建议操作     : 请立即登录并在右上角「修改密码」更换为高强度密码。\n")
 	b.WriteString("================================================================================")
 	log.Println(b.String())
 }

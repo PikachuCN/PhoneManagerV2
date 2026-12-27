@@ -1,13 +1,56 @@
 package store
 
 import (
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"math/big"
+	"regexp"
+	"strings"
 
 	"github.com/phonemanager/phonemanager-server/internal/model"
 	"github.com/phonemanager/phonemanager-server/internal/netiputil"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// SetupSeedOptions configures initial superadmin and enrollment token creation during setup.
+type SetupSeedOptions struct {
+	AdoptExistingUsers bool
+	AdminUsername      string
+	AdminPassword      string
+	AdminDisplayName   string
+	AdminEmail         string
+	AdminPhone         string
+	EnrollmentToken    string
+}
+
+var adminUsernameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,32}$`)
+
+// ValidateAdminUsername checks whether a username satisfies 3-32 ASCII letters, digits, '_' or '-'.
+func ValidateAdminUsername(username string) bool {
+	return adminUsernameRe.MatchString(strings.TrimSpace(username))
+}
+
+// GenerateRandomEnrollmentToken creates a strong, human-readable enrollment token like PM-XXXX-XXXX-XXXX.
+func GenerateRandomEnrollmentToken() string {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	maxIdx := big.NewInt(int64(len(alphabet)))
+	seg := func(n int) string {
+		b := make([]byte, n)
+		for i := 0; i < n; i++ {
+			v, err := rand.Int(rand.Reader, maxIdx)
+			if err != nil {
+				b[i] = alphabet[i%len(alphabet)]
+				continue
+			}
+			b[i] = alphabet[v.Int64()]
+		}
+		return string(b)
+	}
+	return fmt.Sprintf("PM-%s-%s-%s", seg(4), seg(4), seg(4))
+}
 
 // DefaultPermissions returns the full menu/button/API RBAC permission catalog.
 func DefaultPermissions() []model.SysPermission {
@@ -112,9 +155,10 @@ func DefaultRemoteConfigs() []model.AgentRemoteConfig {
 	}
 }
 
-// Seed ensures all built-in roles, permissions, default admin user, device group,
-// enrollment token, market names, and global remote configs exist idempotently.
-func (s *Store) Seed() error {
+// SeedBase idempotently initializes built-in RBAC permissions, system roles, default device group,
+// built-in device market names, and global remote configs.
+// It NEVER creates default weak admin credentials or hardcoded enrollment tokens.
+func (s *Store) SeedBase() error {
 	db := s.DB
 
 	// 1. Permissions catalog (upsert by Code)
@@ -169,7 +213,171 @@ func (s *Store) Seed() error {
 		}
 	}
 
-	// 4. Default admin user (admin / admin123)
+	// 4. Default device group
+	var defGroup model.DeviceGroup
+	if err := db.Where("code = ?", "default").First(&defGroup).Error; err != nil {
+		defGroup = model.DeviceGroup{
+			Code:        "default",
+			Name:        "默认分组",
+			Description: "新接入设备的默认归属分组",
+			Color:       "#1677ff",
+			SortOrder:   1,
+		}
+		if err := db.Create(&defGroup).Error; err != nil {
+			return fmt.Errorf("seed default device group: %w", err)
+		}
+	}
+
+	// 5. Built-in device market names
+	for _, mn := range DefaultMarketNames() {
+		_ = db.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "model_key"}},
+			DoNothing: true,
+		}).Create(&mn).Error
+	}
+
+	// 6. Default global remote configs + idempotent upgrade of legacy Stage-1 publicIpApiUrls
+	for _, rc := range DefaultRemoteConfigs() {
+		_ = db.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "group_id"}, {Name: "cfg_key"}},
+			DoNothing: true,
+		}).Create(&rc).Error
+	}
+	_ = db.Model(&model.AgentRemoteConfig{}).
+		Where("group_id = 0 AND cfg_key = ? AND value = ?", "net.publicIpApiUrls", netiputil.LegacyAgentPublicIPConfigValue).
+		Updates(map[string]any{
+			"value":       netiputil.DefaultAgentPublicIPConfigValue,
+			"description": "公网出口 IP 并发竞速纯文本探测 URL 列表（逗号分隔）",
+		}).Error
+
+	return nil
+}
+
+// SeedInitialSetup performs first-run base seeding plus either adopting existing DB users
+// or creating a new custom superadmin account and initial enrollment token.
+func (s *Store) SeedInitialSetup(opts SetupSeedOptions) (*model.SysUser, error) {
+	if err := s.SeedBase(); err != nil {
+		return nil, err
+	}
+
+	db := s.DB
+	var superRole model.SysRole
+	if err := db.Where("code = ?", "superadmin").First(&superRole).Error; err != nil {
+		return nil, fmt.Errorf("load superadmin role: %w", err)
+	}
+	var defGroup model.DeviceGroup
+	if err := db.Where("code = ?", "default").First(&defGroup).Error; err != nil {
+		return nil, fmt.Errorf("load default device group: %w", err)
+	}
+
+	var createdUser *model.SysUser
+	if opts.AdoptExistingUsers {
+		var activeSuperCount int64
+		if err := db.Model(&model.SysUser{}).Where("is_super_admin = ? AND status = 1", true).Count(&activeSuperCount).Error; err != nil {
+			return nil, fmt.Errorf("check existing superadmin: %w", err)
+		}
+		if activeSuperCount == 0 {
+			return nil, errors.New("目标数据库中不存在启用状态的超级管理员账号，无法接管已有用户，请选择创建新管理员")
+		}
+	} else {
+		username := strings.TrimSpace(opts.AdminUsername)
+		if !ValidateAdminUsername(username) {
+			return nil, errors.New("管理员用户名需为 3~32 位字母、数字、下划线或短横线")
+		}
+		if len(opts.AdminPassword) < 8 {
+			return nil, errors.New("管理员密码长度至少 8 位")
+		}
+		var exists int64
+		if err := db.Model(&model.SysUser{}).Where("username = ?", username).Count(&exists).Error; err != nil {
+			return nil, fmt.Errorf("check existing username: %w", err)
+		}
+		if exists > 0 {
+			return nil, fmt.Errorf("管理员用户名 %q 已存在，请更换用户名或启用接管已有用户模式", username)
+		}
+
+		hash, err := bcrypt.GenerateFromPassword([]byte(opts.AdminPassword), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, fmt.Errorf("hash admin password: %w", err)
+		}
+		displayName := strings.TrimSpace(opts.AdminDisplayName)
+		if displayName == "" {
+			displayName = username
+		}
+		user := model.SysUser{
+			Username:     username,
+			PasswordHash: string(hash),
+			DisplayName:  displayName,
+			Email:        strings.TrimSpace(opts.AdminEmail),
+			Phone:        strings.TrimSpace(opts.AdminPhone),
+			Status:       1,
+			IsSuperAdmin: true,
+			Remark:       "初始化向导创建的超级管理员",
+		}
+		if err := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&user).Error; err != nil {
+				return fmt.Errorf("create superadmin user: %w", err)
+			}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.SysUserRole{
+				UserID: user.ID,
+				RoleID: superRole.ID,
+			}).Error; err != nil {
+				return fmt.Errorf("bind superadmin role: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		createdUser = &user
+	}
+
+	// Ensure at least one enrollment token exists in DB
+	var tokenCount int64
+	db.Model(&model.EnrollmentToken{}).Count(&tokenCount)
+	if tokenCount == 0 {
+		tokVal := strings.TrimSpace(opts.EnrollmentToken)
+		if tokVal == "" {
+			tokVal = GenerateRandomEnrollmentToken()
+		}
+		creator := "system"
+		if createdUser != nil {
+			creator = createdUser.Username
+		}
+		tok := model.EnrollmentToken{
+			Name:      "初始设备接入注册口令",
+			Token:     tokVal,
+			GroupID:   defGroup.ID,
+			MaxUses:   0,
+			Enabled:   true,
+			Remark:    "首次部署初始化自动生成，可按业务分组细化或停用",
+			CreatedBy: creator,
+		}
+		if err := db.Create(&tok).Error; err != nil {
+			return nil, fmt.Errorf("create initial enrollment token: %w", err)
+		}
+	}
+
+	return createdUser, nil
+}
+
+// Seed ensures all built-in base data plus test-friendly default admin (admin/admin123)
+// and default enrollment token exist idempotently. Retained for unit/integration tests;
+// production startups should use SeedBase() or SeedInitialSetup().
+func (s *Store) Seed() error {
+	if err := s.SeedBase(); err != nil {
+		return err
+	}
+
+	db := s.DB
+	var superRole model.SysRole
+	if err := db.Where("code = ?", "superadmin").First(&superRole).Error; err != nil {
+		return fmt.Errorf("load superadmin role: %w", err)
+	}
+	var defGroup model.DeviceGroup
+	if err := db.Where("code = ?", "default").First(&defGroup).Error; err != nil {
+		return fmt.Errorf("load default device group: %w", err)
+	}
+
+	// Default test admin user (admin / admin123)
 	var adminCount int64
 	db.Model(&model.SysUser{}).Where("username = ?", "admin").Count(&adminCount)
 	if adminCount == 0 {
@@ -194,22 +402,7 @@ func (s *Store) Seed() error {
 		}).Error
 	}
 
-	// 5. Default device group
-	var defGroup model.DeviceGroup
-	if err := db.Where("code = ?", "default").First(&defGroup).Error; err != nil {
-		defGroup = model.DeviceGroup{
-			Code:        "default",
-			Name:        "默认分组",
-			Description: "新接入设备的默认归属分组",
-			Color:       "#1677ff",
-			SortOrder:   1,
-		}
-		if err := db.Create(&defGroup).Error; err != nil {
-			return fmt.Errorf("seed default device group: %w", err)
-		}
-	}
-
-	// 6. Default enrollment token
+	// Default test enrollment token
 	var tokenCount int64
 	db.Model(&model.EnrollmentToken{}).Count(&tokenCount)
 	if tokenCount == 0 {
@@ -226,28 +419,6 @@ func (s *Store) Seed() error {
 			return fmt.Errorf("seed enrollment token: %w", err)
 		}
 	}
-
-	// 7. Built-in device market names
-	for _, mn := range DefaultMarketNames() {
-		_ = db.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "model_key"}},
-			DoNothing: true,
-		}).Create(&mn).Error
-	}
-
-	// 8. Default global remote configs + idempotent upgrade of legacy Stage-1 publicIpApiUrls
-	for _, rc := range DefaultRemoteConfigs() {
-		_ = db.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "group_id"}, {Name: "cfg_key"}},
-			DoNothing: true,
-		}).Create(&rc).Error
-	}
-	_ = db.Model(&model.AgentRemoteConfig{}).
-		Where("group_id = 0 AND cfg_key = ? AND value = ?", "net.publicIpApiUrls", netiputil.LegacyAgentPublicIPConfigValue).
-		Updates(map[string]any{
-			"value":       netiputil.DefaultAgentPublicIPConfigValue,
-			"description": "公网出口 IP 并发竞速纯文本探测 URL 列表（逗号分隔）",
-		}).Error
 
 	return nil
 }

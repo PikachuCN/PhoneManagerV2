@@ -20,6 +20,7 @@ declare namespace API {
     goVersion?: string;
     dbDriver?: string;
     uptimeSec?: number;
+    setupRequired?: boolean;
   }
 
   export interface SysRole {
@@ -37,13 +38,114 @@ declare namespace API {
   }
 
   export interface BootstrapStatus {
-    defaultAdminActive: boolean;
-    defaultUsername?: string;
-    defaultPassword?: string;
+    initialized: boolean;
+    setupRequired: boolean;
+    setupTokenRequired?: boolean;
     passkeyEnabled?: boolean;
     hasAgentApk?: boolean;
     latestApkVersion?: string;
     latestApkDownloadUrl?: string;
+  }
+
+  export type SetupDbDriver = 'sqlite' | 'postgres' | 'mysql';
+
+  export interface SetupPreconfiguredDb {
+    configured: boolean;
+    source?: string;
+    driver: SetupDbDriver | string;
+    dsnMasked?: string;
+    hasPassword?: boolean;
+  }
+
+  export interface SetupDefaults {
+    externalUrl?: string;
+    rpId?: string;
+    rpOrigin?: string;
+    rpDisplayName?: string;
+    socks5Enabled: boolean;
+    socks5UnifiedAddr: string;
+    socks5PublicHost?: string;
+  }
+
+  export interface SetupStatus {
+    initialized: boolean;
+    setupRequired: boolean;
+    setupTokenRequired?: boolean;
+    dataDir?: string;
+    defaultSqlitePath?: string;
+    recommendedExternalUrl?: string;
+    recommendedSocks5Host?: string;
+    suggestedEnrollmentToken?: string;
+    preconfiguredDb?: SetupPreconfiguredDb;
+    defaults?: SetupDefaults;
+  }
+
+  export interface SetupDbInput {
+    driver: SetupDbDriver;
+    useRawDsn?: boolean;
+    rawDsn?: string;
+    sqlitePath?: string;
+    host?: string;
+    port?: number;
+    database?: string;
+    username?: string;
+    password?: string;
+    sslMode?: string;
+    charset?: string;
+    usePreconfigured?: boolean;
+  }
+
+  export interface SetupTestDbPayload {
+    setupToken?: string;
+    database: SetupDbInput;
+  }
+
+  export interface SetupTestDbResult {
+    connected: boolean;
+    driver: string;
+    serverVersion?: string;
+    latencyMs: number;
+    hasExistingSchema: boolean;
+    existingUsersCount: number;
+    existingDevices: number;
+    writable: boolean;
+    error?: string;
+  }
+
+  export interface SetupAdminInput {
+    username: string;
+    displayName?: string;
+    password: string;
+    email?: string;
+    phone?: string;
+  }
+
+  export interface SetupSiteInput {
+    externalUrl?: string;
+    enrollmentToken?: string;
+    rpId?: string;
+    rpOrigin?: string;
+    rpDisplayName?: string;
+    socks5Enabled?: boolean;
+    socks5UnifiedAddr?: string;
+    socks5PublicHost?: string;
+  }
+
+  export interface SetupCompletePayload {
+    setupToken?: string;
+    database: SetupDbInput;
+    adoptExistingUsers?: boolean;
+    admin?: SetupAdminInput;
+    site?: SetupSiteInput;
+  }
+
+  export interface SetupCompleteResult {
+    initialized: boolean;
+    dbDriver: string;
+    autoLogin: boolean;
+    token?: string;
+    expiresAt?: string;
+    user?: CurrentUser;
   }
 
   export interface CurrentUser {

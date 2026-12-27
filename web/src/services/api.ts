@@ -75,7 +75,8 @@ export async function apiRequest<T = any>(
 
   if (resp.status === 401) {
     clearToken();
-    if (window.location.pathname !== '/login') {
+    const pathname = window.location.pathname;
+    if (pathname !== '/login' && pathname !== '/setup') {
       history.push('/login');
     }
     const errMsg = '登录已过期，请重新登录';
@@ -84,19 +85,55 @@ export async function apiRequest<T = any>(
   }
 
   if (rawResponse) {
+    if (resp.status === 503) {
+      try {
+        const clone = resp.clone();
+        const errJson: any = await clone.json();
+        const isSetupReq = Boolean(
+          errJson?.setupRequired ||
+            errJson?.data?.setupRequired ||
+            (typeof errJson?.message === 'string' && errJson.message.includes('初始化')),
+        );
+        if (isSetupReq) {
+          clearToken();
+          if (window.location.pathname !== '/setup') {
+            history.replace('/setup');
+          }
+        }
+      } catch {
+        // ignore non-json 503
+      }
+    }
     if (!resp.ok) {
       throw new Error(`HTTP ${resp.status}`);
     }
     return resp as unknown as T;
   }
 
-  let json: API.Response<T>;
+  let json: API.Response<T> & { setupRequired?: boolean };
   try {
     json = await resp.json();
   } catch {
     const errMsg = `服务响应异常 (HTTP ${resp.status})`;
     if (!silent) message.error(errMsg);
     throw new Error(errMsg);
+  }
+
+  if (resp.status === 503) {
+    const isSetupRequired = Boolean(
+      json?.setupRequired ||
+        (json?.data as any)?.setupRequired ||
+        (typeof json?.message === 'string' && json.message.includes('初始化')),
+    );
+    if (isSetupRequired) {
+      clearToken();
+      if (window.location.pathname !== '/setup') {
+        history.replace('/setup');
+      }
+      const errMsg = json?.message || '系统尚未完成初始化，请先完成首次启动配置';
+      if (!silent) message.info(errMsg);
+      throw new Error(errMsg);
+    }
   }
 
   if (!resp.ok || (typeof json.code === 'number' && json.code !== 0)) {

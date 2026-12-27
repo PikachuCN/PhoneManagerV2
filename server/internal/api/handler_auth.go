@@ -11,15 +11,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/model"
 )
 
-func (s *Server) isDefaultAdminActive() bool {
-	var admin model.SysUser
-	if err := s.db.Where("username = ? AND status = 1", "admin").First(&admin).Error; err != nil {
-		return false
-	}
-	return auth.VerifyPassword("admin123", admin.PasswordHash)
-}
-
-func (s *Server) buildUserProfile(access *auth.UserAccess) model.SysUser {
+func buildUserProfile(access *auth.UserAccess) model.SysUser {
 	u := access.User
 	u.Roles = access.Roles
 	for _, r := range access.Roles {
@@ -36,30 +28,33 @@ func (s *Server) buildUserProfile(access *auth.UserAccess) model.SysUser {
 	return u
 }
 
-func (s *Server) handleBootstrapStatus(c *gin.Context) {
-	defaultActive := s.isDefaultAdminActive()
-	defaultPwd := ""
-	if defaultActive {
-		defaultPwd = "admin123"
-	}
+func (s *Server) buildUserProfile(access *auth.UserAccess) model.SysUser {
+	return buildUserProfile(access)
+}
 
+func (s *Server) handleBootstrapStatus(c *gin.Context) {
 	hasApk := false
 	latestVer := ""
 	var rel model.ApkRelease
-	if activeRel, err := s.otaSvc.PickActiveRelease("stable", "universal"); err == nil && activeRel != nil {
-		rel = *activeRel
-		hasApk = true
-	} else if err := s.db.Where("is_agent_package = ?", true).Order("version_code DESC").First(&rel).Error; err == nil {
-		hasApk = true
+	if s.otaSvc != nil {
+		if activeRel, err := s.otaSvc.PickActiveRelease("stable", "universal"); err == nil && activeRel != nil {
+			rel = *activeRel
+			hasApk = true
+		}
+	}
+	if !hasApk {
+		if err := s.db.Where("is_agent_package = ?", true).Order("version_code DESC").First(&rel).Error; err == nil {
+			hasApk = true
+		}
 	}
 	if hasApk {
 		latestVer = rel.VersionName
 	}
 
 	OK(c, gin.H{
-		"defaultAdminActive":   defaultActive,
-		"defaultUsername":      "admin",
-		"defaultPassword":      defaultPwd,
+		"initialized":          true,
+		"setupRequired":        false,
+		"setupTokenRequired":   false,
 		"passkeyEnabled":       s.passkeys != nil,
 		"hasAgentApk":          hasApk,
 		"latestApkVersion":     latestVer,

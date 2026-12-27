@@ -44,22 +44,30 @@ services:
       PM_DATA_DIR: "/app/data"
       PM_EXTERNAL_URL: ${PM_EXTERNAL_URL:-}
 
-      # 数据库配置（默认 SQLite；切换至 postgres/mysql 时设置 PM_DB_DRIVER 与 PM_DB_DSN）
-      PM_DB_DRIVER: ${PM_DB_DRIVER:-sqlite}
-      PM_DB_DSN: ${PM_DB_DSN:-/app/data/phonemanager.db}
+      # 数据库配置（默认留空：全新部署可在 /setup 向导中选择 SQLite/PostgreSQL/MySQL 并持久化至 /app/data/setup.yaml；
+      # 未显式指定时默认 SQLite 落盘至 /app/data/phonemanager.db；仅当需要通过环境变量强制覆盖 setup.yaml 时才传入非空值）
+      PM_DB_DRIVER: ${PM_DB_DRIVER:-}
+      PM_DB_DSN: ${PM_DB_DSN:-}
       PM_DB_MAX_OPEN_CONNS: ${PM_DB_MAX_OPEN_CONNS:-25}
       PM_DB_MAX_IDLE_CONNS: ${PM_DB_MAX_IDLE_CONNS:-5}
 
-      # 鉴权与 Passkey (WebAuthn)
+      # 首次启动初始化向导（/setup）防抢注口令与无人值守自动初始化（可选）
+      PM_SETUP_TOKEN: ${PM_SETUP_TOKEN:-}
+      PM_INIT_ADMIN_USER: ${PM_INIT_ADMIN_USER:-}
+      PM_INIT_ADMIN_PASSWORD: ${PM_INIT_ADMIN_PASSWORD:-}
+      PM_INIT_ADMIN_DISPLAY_NAME: ${PM_INIT_ADMIN_DISPLAY_NAME:-}
+      PM_INIT_ENROLLMENT_TOKEN: ${PM_INIT_ENROLLMENT_TOKEN:-}
+
+      # 鉴权与 Passkey (WebAuthn)（留空以便 /setup 写入 setup.yaml 的值在容器重启后保持生效）
       PM_JWT_SECRET: ${PM_JWT_SECRET:-}
       PM_JWT_EXPIRE_HOURS: ${PM_JWT_EXPIRE_HOURS:-72}
-      PM_WEBAUTHN_RPID: ${PM_WEBAUTHN_RPID:-localhost}
-      PM_WEBAUTHN_ORIGIN: ${PM_WEBAUTHN_ORIGIN:-http://localhost:5000}
-      PM_WEBAUTHN_DISPLAY_NAME: ${PM_WEBAUTHN_DISPLAY_NAME:-PhoneManager v2}
+      PM_WEBAUTHN_RPID: ${PM_WEBAUTHN_RPID:-}
+      PM_WEBAUTHN_ORIGIN: ${PM_WEBAUTHN_ORIGIN:-}
+      PM_WEBAUTHN_DISPLAY_NAME: ${PM_WEBAUTHN_DISPLAY_NAME:-}
 
-      # 双模 4G/5G SOCKS5 代理引擎
-      PM_SOCKS5_ENABLED: ${PM_SOCKS5_ENABLED:-true}
-      PM_SOCKS5_ADDR: ":1080"
+      # 双模 4G/5G SOCKS5 代理引擎（启用开关与监听地址默认留空，由 /setup 与 setup.yaml 控制，缺省为启用 :1080）
+      PM_SOCKS5_ENABLED: ${PM_SOCKS5_ENABLED:-}
+      PM_SOCKS5_ADDR: ${PM_SOCKS5_ADDR:-}
       PM_SOCKS5_PUBLIC_HOST: ${PM_SOCKS5_PUBLIC_HOST:-}
       PM_SOCKS5_POOL_MIN: ${PM_SOCKS5_POOL_MIN:-10000}
       PM_SOCKS5_POOL_MAX: ${PM_SOCKS5_POOL_MAX:-10100}
@@ -161,17 +169,22 @@ services:
       PM_GIN_MODE: ${PM_GIN_MODE:-release}
       PM_DATA_DIR: "/app/data"
       PM_EXTERNAL_URL: ${PM_EXTERNAL_URL:-}
-      PM_DB_DRIVER: ${PM_DB_DRIVER:-sqlite}
-      PM_DB_DSN: ${PM_DB_DSN:-/app/data/phonemanager.db}
+      PM_DB_DRIVER: ${PM_DB_DRIVER:-}
+      PM_DB_DSN: ${PM_DB_DSN:-}
       PM_DB_MAX_OPEN_CONNS: ${PM_DB_MAX_OPEN_CONNS:-25}
       PM_DB_MAX_IDLE_CONNS: ${PM_DB_MAX_IDLE_CONNS:-5}
+      PM_SETUP_TOKEN: ${PM_SETUP_TOKEN:-}
+      PM_INIT_ADMIN_USER: ${PM_INIT_ADMIN_USER:-}
+      PM_INIT_ADMIN_PASSWORD: ${PM_INIT_ADMIN_PASSWORD:-}
+      PM_INIT_ADMIN_DISPLAY_NAME: ${PM_INIT_ADMIN_DISPLAY_NAME:-}
+      PM_INIT_ENROLLMENT_TOKEN: ${PM_INIT_ENROLLMENT_TOKEN:-}
       PM_JWT_SECRET: ${PM_JWT_SECRET:-}
       PM_JWT_EXPIRE_HOURS: ${PM_JWT_EXPIRE_HOURS:-72}
-      PM_WEBAUTHN_RPID: ${PM_WEBAUTHN_RPID:-localhost}
-      PM_WEBAUTHN_ORIGIN: ${PM_WEBAUTHN_ORIGIN:-http://localhost:5000}
-      PM_WEBAUTHN_DISPLAY_NAME: ${PM_WEBAUTHN_DISPLAY_NAME:-PhoneManager v2}
-      PM_SOCKS5_ENABLED: ${PM_SOCKS5_ENABLED:-true}
-      PM_SOCKS5_ADDR: ":1080"
+      PM_WEBAUTHN_RPID: ${PM_WEBAUTHN_RPID:-}
+      PM_WEBAUTHN_ORIGIN: ${PM_WEBAUTHN_ORIGIN:-}
+      PM_WEBAUTHN_DISPLAY_NAME: ${PM_WEBAUTHN_DISPLAY_NAME:-}
+      PM_SOCKS5_ENABLED: ${PM_SOCKS5_ENABLED:-}
+      PM_SOCKS5_ADDR: ${PM_SOCKS5_ADDR:-}
       PM_SOCKS5_PUBLIC_HOST: ${PM_SOCKS5_PUBLIC_HOST:-}
       PM_SOCKS5_POOL_MIN: ${PM_SOCKS5_POOL_MIN:-10000}
       PM_SOCKS5_POOL_MAX: ${PM_SOCKS5_POOL_MAX:-10100}

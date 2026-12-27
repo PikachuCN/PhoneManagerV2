@@ -38,6 +38,11 @@ export default defineConfig({
   },
   routes: [
     {
+      path: '/setup',
+      layout: false,
+      component: './Setup',
+    },
+    {
       path: '/login',
       layout: false,
       component: './Login',

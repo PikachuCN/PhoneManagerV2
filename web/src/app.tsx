@@ -5,14 +5,16 @@ import zhCN from 'antd/locale/zh_CN';
 import React from 'react';
 import RightContent from './components/RightContent';
 import { clearToken, getToken } from './services/api';
-import { getCurrentUser } from './services/auth';
+import { getBootstrapStatus, getCurrentUser } from './services/auth';
 import { getSystemVersion } from './services/system';
 
 const LOGIN_PATH = '/login';
+const SETUP_PATH = '/setup';
 
 export interface InitialState {
   currentUser?: API.CurrentUser;
   versionInfo?: API.VersionInfo;
+  bootstrapStatus?: API.BootstrapStatus;
   fetchUserInfo?: () => Promise<API.CurrentUser | undefined>;
 }
 
@@ -25,33 +27,58 @@ export async function getInitialState(): Promise<InitialState> {
     }
   };
 
-  let versionInfo: API.VersionInfo | undefined;
-  try {
-    versionInfo = await getSystemVersion(true);
-  } catch {
-    versionInfo = { version: 'v2.0.0' };
+  const [versionRes, bootstrapRes] = await Promise.allSettled([
+    getSystemVersion(true),
+    getBootstrapStatus(),
+  ]);
+
+  const versionInfo: API.VersionInfo =
+    versionRes.status === 'fulfilled' && versionRes.value
+      ? versionRes.value
+      : { version: 'v2.0.0' };
+
+  const bootstrapStatus: API.BootstrapStatus | undefined =
+    bootstrapRes.status === 'fulfilled' ? bootstrapRes.value : undefined;
+
+  const setupRequired = Boolean(bootstrapStatus?.setupRequired || versionInfo?.setupRequired);
+
+  if (setupRequired) {
+    clearToken();
+    if (window.location.pathname !== SETUP_PATH) {
+      history.replace(SETUP_PATH);
+    }
+    return {
+      versionInfo,
+      bootstrapStatus: bootstrapStatus ?? { initialized: false, setupRequired: true },
+      fetchUserInfo,
+    };
   }
 
   const token = getToken();
   if (!token) {
     if (window.location.pathname !== LOGIN_PATH) {
-      history.push(LOGIN_PATH);
+      history.replace(LOGIN_PATH);
     }
-    return { versionInfo, fetchUserInfo };
+    return { versionInfo, bootstrapStatus, fetchUserInfo };
   }
 
   const currentUser = await fetchUserInfo();
   if (!currentUser) {
     clearToken();
     if (window.location.pathname !== LOGIN_PATH) {
-      history.push(LOGIN_PATH);
+      history.replace(LOGIN_PATH);
     }
-    return { versionInfo, fetchUserInfo };
+    return { versionInfo, bootstrapStatus, fetchUserInfo };
+  }
+
+  if (window.location.pathname === SETUP_PATH) {
+    history.replace('/dashboard');
   }
 
   return {
     currentUser,
     versionInfo,
+    bootstrapStatus,
     fetchUserInfo,
   };
 }
@@ -97,13 +124,26 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
       },
     },
     onPageChange: () => {
-      if (!getToken() && window.location.pathname !== LOGIN_PATH) {
-        history.push(LOGIN_PATH);
+      const pathname = window.location.pathname;
+      if (initialState?.bootstrapStatus?.setupRequired) {
+        if (pathname !== SETUP_PATH) {
+          history.replace(SETUP_PATH);
+        }
+        return;
+      }
+      if (initialState?.bootstrapStatus?.initialized && pathname === SETUP_PATH) {
+        history.replace(getToken() ? '/dashboard' : LOGIN_PATH);
+        return;
+      }
+      if (!getToken() && pathname !== LOGIN_PATH) {
+        history.replace(LOGIN_PATH);
       }
     },
     childrenRender: (children) => {
+      const pathname = window.location.pathname;
       const showDefaultPwdWarning =
-        window.location.pathname !== LOGIN_PATH &&
+        pathname !== LOGIN_PATH &&
+        pathname !== SETUP_PATH &&
         Boolean(initialState?.currentUser?.mustChangePassword);
       return (
         <>
@@ -113,7 +153,7 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
               closable
               type="warning"
               showIcon
-              message="安全提醒：当前管理员账号仍在使用初始默认密码（admin123），请点击右上角头像菜单「修改登录密码」及时更新（修改后登录页默认密码提示将同步永久关闭）。"
+              message="安全提醒：当前管理员账号仍在使用旧版初始默认密码，存在安全风险，请点击右上角头像菜单「修改登录密码」及时更换为高强度密码。"
             />
           )}
           {children}

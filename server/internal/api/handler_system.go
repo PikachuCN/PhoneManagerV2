@@ -20,13 +20,14 @@ import (
 
 func (s *Server) handleSystemVersion(c *gin.Context) {
 	OK(c, gin.H{
-		"name":      "PhoneManager v2",
-		"version":   s.buildInfo.Version,
-		"commit":    s.buildInfo.Commit,
-		"buildTime": s.buildInfo.BuildTime,
-		"goVersion": runtime.Version(),
-		"dbDriver":  s.store.Driver,
-		"uptimeSec": int64(time.Since(s.startedAt).Seconds()),
+		"name":          "PhoneManager v2",
+		"version":       s.buildInfo.Version,
+		"commit":        s.buildInfo.Commit,
+		"buildTime":     s.buildInfo.BuildTime,
+		"goVersion":     runtime.Version(),
+		"dbDriver":      s.store.Driver,
+		"uptimeSec":     int64(time.Since(s.startedAt).Seconds()),
+		"setupRequired": false,
 	})
 }
 

@@ -1,7 +1,12 @@
 # ==============================================================================
 # PhoneManager v2 服务端配置文件示例
-# 加载优先级：环境变量 PM_* > 本配置文件 > 内置默认值
+# 加载优先级：非空环境变量 PM_* > {dataDir}/setup.yaml（Web 向导持久化） > 本配置文件 > 内置默认值
 # 指定路径方式：./phonemanager -config /opt/phonemanager/config.yaml 或 PM_CONFIG=...
+#
+# 首次部署初始化：
+#   - 全新启动无数据库用户且未配置 PM_INIT_ADMIN_* 时，自动进入 Setup 模式，请访问 http://<IP>:5000/setup 完成引导；
+#   - 向导完成的配置将原子写入 {dataDir}/setup.yaml（0600 权限），进程内零重启热切换并永久锁定 /setup；
+#   - 若已存在包含用户的旧库，系统将自动平滑进入正常模式，不会误触发向导。
 # ==============================================================================
 
 server:
@@ -74,3 +79,14 @@ retention:
   auditLogDays: 90
   openApiLogDays: 30
   proxyLogDays: 14
+
+setup:
+  # 可选：首次部署 /setup 向导防抢注口令（对应环境变量 PM_SETUP_TOKEN；公网暴露端口部署时强烈建议设置）
+  setupToken: ""
+  # 可选：无人值守自动化部署初始化账号（对应环境变量 PM_INIT_ADMIN_USER / PM_INIT_ADMIN_PASSWORD，密码至少 8 位）
+  # 同时配置后服务端首次启动将跳过 /setup，自动建表、创建超管并写入 {dataDir}/setup.yaml
+  initAdminUser: ""
+  initAdminPassword: ""
+  initAdminDisplayName: ""
+  # 可选：无人值守初始化时的首个设备接入注册口令（对应环境变量 PM_INIT_ENROLLMENT_TOKEN，留空自动随机生成）
+  initEnrollmentToken: ""

@@ -153,6 +153,9 @@ func (s *Server) Router() *gin.Engine {
 	v1.GET("/system/ping", s.handleSystemPing)
 	v1.GET("/system/ws-probe", s.handleSystemWSProbe)
 	v1.GET("/auth/bootstrap-status", s.handleBootstrapStatus)
+	v1.GET("/setup/status", s.handleSetupStatusLocked)
+	v1.POST("/setup/test-db", s.handleSetupLocked)
+	v1.POST("/setup/complete", s.handleSetupLocked)
 	v1.POST("/auth/login", s.handleLogin)
 	v1.POST("/auth/passkeys/login/begin", s.handlePasskeyLoginBegin)
 	v1.POST("/auth/passkeys/login/finish", s.handlePasskeyLoginFinish)
@@ -421,9 +424,33 @@ func (s *Server) Router() *gin.Engine {
 	return r
 }
 
+func (s *Server) handleSetupStatusLocked(c *gin.Context) {
+	OK(c, gin.H{
+		"initialized":   true,
+		"setupRequired": false,
+	})
+}
+
+func (s *Server) handleSetupLocked(c *gin.Context) {
+	Forbidden(c, "系统已完成初始化，初始化接口已永久锁定")
+}
+
 func (s *Server) registerSPA(r *gin.Engine) {
+	registerSPAWithAPIHandler(r, func(c *gin.Context) {
+		NotFound(c, "API endpoint not found")
+	})
+}
+
+func registerSPAWithAPIHandler(r *gin.Engine, apiFallback gin.HandlerFunc) {
 	subFS, err := fs.Sub(webdist.DistFS, "dist")
 	if err != nil {
+		r.NoRoute(func(c *gin.Context) {
+			if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+				apiFallback(c)
+				return
+			}
+			NotFound(c, "not found")
+		})
 		return
 	}
 	fileServer := http.FileServer(http.FS(subFS))
@@ -431,7 +458,7 @@ func (s *Server) registerSPA(r *gin.Engine) {
 	r.NoRoute(func(c *gin.Context) {
 		reqPath := c.Request.URL.Path
 		if strings.HasPrefix(reqPath, "/api/") {
-			NotFound(c, "API endpoint not found")
+			apiFallback(c)
 			return
 		}
 

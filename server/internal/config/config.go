@@ -28,6 +28,8 @@ type Config struct {
 	GitHub    GitHubConfig    `yaml:"github"`
 	AMap      AMapConfig      `yaml:"amap"`
 	Retention RetentionConfig `yaml:"retention"`
+	Setup     SetupConfig     `yaml:"setup"`
+	Meta      ConfigMeta      `yaml:"-"`
 }
 
 type ServerConfig struct {
@@ -124,18 +126,23 @@ func Default() *Config {
 	}
 }
 
-// Load reads config from an optional YAML file and applies PM_* environment variable overrides.
+// Load reads config with precedence:
+// Default() -> config.yaml -> {DataDir}/setup.yaml -> non-empty PM_* environment variables.
 func Load(configPath string) (*Config, error) {
 	cfg := Default()
+	defaultSQLiteDSN := cfg.Database.DSN
 
 	if configPath == "" {
-		configPath = os.Getenv("PM_CONFIG")
+		configPath = strings.TrimSpace(os.Getenv("PM_CONFIG"))
 	}
 	if configPath == "" {
 		if _, err := os.Stat("config.yaml"); err == nil {
 			configPath = "config.yaml"
 		}
 	}
+
+	var fileDBExplicit bool
+	var fileExtURLExplicit bool
 	if configPath != "" {
 		raw, err := os.ReadFile(configPath)
 		if err != nil {
@@ -144,17 +151,40 @@ func Load(configPath string) (*Config, error) {
 		if err := yaml.Unmarshal(raw, cfg); err != nil {
 			return nil, fmt.Errorf("parse config %s: %w", configPath, err)
 		}
+		cfg.Meta.ConfigPath = configPath
+
+		var probe struct {
+			Server struct {
+				ExternalURL *string `yaml:"externalUrl"`
+			} `yaml:"server"`
+			Database struct {
+				Driver *string `yaml:"driver"`
+				DSN    *string `yaml:"dsn"`
+			} `yaml:"database"`
+		}
+		if yaml.Unmarshal(raw, &probe) == nil {
+			if probe.Server.ExternalURL != nil && strings.TrimSpace(*probe.Server.ExternalURL) != "" {
+				fileExtURLExplicit = true
+			}
+			drv := ""
+			if probe.Database.Driver != nil {
+				drv = strings.ToLower(strings.TrimSpace(*probe.Database.Driver))
+			}
+			dsn := ""
+			if probe.Database.DSN != nil {
+				dsn = strings.TrimSpace(*probe.Database.DSN)
+			}
+			if (drv != "" && drv != "sqlite" && drv != "sqlite3") || (dsn != "" && dsn != defaultSQLiteDSN) {
+				fileDBExplicit = true
+			}
+		}
 	}
 
-	applyEnvOverrides(cfg)
-
-	cfg.Server.HttpAddr = normalizeListenAddr(cfg.Server.HttpAddr, ":5000")
-	cfg.Server.ExternalURL = strings.TrimRight(strings.TrimSpace(cfg.Server.ExternalURL), "/")
-	cfg.Socks5.UnifiedAddr = normalizeListenAddr(cfg.Socks5.UnifiedAddr, ":1080")
-	cfg.Socks5.PublicHost = strings.TrimSpace(cfg.Socks5.PublicHost)
-
-	// Normalize data directories
-	if cfg.Server.DataDir == "" {
+	// Resolve DataDir early (PM_DATA_DIR overrides config.yaml) so {DataDir}/setup.yaml can be loaded.
+	if v := strings.TrimSpace(os.Getenv("PM_DATA_DIR")); v != "" {
+		cfg.Server.DataDir = v
+	}
+	if strings.TrimSpace(cfg.Server.DataDir) == "" {
 		cfg.Server.DataDir = "./data"
 	}
 	for _, sub := range []string{"", "apks", "wallpapers", "backups"} {
@@ -164,13 +194,66 @@ func Load(configPath string) (*Config, error) {
 		}
 	}
 
-	// Default SQLite DSN inside DataDir if DSN was not explicitly set
+	// Load persisted first-run setup configuration if present.
+	ps, err := LoadPersistedSetup(cfg.Server.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	if ps != nil && ps.Initialized {
+		ApplyPersistedSetup(cfg, ps)
+		cfg.Meta.SetupFileLoaded = true
+		cfg.Meta.SetupFilePath = SetupFilePath(cfg.Server.DataDir)
+	}
+
+	// Apply non-empty PM_* environment overrides (highest precedence).
+	envDBDriverSet := strings.TrimSpace(os.Getenv("PM_DB_DRIVER")) != ""
+	envDBDSNSet := strings.TrimSpace(os.Getenv("PM_DB_DSN")) != ""
+	envDBExplicit := envDBDriverSet || envDBDSNSet
+	envExtURLExplicit := strings.TrimSpace(os.Getenv("PM_EXTERNAL_URL")) != ""
+	applyEnvOverrides(cfg)
+
+	cfg.Meta.DBFromEnv = envDBExplicit
+	cfg.Meta.DBFromConfigFile = fileDBExplicit
+	cfg.Meta.ExternalURLFromEnv = envExtURLExplicit
+	cfg.Meta.ExternalURLFromFile = fileExtURLExplicit
+	switch {
+	case envDBExplicit:
+		cfg.Meta.DBConfiguredExplicit = true
+		cfg.Meta.DBSource = "env"
+	case cfg.Meta.SetupFileLoaded:
+		cfg.Meta.DBSource = "setup.yaml"
+	case fileDBExplicit:
+		cfg.Meta.DBConfiguredExplicit = true
+		cfg.Meta.DBSource = "config.yaml"
+	}
+
+	cfg.Server.HttpAddr = normalizeListenAddr(cfg.Server.HttpAddr, ":5000")
+	cfg.Server.ExternalURL = strings.TrimRight(strings.TrimSpace(cfg.Server.ExternalURL), "/")
+	cfg.Socks5.UnifiedAddr = normalizeListenAddr(cfg.Socks5.UnifiedAddr, ":1080")
+	cfg.Socks5.PublicHost = strings.TrimSpace(cfg.Socks5.PublicHost)
+
+	// Normalize database driver and default SQLite DSN inside DataDir.
 	cfg.Database.Driver = strings.ToLower(strings.TrimSpace(cfg.Database.Driver))
 	if cfg.Database.Driver == "" {
 		cfg.Database.Driver = "sqlite"
 	}
-	if cfg.Database.Driver == "sqlite" && cfg.Database.DSN == "./data/phonemanager.db" && cfg.Server.DataDir != "./data" {
-		cfg.Database.DSN = filepath.Join(cfg.Server.DataDir, "phonemanager.db")
+	cfg.Database.DSN = strings.TrimSpace(cfg.Database.DSN)
+	switch cfg.Database.Driver {
+	case "sqlite", "sqlite3":
+		cfg.Database.Driver = "sqlite"
+		if cfg.Database.DSN == "" || (cfg.Database.DSN == defaultSQLiteDSN && cfg.Server.DataDir != "./data" && !cfg.Meta.SetupFileLoaded && !envDBDSNSet && !fileDBExplicit) {
+			cfg.Database.DSN = filepath.Join(cfg.Server.DataDir, "phonemanager.db")
+		}
+	case "postgres", "postgresql", "pg":
+		cfg.Database.Driver = "postgres"
+		if cfg.Database.DSN == defaultSQLiteDSN {
+			cfg.Database.DSN = ""
+		}
+	case "mysql", "mariadb":
+		cfg.Database.Driver = "mysql"
+		if cfg.Database.DSN == defaultSQLiteDSN {
+			cfg.Database.DSN = ""
+		}
 	}
 
 	// Ensure persistent JWT secret if not explicitly provided
@@ -199,32 +282,32 @@ func Load(configPath string) (*Config, error) {
 }
 
 func applyEnvOverrides(cfg *Config) {
-	if v := os.Getenv("PM_HTTP_ADDR"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_HTTP_ADDR")); v != "" {
 		cfg.Server.HttpAddr = v
 	}
-	if v := os.Getenv("PM_EXTERNAL_URL"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_EXTERNAL_URL")); v != "" {
 		cfg.Server.ExternalURL = strings.TrimRight(v, "/")
 	}
-	if v := os.Getenv("PM_TUNNEL_TLS_ADDR"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_TUNNEL_TLS_ADDR")); v != "" {
 		cfg.Server.TunnelTLSAddr = v
 	}
-	if v := os.Getenv("PM_TUNNEL_TLS_CERT"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_TUNNEL_TLS_CERT")); v != "" {
 		cfg.Server.TunnelTLSCert = v
 	}
-	if v := os.Getenv("PM_TUNNEL_TLS_KEY"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_TUNNEL_TLS_KEY")); v != "" {
 		cfg.Server.TunnelTLSKey = v
 	}
-	if v := os.Getenv("PM_GIN_MODE"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_GIN_MODE")); v != "" {
 		cfg.Server.GinMode = v
 	}
-	if v := os.Getenv("PM_DATA_DIR"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_DATA_DIR")); v != "" {
 		cfg.Server.DataDir = v
 	}
 
-	if v := os.Getenv("PM_DB_DRIVER"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_DB_DRIVER")); v != "" {
 		cfg.Database.Driver = v
 	}
-	if v := os.Getenv("PM_DB_DSN"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_DB_DSN")); v != "" {
 		cfg.Database.DSN = v
 	}
 	if v := envInt("PM_DB_MAX_OPEN_CONNS"); v > 0 {
@@ -234,29 +317,29 @@ func applyEnvOverrides(cfg *Config) {
 		cfg.Database.MaxIdleConns = v
 	}
 
-	if v := os.Getenv("PM_JWT_SECRET"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_JWT_SECRET")); v != "" {
 		cfg.Auth.JWTSecret = v
 	}
 	if v := envInt("PM_JWT_EXPIRE_HOURS"); v > 0 {
 		cfg.Auth.TokenExpireHours = v
 	}
-	if v := os.Getenv("PM_WEBAUTHN_RPID"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_WEBAUTHN_RPID")); v != "" {
 		cfg.Auth.RPID = v
 	}
-	if v := os.Getenv("PM_WEBAUTHN_ORIGIN"); v != "" {
-		cfg.Auth.RPOrigin = v
+	if v := strings.TrimSpace(os.Getenv("PM_WEBAUTHN_ORIGIN")); v != "" {
+		cfg.Auth.RPOrigin = strings.TrimRight(v, "/")
 	}
-	if v := os.Getenv("PM_WEBAUTHN_DISPLAY_NAME"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_WEBAUTHN_DISPLAY_NAME")); v != "" {
 		cfg.Auth.RPDisplayName = v
 	}
 
-	if v := os.Getenv("PM_SOCKS5_ENABLED"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_SOCKS5_ENABLED")); v != "" {
 		cfg.Socks5.Enabled = strings.EqualFold(v, "true") || v == "1"
 	}
-	if v := os.Getenv("PM_SOCKS5_ADDR"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_SOCKS5_ADDR")); v != "" {
 		cfg.Socks5.UnifiedAddr = v
 	}
-	if v := os.Getenv("PM_SOCKS5_PUBLIC_HOST"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_SOCKS5_PUBLIC_HOST")); v != "" {
 		cfg.Socks5.PublicHost = v
 	}
 	if v := envInt("PM_SOCKS5_POOL_MIN"); v > 0 {
@@ -269,17 +352,33 @@ func applyEnvOverrides(cfg *Config) {
 		cfg.Socks5.StickyTTLSeconds = v
 	}
 
-	if v := os.Getenv("PM_GITHUB_REPO"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_GITHUB_REPO")); v != "" {
 		cfg.GitHub.Repo = v
 	}
-	if v := os.Getenv("PM_GITHUB_TOKEN"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_GITHUB_TOKEN")); v != "" {
 		cfg.GitHub.Token = v
 	}
-	if v := os.Getenv("PM_GITHUB_API_BASE"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_GITHUB_API_BASE")); v != "" {
 		cfg.GitHub.APIBase = strings.TrimRight(v, "/")
 	}
-	if v := os.Getenv("PM_AMAP_KEY"); v != "" {
+	if v := strings.TrimSpace(os.Getenv("PM_AMAP_KEY")); v != "" {
 		cfg.AMap.Key = v
+	}
+
+	if v := strings.TrimSpace(os.Getenv("PM_SETUP_TOKEN")); v != "" {
+		cfg.Setup.SetupToken = v
+	}
+	if v := strings.TrimSpace(os.Getenv("PM_INIT_ADMIN_USER")); v != "" {
+		cfg.Setup.InitAdminUser = v
+	}
+	if v := os.Getenv("PM_INIT_ADMIN_PASSWORD"); v != "" {
+		cfg.Setup.InitAdminPassword = v
+	}
+	if v := strings.TrimSpace(os.Getenv("PM_INIT_ADMIN_DISPLAY_NAME")); v != "" {
+		cfg.Setup.InitAdminDisplayName = v
+	}
+	if v := strings.TrimSpace(os.Getenv("PM_INIT_ENROLLMENT_TOKEN")); v != "" {
+		cfg.Setup.InitEnrollmentToken = v
 	}
 }
 

@@ -17,17 +17,20 @@ import (
 func TestStage2BootstrapDeviceWallAndAutoOtaAPIs(t *testing.T) {
 	h, st, dataDir := setupTestRouterWithDir(t)
 
-	// 1. Public bootstrap-status before password change
+	// 1. Public bootstrap-status NEVER exposes plaintext defaultPassword (security hardening)
 	rec, env := doJSON(t, h, http.MethodGet, "/api/v1/auth/bootstrap-status", nil, nil)
 	if rec.Code != 200 || env["code"].(float64) != 0 {
 		t.Fatalf("bootstrap-status failed: %d %s", rec.Code, rec.Body.String())
 	}
 	bs := env["data"].(map[string]any)
-	if bs["defaultAdminActive"] != true || bs["defaultPassword"] != "admin123" {
-		t.Fatalf("expected defaultAdminActive=true with admin123 before change, got %+v", bs)
+	if bs["initialized"] != true || bs["setupRequired"] != false || bs["setupTokenRequired"] != false {
+		t.Fatalf("expected initialized=true, setupRequired=false, got %+v", bs)
+	}
+	if _, leaked := bs["defaultPassword"]; leaked {
+		t.Fatalf("bootstrap-status must NEVER expose defaultPassword, got %+v", bs)
 	}
 
-	// Login as admin -> mustChangePassword == true
+	// Login as legacy admin -> authenticated profile still reports mustChangePassword == true
 	rec, env = doJSON(t, h, http.MethodPost, "/api/v1/auth/login", map[string]string{
 		"username": "admin",
 		"password": "admin123",
@@ -40,7 +43,7 @@ func TestStage2BootstrapDeviceWallAndAutoOtaAPIs(t *testing.T) {
 	}
 	adminHdr := map[string]string{"Authorization": "Bearer " + adminToken}
 
-	// Change admin password -> bootstrap-status immediately hides defaultPassword!
+	// Change admin password -> mustChangePassword becomes false
 	rec, _ = doJSON(t, h, http.MethodPost, "/api/v1/auth/change-password", map[string]string{
 		"oldPassword": "admin123",
 		"newPassword": "NewSecurePassword2026!",
@@ -51,8 +54,11 @@ func TestStage2BootstrapDeviceWallAndAutoOtaAPIs(t *testing.T) {
 
 	rec, env = doJSON(t, h, http.MethodGet, "/api/v1/auth/bootstrap-status", nil, nil)
 	bsAfter := env["data"].(map[string]any)
-	if bsAfter["defaultAdminActive"] != false || bsAfter["defaultPassword"] != "" {
-		t.Fatalf("expected defaultAdminActive=false and empty defaultPassword after password change, got %+v", bsAfter)
+	if bsAfter["initialized"] != true || bsAfter["setupRequired"] != false {
+		t.Fatalf("unexpected bootstrap-status after password change: %+v", bsAfter)
+	}
+	if _, leaked := bsAfter["defaultPassword"]; leaked {
+		t.Fatalf("bootstrap-status must NEVER expose defaultPassword, got %+v", bsAfter)
 	}
 	rec, env = doJSON(t, h, http.MethodGet, "/api/v1/auth/me", nil, adminHdr)
 	if env["data"].(map[string]any)["mustChangePassword"] != false {

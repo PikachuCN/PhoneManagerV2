@@ -1,16 +1,15 @@
 import {
   AndroidOutlined,
-  InfoCircleOutlined,
+  DownloadOutlined,
   KeyOutlined,
   LockOutlined,
-  MobileOutlined,
   SafetyCertificateOutlined,
-  ThunderboltOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { history, useModel } from '@umijs/max';
-import { Alert, Button, Card, Divider, Form, Input, Space, Tag, Typography, message } from 'antd';
-import React, { useEffect, useState } from 'react';
+import type { InputRef } from 'antd';
+import { Button, Divider, Form, Input, Spin, message } from 'antd';
+import React, { useEffect, useRef, useState } from 'react';
 import { setToken } from '@/services/api';
 import {
   beginPasskeyLogin,
@@ -24,19 +23,66 @@ import {
   prepareRequestOptions,
   serializeAssertionCredential,
 } from '@/utils/webauthn';
+import './index.less';
+
+const BrandEmblem: React.FC<{ size?: number }> = ({ size = 48 }) => (
+  <svg viewBox="0 0 36 36" width={size} height={size} fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="pmLoginLogoGrad" x1="0" y1="0" x2="36" y2="36">
+        <stop offset="0%" stopColor="#1677ff" />
+        <stop offset="100%" stopColor="#0ea5e9" />
+      </linearGradient>
+    </defs>
+    <rect width="36" height="36" rx="9" fill="url(#pmLoginLogoGrad)" />
+    <rect x="11" y="6" width="14" height="24" rx="3" stroke="#fff" strokeWidth="2.2" />
+    <circle cx="18" cy="25.5" r="1.4" fill="#fff" />
+    <line x1="15" y1="10" x2="21" y2="10" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" />
+  </svg>
+);
 
 const LoginPage: React.FC = () => {
   const { initialState, setInitialState } = useModel('@@initialState');
-  const [form] = Form.useForm();
+  const [form] = Form.useForm<{ username: string; password: string }>();
+  const passwordInputRef = useRef<InputRef>(null);
+
+  const knownBootstrap = initialState?.bootstrapStatus;
+  const [bootstrap, setBootstrap] = useState<API.BootstrapStatus | null>(knownBootstrap ?? null);
+  const [checkingBootstrap, setCheckingBootstrap] = useState<boolean>(
+    knownBootstrap === undefined || Boolean(knownBootstrap?.setupRequired),
+  );
   const [loading, setLoading] = useState(false);
   const [passkeyLoading, setPasskeyLoading] = useState(false);
-  const [bootstrap, setBootstrap] = useState<API.BootstrapStatus | null>(null);
 
   useEffect(() => {
+    let active = true;
+
+    if (initialState?.bootstrapStatus?.setupRequired) {
+      history.replace('/setup');
+      return () => {
+        active = false;
+      };
+    }
+
     getBootstrapStatus()
-      .then((res) => setBootstrap(res))
-      .catch(() => {});
-  }, []);
+      .then((res) => {
+        if (!active) return;
+        setBootstrap(res);
+        setInitialState((s) => ({ ...s, bootstrapStatus: res }));
+        if (res?.setupRequired) {
+          history.replace('/setup');
+          return;
+        }
+        setCheckingBootstrap(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setCheckingBootstrap(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [initialState?.bootstrapStatus?.setupRequired, setInitialState]);
 
   const completeLogin = async (res: API.LoginResult) => {
     setToken(res.token);
@@ -44,9 +90,15 @@ const LoginPage: React.FC = () => {
     if (!user || !user.permissions) {
       user = await getCurrentUser();
     }
-    setInitialState((s) => ({ ...s, currentUser: user }));
+    await setInitialState((s) => ({
+      ...s,
+      currentUser: user,
+      bootstrapStatus: bootstrap ?? s?.bootstrapStatus ?? { initialized: true, setupRequired: false },
+    }));
     message.success(`欢迎回来，${user.displayName || user.username}`);
-    history.push('/dashboard');
+    setTimeout(() => {
+      history.replace('/dashboard');
+    }, 0);
   };
 
   const handleSubmit = async (values: { username: string; password: string }) => {
@@ -54,16 +106,11 @@ const LoginPage: React.FC = () => {
     try {
       const res = await loginByPassword(values.username.trim(), values.password);
       await completeLogin(res);
+    } catch {
+      // apiPost displays error message
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleQuickFillDefault = () => {
-    const u = bootstrap?.defaultUsername || 'admin';
-    const p = bootstrap?.defaultPassword || 'admin123';
-    form.setFieldsValue({ username: u, password: p });
-    message.info('已填入初始管理员账号与密码，点击登录即可进入系统');
   };
 
   const handlePasskeyLogin = async () => {
@@ -96,175 +143,158 @@ const LoginPage: React.FC = () => {
   };
 
   const apkDownloadHref = bootstrap?.latestApkDownloadUrl || '/api/v1/agent/download-latest';
+  const showRedirectLoading =
+    checkingBootstrap ||
+    Boolean(bootstrap?.setupRequired) ||
+    Boolean(initialState?.bootstrapStatus?.setupRequired);
 
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        background:
-          'radial-gradient(circle at 20% 20%, #dbeafe 0%, #eff6ff 38%, #f8fafc 75%, #e2e8f0 100%)',
-        padding: 24,
-      }}
-    >
-      <Card
-        style={{
-          width: 440,
-          maxWidth: '100%',
-          borderRadius: 16,
-          boxShadow: '0 20px 50px rgba(15, 23, 42, 0.10)',
-          border: '1px solid rgba(148, 163, 184, 0.2)',
-        }}
-        styles={{ body: { padding: '32px 32px 26px' } }}
-      >
-        <div style={{ textAlign: 'center', marginBottom: 22 }}>
-          <div
-            style={{
-              width: 54,
-              height: 54,
-              borderRadius: 14,
-              background: 'linear-gradient(135deg, #1677ff 0%, #0ea5e9 100%)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#fff',
-              fontSize: 27,
-              boxShadow: '0 8px 20px rgba(22, 119, 255, 0.30)',
-              marginBottom: 12,
-            }}
-          >
-            <MobileOutlined />
-          </div>
-          <Typography.Title level={3} style={{ margin: '0 0 6px' }}>
-            PhoneManager v2
-          </Typography.Title>
-          <Space size={6}>
-            <Typography.Text type="secondary">企业级业务手机管控与 4G 代理平台</Typography.Text>
-            {initialState?.versionInfo?.version && (
-              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                {initialState.versionInfo.version}
-              </Tag>
-            )}
-          </Space>
-        </div>
+    <main className="pm-login-shell">
+      <div className="pm-login-container">
+        <section className="pm-login-card" aria-label="控制台登录">
+          <div className="pm-login-card-accent" />
 
-        {/* 首次启动初始凭据引导卡片（一旦修改管理员密码，接口返回 false 自动永久隐藏） */}
-        {bootstrap?.defaultAdminActive && (
-          <Alert
-            type="info"
-            showIcon
-            icon={<InfoCircleOutlined />}
-            style={{
-              marginBottom: 18,
-              borderRadius: 10,
-              border: '1px solid #91caff',
-              background: '#f0f7ff',
-            }}
-            message={
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontWeight: 600 }}>首次启动初始管理员凭据</span>
-                <Button
-                  type="primary"
-                  size="small"
-                  icon={<ThunderboltOutlined />}
-                  onClick={handleQuickFillDefault}
+          {showRedirectLoading ? (
+            <div className="pm-login-loading" role="status" aria-live="polite">
+              <div className="pm-login-emblem" style={{ marginBottom: 0 }}>
+                <BrandEmblem size={44} />
+              </div>
+              <Spin size="default" />
+              <div className="pm-login-loading-text">
+                {bootstrap?.setupRequired || initialState?.bootstrapStatus?.setupRequired
+                  ? '检测到首次部署，正在进入初始化向导...'
+                  : '正在检查系统初始化状态...'}
+              </div>
+            </div>
+          ) : (
+            <div className="pm-login-card-body">
+              <header className="pm-login-header">
+                <div className="pm-login-emblem">
+                  <BrandEmblem size={48} />
+                </div>
+                <h1 className="pm-login-title">PhoneManager v2</h1>
+                <div className="pm-login-subtitle-row">
+                  <span className="pm-login-subtitle">企业级业务手机管控与 4G 代理平台</span>
+                  {initialState?.versionInfo?.version && (
+                    <span className="pm-login-version">{initialState.versionInfo.version}</span>
+                  )}
+                </div>
+              </header>
+
+              <Form
+                form={form}
+                className="pm-login-form"
+                layout="vertical"
+                size="large"
+                requiredMark={false}
+                validateTrigger={['onBlur', 'onSubmit']}
+                onFinish={handleSubmit}
+              >
+                <Form.Item
+                  name="username"
+                  label="管理员账号"
+                  rules={[{ required: true, message: '请输入管理员账号' }]}
                 >
-                  一键填入测试
-                </Button>
-              </div>
-            }
-            description={
-              <div style={{ fontSize: 12, marginTop: 4 }}>
-                <div>
-                  账号：<Typography.Text code>{bootstrap.defaultUsername || 'admin'}</Typography.Text>
-                  <span style={{ margin: '0 6px' }}>·</span>
-                  密码：<Typography.Text code>{bootstrap.defaultPassword || 'admin123'}</Typography.Text>
-                </div>
-                <div style={{ color: '#64748b', marginTop: 3 }}>
-                  安全提示：登录后修改管理员密码，本引导卡片即永久消失。
-                </div>
-              </div>
-            }
-          />
-        )}
+                  <Input
+                    prefix={<UserOutlined />}
+                    placeholder="请输入管理员账号"
+                    autoComplete="username"
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    enterKeyHint="next"
+                    allowClear
+                    onPressEnter={(e) => {
+                      const pwd = form.getFieldValue('password');
+                      if (!pwd) {
+                        e.preventDefault();
+                        passwordInputRef.current?.focus();
+                      }
+                    }}
+                  />
+                </Form.Item>
 
-        <Form form={form} layout="vertical" size="large" onFinish={handleSubmit}>
-          <Form.Item
-            name="username"
-            rules={[{ required: true, message: '请输入管理员账号' }]}
-          >
-            <Input
-              prefix={<UserOutlined style={{ color: '#94a3b8' }} />}
-              placeholder="用户名"
-              autoComplete="username"
-            />
-          </Form.Item>
+                <Form.Item
+                  name="password"
+                  label="登录密码"
+                  rules={[{ required: true, message: '请输入登录密码' }]}
+                >
+                  <Input.Password
+                    ref={passwordInputRef}
+                    prefix={<LockOutlined />}
+                    placeholder="请输入登录密码"
+                    autoComplete="current-password"
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    enterKeyHint="done"
+                    visibilityToggle
+                  />
+                </Form.Item>
 
-          <Form.Item
-            name="password"
-            rules={[{ required: true, message: '请输入登录密码' }]}
-          >
-            <Input.Password
-              prefix={<LockOutlined style={{ color: '#94a3b8' }} />}
-              placeholder="登录密码"
-              autoComplete="current-password"
-            />
-          </Form.Item>
+                <Form.Item className="pm-login-submit-item">
+                  <Button
+                    type="primary"
+                    htmlType="submit"
+                    block
+                    loading={loading}
+                    className="pm-login-submit-btn"
+                  >
+                    登录控制台
+                  </Button>
+                </Form.Item>
+              </Form>
 
-          <Form.Item style={{ marginBottom: 12 }}>
-            <Button type="primary" htmlType="submit" block loading={loading}>
-              账号密码登录
-            </Button>
-          </Form.Item>
-        </Form>
+              {bootstrap?.passkeyEnabled !== false && (
+                <>
+                  <Divider plain className="pm-login-divider">
+                    或使用无密码安全认证
+                  </Divider>
 
-        {bootstrap?.passkeyEnabled !== false && (
-          <>
-            <Divider plain style={{ margin: '12px 0' }}>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                无密码安全认证
-              </Typography.Text>
-            </Divider>
+                  <Button
+                    block
+                    size="large"
+                    icon={<KeyOutlined />}
+                    loading={passkeyLoading}
+                    onClick={handlePasskeyLogin}
+                    className="pm-login-passkey-btn"
+                  >
+                    Passkey 通行密钥登录
+                  </Button>
+                </>
+              )}
 
-            <Button
-              block
-              size="large"
-              icon={<KeyOutlined />}
-              loading={passkeyLoading}
-              onClick={handlePasskeyLogin}
-            >
-              Passkey 通行密钥一键登录
-            </Button>
-          </>
-        )}
+              <a
+                className="pm-login-apk-bar"
+                href={apkDownloadHref}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span className="pm-login-apk-left">
+                  <span className="pm-login-apk-icon" aria-hidden="true">
+                    <AndroidOutlined />
+                  </span>
+                  <span className="pm-login-apk-text">下载最新 Android 客户端 APK</span>
+                </span>
+                <span className="pm-login-apk-right">
+                  {bootstrap?.latestApkVersion ? (
+                    <span className="pm-login-apk-ver">v{bootstrap.latestApkVersion}</span>
+                  ) : (
+                    <span className="pm-login-apk-ver">APK</span>
+                  )}
+                  <DownloadOutlined aria-hidden="true" />
+                </span>
+              </a>
+            </div>
+          )}
+        </section>
 
-        <div style={{ marginTop: 14, textAlign: 'center' }}>
-          <Button
-            type="link"
-            size="small"
-            icon={<AndroidOutlined />}
-            href={apkDownloadHref}
-            target="_blank"
-          >
-            下载最新 Android 客户端 APK
-            {bootstrap?.latestApkVersion ? ` (v${bootstrap.latestApkVersion})` : ''}
-          </Button>
-        </div>
-
-        <div
-          style={{
-            marginTop: 10,
-            textAlign: 'center',
-            fontSize: 12,
-            color: '#94a3b8',
-          }}
-        >
-          <SafetyCertificateOutlined /> RBAC 细粒度鉴权 · 设备分组行级隔离 · 全量操作审计
-        </div>
-      </Card>
-    </div>
+        <footer className="pm-login-footer">
+          <SafetyCertificateOutlined aria-hidden="true" />
+          <span>RBAC 细粒度鉴权 · 设备分组行级隔离 · 全量操作审计</span>
+        </footer>
+      </div>
+    </main>
   );
 };
 
