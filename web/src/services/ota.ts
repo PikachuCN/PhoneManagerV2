@@ -1,4 +1,6 @@
-import { apiDelete, apiGet, apiPost, apiPut } from './api';
+import { history } from '@umijs/max';
+import { message } from 'antd';
+import { apiDelete, apiGet, apiPost, apiPut, clearToken, getToken } from './api';
 
 export function getOtaAutomationConfig() {
   return apiGet<API.OtaAutomationConfig>('/api/v1/ota/automation-config');
@@ -12,12 +14,90 @@ export function listApkReleases(params?: Record<string, any>) {
   return apiGet<API.ApkRelease[]>('/api/v1/ota/releases', params);
 }
 
-export function uploadApkRelease(file: File, channel: string, releaseNotes?: string) {
+export function uploadApkRelease(
+  file: File,
+  channel: string,
+  releaseNotes?: string,
+  options?: {
+    autoResign?: boolean;
+    externalDownloadUrl?: string;
+    signatureChecksum?: string;
+  },
+) {
   const fd = new FormData();
   fd.append('file', file);
   fd.append('channel', channel);
   if (releaseNotes) fd.append('releaseNotes', releaseNotes);
+  if (options?.autoResign !== undefined) {
+    fd.append('autoResign', options.autoResign ? 'true' : 'false');
+  }
+  if (options?.externalDownloadUrl?.trim()) {
+    fd.append('externalDownloadUrl', options.externalDownloadUrl.trim());
+  }
+  if (options?.signatureChecksum?.trim()) {
+    fd.append('signatureChecksum', options.signatureChecksum.trim());
+  }
   return apiPost<API.ApkRelease>('/api/v1/ota/releases', fd);
+}
+
+export function updateApkRelease(
+  id: number,
+  data: {
+    channel?: string;
+    releaseNotes?: string;
+    externalDownloadUrl?: string;
+  },
+) {
+  return apiPut<API.ApkRelease>(`/api/v1/ota/releases/${id}`, data);
+}
+
+export function resignApkRelease(id: number) {
+  return apiPost<API.ApkRelease>(`/api/v1/ota/releases/${id}/resign`);
+}
+
+export function batchResignApkReleases(includeThirdParty = false) {
+  return apiPost<API.BatchResignResult>('/api/v1/ota/releases/batch-resign', {
+    includeThirdParty,
+  });
+}
+
+export function syncApkReleaseToCloud(id: number) {
+  return apiPost<API.ApkRelease>(`/api/v1/ota/releases/${id}/sync-cloud`);
+}
+
+export function cleanupOldApkReleases(payload: {
+  keepCount: number;
+  packageScope?: 'all' | 'agent' | 'third_party' | string;
+  deleteCloud?: boolean;
+}) {
+  return apiPost<API.CleanupReleasesResult>('/api/v1/ota/releases/cleanup', payload);
+}
+
+export function listGitHubReleases(params?: {
+  repo?: string;
+  token?: string;
+  perPage?: number;
+}) {
+  return apiGet<
+    | API.GitHubReleaseCandidate[]
+    | {
+        repo?: string;
+        releases?: API.GitHubReleaseCandidate[];
+        list?: API.GitHubReleaseCandidate[];
+      }
+  >('/api/v1/ota/github/releases', params);
+}
+
+export function importGitHubReleaseByTag(payload: {
+  tagName: string;
+  repo?: string;
+  token?: string;
+  channel?: string;
+  autoActivate?: boolean;
+  autoUpgrade?: boolean;
+  assetName?: string;
+}) {
+  return apiPost<any>('/api/v1/ota/github/import', payload);
 }
 
 export function syncGithubRelease(payload?: { repo?: string; channel?: string; token?: string }) {
@@ -144,4 +224,73 @@ export function generateKeystore(payload?: {
   force?: boolean;
 }) {
   return apiPost<API.KeystoreInfo>('/api/v1/ota/keystore/generate', payload || {});
+}
+
+export async function exportKeystoreBackup(confirmPassword: string): Promise<{ filename: string }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  const token = getToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const resp = await fetch('/api/v1/ota/keystore/export', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ confirmPassword }),
+  });
+
+  if (resp.status === 401) {
+    clearToken();
+    const pathname = window.location.pathname;
+    if (pathname !== '/login' && pathname !== '/setup') {
+      history.push('/login');
+    }
+    const errMsg = '登录已过期，请重新登录';
+    message.warning(errMsg);
+    throw new Error(errMsg);
+  }
+
+  if (!resp.ok) {
+    let errMsg = `导出密钥备份失败 (HTTP ${resp.status})`;
+    try {
+      const errJson = await resp.json();
+      if (errJson?.message) {
+        errMsg = errJson.message;
+      }
+    } catch {
+      // ignore non-json error response
+    }
+    message.error(errMsg);
+    throw new Error(errMsg);
+  }
+
+  const blob = await resp.blob();
+  const cd = resp.headers.get('content-disposition') || '';
+  const match = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+  const filename = match ? decodeURIComponent(match[1]) : 'phonemanager-enterprise-keystore-backup.zip';
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(objUrl);
+  return { filename };
+}
+
+// ======================== OSS / Cloudflare R2 Cloud Storage ========================
+
+export function getOtaStorageConfig() {
+  return apiGet<API.OtaStorageConfig>('/api/v1/ota/storage-config');
+}
+
+export function updateOtaStorageConfig(data: Partial<API.OtaStorageConfig>) {
+  return apiPut<API.OtaStorageConfig>('/api/v1/ota/storage-config', data);
+}
+
+export function testOtaStorageConfig(data?: Partial<API.OtaStorageConfig>) {
+  return apiPost<API.OtaStorageTestResult>('/api/v1/ota/storage-config/test', data || {});
 }

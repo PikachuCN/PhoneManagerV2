@@ -286,12 +286,25 @@ func (s *Server) Router() *gin.Engine {
 		{
 			otaGrp.GET("/automation-config", s.RequirePerm("ota:view"), s.handleGetOtaAutomationConfig)
 			otaGrp.PUT("/automation-config", s.RequirePerm("ota:push"), s.handleUpdateOtaAutomationConfig)
+			otaGrp.GET("/storage-config", s.RequirePerm("ota:view"), s.handleGetOtaStorageConfig)
+			otaGrp.PUT("/storage-config", s.RequirePerm("ota:push"), s.handleUpdateOtaStorageConfig)
+			otaGrp.POST("/storage-config/test", s.RequirePerm("ota:push"), s.handleTestOtaStorageConfig)
+
 			otaGrp.GET("/releases", s.RequirePerm("ota:view"), s.handleListOtaReleases)
 			otaGrp.POST("/releases", s.RequirePerm("ota:push"), s.handleUploadOtaRelease)
+			otaGrp.PUT("/releases/:id", s.RequirePerm("ota:push"), s.handleUpdateOtaRelease)
 			otaGrp.DELETE("/releases/:id", s.RequirePerm("ota:push"), s.handleDeleteOtaRelease)
 			otaGrp.POST("/releases/:id/activate", s.RequirePerm("ota:push"), s.handleActivateOtaRelease)
 			otaGrp.POST("/releases/:id/promote", s.RequirePerm("ota:push"), s.handlePromoteOtaRelease)
+			otaGrp.POST("/releases/:id/resign", s.RequirePerm("ota:push"), s.handleResignOtaRelease)
+			otaGrp.POST("/releases/:id/sync-cloud", s.RequirePerm("ota:push"), s.handleSyncOtaReleaseToCloud)
+			otaGrp.POST("/releases/batch-resign", s.RequirePerm("ota:push"), s.handleBatchResignOtaReleases)
+			otaGrp.POST("/releases/cleanup", s.RequirePerm("ota:push"), s.handleCleanupOtaReleases)
 			otaGrp.POST("/releases/sync-github", s.RequirePerm("ota:push"), s.handleSyncGitHubReleases)
+
+			otaGrp.GET("/github/releases", s.RequirePerm("ota:view"), s.handleListGitHubReleases)
+			otaGrp.POST("/github/import", s.RequirePerm("ota:push"), s.handleImportGitHubReleaseByTag)
+
 			otaGrp.GET("/dashboard", s.RequirePerm("ota:view"), s.handleOtaDashboard)
 			otaGrp.POST("/push", s.RequirePerm("ota:push"), s.handleOtaPush)
 			otaGrp.POST("/approve-install", s.RequirePerm("ota:push"), s.handleOtaApproveInstall)
@@ -309,6 +322,7 @@ func (s *Server) Router() *gin.Engine {
 			otaGrp.GET("/keystore", s.RequirePerm("ota:view"), s.handleGetKeystoreInfo)
 			otaGrp.POST("/keystore/upload", s.RequirePerm("ota:push"), s.handleUploadKeystore)
 			otaGrp.POST("/keystore/generate", s.RequirePerm("ota:push"), s.handleGenerateKeystore)
+			otaGrp.POST("/keystore/export", s.RequirePerm("ota:push"), s.handleExportKeystore)
 		}
 
 		// Remote Configs & Wallpapers

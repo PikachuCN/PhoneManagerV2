@@ -11,8 +11,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -38,10 +40,12 @@ import com.mcms.phonemanager.agent.core.CoreManageService
 import com.mcms.phonemanager.agent.core.DeviceInfoCollector
 import com.mcms.phonemanager.agent.core.NetworkDiagnostics
 import com.mcms.phonemanager.agent.core.OemKeepAliveHelper
+import com.mcms.phonemanager.agent.core.OtaUpgradeManager
 import com.mcms.phonemanager.agent.core.RingLogBuffer
 import com.mcms.phonemanager.agent.enterprise.EnterpriseAdminReceiver
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
 import com.mcms.phonemanager.agent.tunnel.TunnelClient
+import org.json.JSONObject
 
 /**
  * Ultra-clean, zero-bloat single-screen native [Activity] (NO AppCompat, NO Material, NO ConstraintLayout).
@@ -71,7 +75,14 @@ class MainActivity : Activity() {
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var diagJob: Job? = null
     private var activeDiagDialog: AlertDialog? = null
+    private var activeOtaDialog: AlertDialog? = null
     private var onDiagPausedByStop: (() -> Unit)? = null
+
+    private var checkingUpdate: Boolean = false
+    private var pendingManualOtaRelease: JSONObject? = null
+    private var waitingUnknownSourcesPermission: Boolean = false
+    private var awaitingManualOtaResult: Boolean = false
+    private var lastShownOtaErrorSeq: Long = -1L
 
     private lateinit var rowKeepAlive: LinearLayout
     private lateinit var tvKeepAliveBadge: TextView
@@ -115,8 +126,14 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        OtaUpgradeManager.attachForegroundActivity(this)
         CoreManageService.addUiListener(stateListener)
         renderSnapshot(CoreManageService.buildSnapshot(this))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        maybeResumePendingManualOtaAfterPermission()
     }
 
     override fun onStop() {
@@ -125,6 +142,7 @@ class MainActivity : Activity() {
         if (wasRunning) {
             onDiagPausedByStop?.invoke()
         }
+        OtaUpgradeManager.detachForegroundActivity(this)
         CoreManageService.removeUiListener(stateListener)
         super.onStop()
     }
@@ -134,6 +152,10 @@ class MainActivity : Activity() {
         cancelNetworkDiagnostics()
         activeDiagDialog?.dismiss()
         activeDiagDialog = null
+        activeOtaDialog?.dismiss()
+        activeOtaDialog = null
+        pendingManualOtaRelease = null
+        waitingUnknownSourcesPermission = false
         activityScope.cancel()
         super.onDestroy()
     }
@@ -377,17 +399,30 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "请先绑定服务器后再检查更新", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
+            val currentSnap = CoreManageService.buildSnapshot(this)
+            if (currentSnap.otaPhase == OtaUpgradeManager.STATE_DOWNLOADING ||
+                currentSnap.otaPhase == OtaUpgradeManager.STATE_DOWNLOADED
+            ) {
+                val hint = currentSnap.otaMessage.ifBlank { "正在下载更新 (${currentSnap.otaProgress}%)..." }
+                Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (checkingUpdate) return@setOnClickListener
+
+            checkingUpdate = true
             tvVersionBadge.text = "检查中..."
             svc.checkForUpdateManually { hasUpdate, msg, release ->
-                tvVersionBadge.text = "检查更新"
+                checkingUpdate = false
+                if (isFinishing || isDestroyed) return@checkForUpdateManually
+                renderSnapshot(CoreManageService.buildSnapshot(this))
                 if (hasUpdate && release != null) {
                     val notes = release.optString("releaseNotes", "").ifBlank { "包含性能优化与稳定性修复" }
-                    AlertDialog.Builder(this)
+                    activeOtaDialog?.dismiss()
+                    activeOtaDialog = AlertDialog.Builder(this)
                         .setTitle(msg)
                         .setMessage(notes)
                         .setPositiveButton("立即更新") { _, _ ->
-                            svc.startManualOtaInstall(release)
-                            Toast.makeText(this, "已开始后台下载更新", Toast.LENGTH_SHORT).show()
+                            proceedManualOtaWithPermissionCheck(release)
                         }
                         .setNegativeButton("暂不更新", null)
                         .show()
@@ -462,10 +497,169 @@ class MainActivity : Activity() {
         // Health row 3: 4G/5G Cellular Proxy NIC
         applyPill(tvCellularBadge, snap.cellularReady, "已就绪", "未就绪")
 
-        // Health row 4: Agent Version
+        // Health row 4: Agent Version + live OTA progress/diagnostic status
+        renderVersionRow(snap)
+    }
+
+    private fun renderVersionRow(snap: CoreManageService.UiSnapshot) {
         val verName = DeviceInfoCollector.getAgentVersionName(this)
         val verCode = DeviceInfoCollector.getAgentVersionCode(this)
-        tvVersionDesc.text = "当前版本 v$verName ($verCode)"
+        val baseLine = "当前版本 v$verName ($verCode)"
+
+        when (snap.otaPhase) {
+            OtaUpgradeManager.STATE_WAITING_WIFI -> {
+                tvVersionDesc.text = "$baseLine\n${snap.otaMessage.ifBlank { "等待连接 Wi-Fi 后下载更新..." }}"
+                tvVersionDesc.setTextColor(Color.parseColor("#B45309"))
+                if (!checkingUpdate) {
+                    tvVersionBadge.text = "等待WiFi"
+                    tvVersionBadge.setBackgroundResource(R.drawable.pill_warn)
+                    tvVersionBadge.setTextColor(Color.parseColor("#B45309"))
+                }
+            }
+            OtaUpgradeManager.STATE_DOWNLOADING -> {
+                val pctLabel = if (snap.otaProgress > 0) "${snap.otaProgress}%" else "下载中"
+                tvVersionDesc.text = "$baseLine\n${snap.otaMessage.ifBlank { "正在下载更新 $pctLabel..." }}"
+                tvVersionDesc.setTextColor(Color.parseColor("#1677FF"))
+                if (!checkingUpdate) {
+                    tvVersionBadge.text = pctLabel
+                    tvVersionBadge.setBackgroundResource(R.drawable.pill_action)
+                    tvVersionBadge.setTextColor(Color.parseColor("#1677FF"))
+                }
+            }
+            OtaUpgradeManager.STATE_DOWNLOADED -> {
+                tvVersionDesc.text = "$baseLine\n${snap.otaMessage.ifBlank { "下载校验完成，准备安装..." }}"
+                tvVersionDesc.setTextColor(Color.parseColor("#1677FF"))
+                if (!checkingUpdate) {
+                    tvVersionBadge.text = "准备安装"
+                    tvVersionBadge.setBackgroundResource(R.drawable.pill_action)
+                    tvVersionBadge.setTextColor(Color.parseColor("#1677FF"))
+                }
+            }
+            OtaUpgradeManager.STATE_INSTALLING -> {
+                tvVersionDesc.text = "$baseLine\n${snap.otaMessage.ifBlank { "正在校验并调起安装..." }}"
+                tvVersionDesc.setTextColor(Color.parseColor("#1677FF"))
+                if (!checkingUpdate) {
+                    tvVersionBadge.text = "安装中"
+                    tvVersionBadge.setBackgroundResource(R.drawable.pill_action)
+                    tvVersionBadge.setTextColor(Color.parseColor("#1677FF"))
+                }
+            }
+            OtaUpgradeManager.STATE_INSTALLED -> {
+                awaitingManualOtaResult = false
+                tvVersionDesc.text = "$baseLine\n${snap.otaMessage.ifBlank { "更新安装成功" }}"
+                tvVersionDesc.setTextColor(Color.parseColor("#15803D"))
+                if (!checkingUpdate) {
+                    tvVersionBadge.text = "检查更新"
+                    tvVersionBadge.setBackgroundResource(R.drawable.pill_action)
+                    tvVersionBadge.setTextColor(Color.parseColor("#1677FF"))
+                }
+            }
+            OtaUpgradeManager.STATE_FAILED -> {
+                val errMsg = snap.otaMessage.ifBlank { "更新失败，请查看运维日志" }
+                tvVersionDesc.text = "$baseLine\n升级失败: $errMsg"
+                tvVersionDesc.setTextColor(Color.parseColor("#DC2626"))
+                if (!checkingUpdate) {
+                    tvVersionBadge.text = "重新检查"
+                    tvVersionBadge.setBackgroundResource(R.drawable.pill_warn)
+                    tvVersionBadge.setTextColor(Color.parseColor("#B45309"))
+                }
+                if (awaitingManualOtaResult && snap.otaUpdateSeq != lastShownOtaErrorSeq && !isFinishing && !isDestroyed) {
+                    awaitingManualOtaResult = false
+                    lastShownOtaErrorSeq = snap.otaUpdateSeq
+                    activeOtaDialog?.dismiss()
+                    activeOtaDialog = AlertDialog.Builder(this)
+                        .setTitle("客户端更新失败")
+                        .setMessage(errMsg)
+                        .setPositiveButton("我知道了", null)
+                        .show()
+                }
+            }
+            else -> {
+                tvVersionDesc.text = baseLine
+                tvVersionDesc.setTextColor(Color.parseColor("#6B7280"))
+                if (!checkingUpdate) {
+                    tvVersionBadge.text = "检查更新"
+                    tvVersionBadge.setBackgroundResource(R.drawable.pill_action)
+                    tvVersionBadge.setTextColor(Color.parseColor("#1677FF"))
+                }
+            }
+        }
+    }
+
+    private fun proceedManualOtaWithPermissionCheck(release: JSONObject) {
+        val isDo = EnterprisePolicyManager.isDeviceOwner(this)
+        val canInstall = try {
+            packageManager.canRequestPackageInstalls()
+        } catch (_: Exception) {
+            true
+        }
+        if (!isDo && !canInstall) {
+            pendingManualOtaRelease = release
+            activeOtaDialog?.dismiss()
+            activeOtaDialog = AlertDialog.Builder(this)
+                .setTitle("需要「安装未知应用」权限")
+                .setMessage(
+                    "Android 系统要求先允许 PhoneManager 安装未知来源应用，才能完成客户端自升级。\n\n" +
+                        "请点击「前往授权」开启「允许来自此来源的应用」，授权后返回本页将自动继续下载并安装。"
+                )
+                .setPositiveButton("前往授权") { _, _ ->
+                    waitingUnknownSourcesPermission = true
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        OemKeepAliveHelper.openAppDetails(this)
+                    }
+                }
+                .setNegativeButton("取消") { _, _ ->
+                    pendingManualOtaRelease = null
+                    waitingUnknownSourcesPermission = false
+                }
+                .setOnCancelListener {
+                    if (!waitingUnknownSourcesPermission) {
+                        pendingManualOtaRelease = null
+                    }
+                }
+                .show()
+            return
+        }
+        launchManualOta(release)
+    }
+
+    private fun maybeResumePendingManualOtaAfterPermission() {
+        if (!waitingUnknownSourcesPermission) return
+        val release = pendingManualOtaRelease ?: run {
+            waitingUnknownSourcesPermission = false
+            return
+        }
+        waitingUnknownSourcesPermission = false
+        val granted = EnterprisePolicyManager.isDeviceOwner(this) || try {
+            packageManager.canRequestPackageInstalls()
+        } catch (_: Exception) {
+            false
+        }
+        pendingManualOtaRelease = null
+        if (granted) {
+            Toast.makeText(this, "已获得安装权限，正在自动继续更新...", Toast.LENGTH_SHORT).show()
+            launchManualOta(release)
+        } else {
+            Toast.makeText(this, "未开启「允许安装未知应用」权限，已取消本次更新", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun launchManualOta(release: JSONObject) {
+        val svc = CoreManageService.getInstance()
+        if (svc == null) {
+            Toast.makeText(this, "后台托管服务未就绪，请稍后重试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        awaitingManualOtaResult = true
+        svc.startManualOtaInstall(release)
+        Toast.makeText(this, "已开始下载更新，请留意进度提示", Toast.LENGTH_SHORT).show()
+        renderSnapshot(CoreManageService.buildSnapshot(this))
     }
 
     private fun applyPill(view: TextView, ready: Boolean, okText: String, warnText: String) {
@@ -496,8 +690,15 @@ class MainActivity : Activity() {
             sb.append('\n')
         }
         sb.append("UUID: ").append(snap.deviceUuid).append('\n')
+        if (snap.groupName.isNotBlank()) {
+            sb.append("分组: ").append(snap.groupName).append('\n')
+        }
         sb.append("状态: ").append(snap.tunnelState)
         if (snap.statusDetail.isNotBlank()) sb.append(" · ").append(snap.statusDetail)
+        if (snap.otaPhase.isNotBlank()) {
+            sb.append("\nOTA: ").append(snap.otaPhase)
+            if (snap.otaMessage.isNotBlank()) sb.append(" · ").append(snap.otaMessage)
+        }
         sb.append("\n4G网卡: ").append(if (snap.cellularReady) "就绪" else "未就绪")
             .append(" | 企业模式: ").append(if (snap.enterpriseMode) "是" else "否")
             .append("\n\n--- 最近诊断日志 (${logs.size}) ---\n")

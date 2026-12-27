@@ -2,16 +2,24 @@ import {
   AndroidOutlined,
   ArrowUpOutlined,
   CheckCircleOutlined,
+  ClearOutlined,
   CloudDownloadOutlined,
+  CloudOutlined,
+  CloudUploadOutlined,
   CodeOutlined,
+  CopyOutlined,
   DeleteOutlined,
+  DownloadOutlined,
+  EditOutlined,
   GithubOutlined,
-  QrcodeOutlined,
+  LinkOutlined,
   RocketOutlined,
+  SafetyCertificateOutlined,
   SettingOutlined,
   SyncOutlined,
   ThunderboltOutlined,
   UploadOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
 import {
   DrawerForm,
@@ -24,6 +32,7 @@ import {
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
+  ProFormTextArea,
   ProTable,
 } from '@ant-design/pro-components';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
@@ -32,12 +41,15 @@ import {
   Alert,
   Badge,
   Button,
+  Checkbox,
   Col,
   Divider,
   Form,
+  Input,
   Modal,
   Popconfirm,
   Row,
+  Segmented,
   Select,
   Space,
   Tabs,
@@ -47,24 +59,32 @@ import {
   Upload,
   message,
 } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { listDevices } from '@/services/device';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
   activateApkRelease,
   approveOtaInstall,
+  cleanupOldApkReleases,
   deleteApkRelease,
+  getKeystoreInfo,
   getOtaAutomationConfig,
   getOtaDashboard,
+  getOtaStorageConfig,
   listApkReleases,
   listOtaTasks,
   promoteApkRelease,
   pushOtaUpgrade,
+  resignApkRelease,
+  syncApkReleaseToCloud,
   syncGithubRelease,
+  updateApkRelease,
   updateOtaAutomationConfig,
   uploadApkRelease,
 } from '@/services/ota';
-import { formatBytes, formatRelativeTime, formatTime } from '@/utils/format';
+import { copyText, formatBytes, formatRelativeTime, formatTime } from '@/utils/format';
+import EnterpriseSignAndCloudBar, { DEFAULT_STORAGE_CFG } from './EnterpriseSignAndCloudBar';
+import GitHubReleasePickerModal from './GitHubReleasePickerModal';
 import SourceBuildTab from './SourceBuildTab';
 
 const PHASE_MAP: Record<string, { text: string; color: string }> = {
@@ -101,55 +121,105 @@ const DEFAULT_AUTO_CFG: API.OtaAutomationConfig = {
   maxConsecutiveFailures: 3,
 };
 
+type PackageScopeFilter = 'all' | 'agent' | 'third_party';
+
 const OtaReleasesPage: React.FC = () => {
   const access = useAccess();
   const relActionRef = useRef<ActionType>();
   const taskActionRef = useRef<ActionType>();
 
+  const [metaLoading, setMetaLoading] = useState(false);
   const [dashboard, setDashboard] = useState<API.OtaDashboard | null>(null);
   const [autoCfg, setAutoCfg] = useState<API.OtaAutomationConfig>(DEFAULT_AUTO_CFG);
+  const [keystore, setKeystore] = useState<API.KeystoreInfo | null>(null);
+  const [storageCfg, setStorageCfg] = useState<API.OtaStorageConfig>(DEFAULT_STORAGE_CFG);
+  const [externalKeystoreOpen, setExternalKeystoreOpen] = useState<boolean | undefined>(undefined);
+
   const [autoDrawerOpen, setAutoDrawerOpen] = useState(false);
   const [quickSyncing, setQuickSyncing] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
   const [devices, setDevices] = useState<API.Device[]>([]);
   const [selectedTaskIds, setSelectedTaskIds] = useState<number[]>([]);
 
+  // 版本筛选状态
+  const [packageScope, setPackageScope] = useState<PackageScopeFilter>('all');
+  const [channelFilter, setChannelFilter] = useState<string>('');
+  const [keyword, setKeyword] = useState<string>('');
+
+  // 行级操作 Loading
+  const [resigningId, setResigningId] = useState<number | null>(null);
+  const [cloudSyncingId, setCloudSyncingId] = useState<number | null>(null);
+
+  // 上传本地 APK 弹窗
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadChannel, setUploadChannel] = useState('stable');
+  const [uploadAutoResign, setUploadAutoResign] = useState(true);
+  const [uploadExternalUrl, setUploadExternalUrl] = useState('');
   const [uploadNotes, setUploadNotes] = useState('');
   const [uploading, setUploading] = useState(false);
 
-  const [githubOpen, setGithubOpen] = useState(false);
+  // 编辑版本元数据与外链弹窗
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editingRelease, setEditingRelease] = useState<API.ApkRelease | null>(null);
+  const [editLoadingId, setEditLoadingId] = useState<number | null>(null);
 
+  // 清理历史旧包弹窗
+  const [cleanupOpen, setCleanupOpen] = useState(false);
+
+  // 推送升级弹窗
   const [pushOpen, setPushOpen] = useState(false);
   const [pushForm] = Form.useForm();
   const [pushTargetRelease, setPushTargetRelease] = useState<API.ApkRelease | null>(null);
   const [dryRunResult, setDryRunResult] = useState<any>(null);
   const [pushing, setPushing] = useState(false);
 
-  const loadMeta = async () => {
-    const [dash, cfg, grps, devs] = await Promise.all([
-      getOtaDashboard().catch(() => null),
-      getOtaAutomationConfig().catch(() => null),
-      listDeviceGroups().catch(() => []),
-      listDevices({ page: 1, pageSize: 200 }).catch(() => ({ list: [], total: 0 })),
-    ]);
-    setDashboard(dash);
-    if (cfg) {
-      setAutoCfg({ ...DEFAULT_AUTO_CFG, ...cfg });
+  const loadMeta = useCallback(async () => {
+    setMetaLoading(true);
+    try {
+      const [dash, cfg, ks, stg, grps, devs] = await Promise.all([
+        getOtaDashboard().catch(() => null),
+        getOtaAutomationConfig().catch(() => null),
+        getKeystoreInfo().catch(() => null),
+        getOtaStorageConfig().catch(() => null),
+        listDeviceGroups().catch(() => []),
+        listDevices({ page: 1, pageSize: 200 }).catch(() => ({ list: [], total: 0 })),
+      ]);
+      setDashboard(dash);
+      if (cfg) {
+        setAutoCfg({ ...DEFAULT_AUTO_CFG, ...cfg });
+      }
+      if (ks) {
+        setKeystore(ks);
+      }
+      if (stg) {
+        setStorageCfg({ ...DEFAULT_STORAGE_CFG, ...stg });
+      }
+      setGroups(Array.isArray(grps) ? grps : []);
+      setDevices(Array.isArray(devs) ? devs : devs?.list || []);
+    } finally {
+      setMetaLoading(false);
     }
-    setGroups(Array.isArray(grps) ? grps : []);
-    setDevices(Array.isArray(devs) ? devs : devs?.list || []);
-  };
+  }, []);
 
   useEffect(() => {
     loadMeta();
-  }, []);
+  }, [loadMeta]);
 
-  const activeStable = (dashboard?.activeReleases || []).find((r) => r.channel === 'stable');
-  const activeBeta = (dashboard?.activeReleases || []).find((r) => r.channel === 'beta');
+  const activeStable = (dashboard?.activeReleases || []).find(
+    (r) => r.channel === 'stable' && r.isAgentPackage !== false,
+  );
+  const activeBeta = (dashboard?.activeReleases || []).find(
+    (r) => r.channel === 'beta' && r.isAgentPackage !== false,
+  );
+
+  const isSignatureMatched = (r: API.ApkRelease): boolean => {
+    if (typeof r.signatureMatched === 'boolean') return r.signatureMatched;
+    if (!keystore?.signatureChecksum || !r.signatureChecksum) return false;
+    return r.signatureChecksum === keystore.signatureChecksum;
+  };
 
   const handleQuickSyncGitHub = async () => {
     setQuickSyncing(true);
@@ -160,11 +230,11 @@ const OtaReleasesPage: React.FC = () => {
       if (res?.status === 'no_release') {
         message.info(res.message || 'GitHub 仓库当前暂无已发布的 Release');
       } else {
-        message.success('已检查并同步 GitHub Release 最新版本！');
+        message.success('已检查并同步 GitHub Release 最新版本（自动完成企业重签与云端加速同步）！');
       }
       relActionRef.current?.reload();
       taskActionRef.current?.reload();
-      loadMeta();
+      await loadMeta();
     } finally {
       setQuickSyncing(false);
     }
@@ -174,7 +244,9 @@ const OtaReleasesPage: React.FC = () => {
     try {
       const fresh = await getOtaAutomationConfig();
       if (fresh) setAutoCfg({ ...DEFAULT_AUTO_CFG, ...fresh, githubToken: '' });
-    } catch {}
+    } catch {
+      // keep existing state
+    }
     setAutoDrawerOpen(true);
   };
 
@@ -185,15 +257,66 @@ const OtaReleasesPage: React.FC = () => {
     }
     setUploading(true);
     try {
-      await uploadApkRelease(uploadFile, uploadChannel, uploadNotes);
-      message.success('APK 版本上传并解析成功');
+      await uploadApkRelease(uploadFile, uploadChannel, uploadNotes, {
+        autoResign: uploadAutoResign,
+        externalDownloadUrl: uploadExternalUrl.trim() || undefined,
+      });
+      message.success(
+        uploadAutoResign
+          ? 'APK 上传、解析并已完成企业统一重签名！'
+          : 'APK 上传并解析成功（已保留原包签名）',
+      );
       setUploadOpen(false);
       setUploadFile(null);
       setUploadNotes('');
+      setUploadExternalUrl('');
+      setUploadAutoResign(true);
       relActionRef.current?.reload();
-      loadMeta();
+      await loadMeta();
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleOpenEditRelease = async (row: API.ApkRelease) => {
+    setEditLoadingId(row.id);
+    let latest = row;
+    try {
+      const freshList = await listApkReleases();
+      if (Array.isArray(freshList)) {
+        const hit = freshList.find((item) => item.id === row.id);
+        if (hit) latest = hit;
+      }
+    } catch {
+      // fallback to row
+    } finally {
+      setEditLoadingId(null);
+    }
+    setEditingRelease(latest);
+    setEditModalOpen(true);
+  };
+
+  const handleResignSingle = async (r: API.ApkRelease) => {
+    setResigningId(r.id);
+    try {
+      await resignApkRelease(r.id);
+      message.success(`v${r.versionName} 已使用企业密钥完成 v1+v2+v3 统一重签名`);
+      relActionRef.current?.reload();
+      await loadMeta();
+    } finally {
+      setResigningId(null);
+    }
+  };
+
+  const handleSyncToCloudSingle = async (r: API.ApkRelease) => {
+    setCloudSyncingId(r.id);
+    try {
+      await syncApkReleaseToCloud(r.id);
+      message.success(`v${r.versionName} 已上传并同步至云存储加速分发`);
+      relActionRef.current?.reload();
+      await loadMeta();
+    } finally {
+      setCloudSyncingId(null);
     }
   };
 
@@ -231,7 +354,7 @@ const OtaReleasesPage: React.FC = () => {
         );
         setPushOpen(false);
         taskActionRef.current?.reload();
-        loadMeta();
+        await loadMeta();
       }
     } finally {
       setPushing(false);
@@ -250,27 +373,45 @@ const OtaReleasesPage: React.FC = () => {
 
   const releaseColumns: ProColumns<API.ApkRelease>[] = [
     {
-      title: '版本号',
+      title: '版本与包名',
       dataIndex: 'versionName',
-      width: 155,
+      width: 230,
       fixed: 'left',
-      render: (_, r) => (
-        <Space size={4} wrap>
-          <b>v{r.versionName}</b>
-          <Tag className="pm-mono pm-nowrap-code" style={{ marginInlineEnd: 0 }}>
-            ({r.versionCode})
-          </Tag>
-        </Space>
-      ),
+      render: (_, r) => {
+        const isAgent = r.isAgentPackage !== false;
+        return (
+          <div>
+            <Space size={4} wrap>
+              <b>v{r.versionName}</b>
+              <Tag className="pm-mono pm-nowrap-code" style={{ marginInlineEnd: 0 }}>
+                ({r.versionCode})
+              </Tag>
+              <Tag color={isAgent ? 'blue' : 'cyan'} style={{ marginInlineEnd: 0 }}>
+                {isAgent ? 'Agent 主包' : '业务 APK'}
+              </Tag>
+            </Space>
+            <Typography.Text
+              type="secondary"
+              className="pm-mono"
+              style={{ fontSize: 11, display: 'block', marginTop: 2, maxWidth: 210 }}
+              ellipsis={{ tooltip: r.packageName }}
+            >
+              {r.packageName}
+            </Typography.Text>
+          </div>
+        );
+      },
     },
     {
       title: '通道 / 生效态',
-      width: 155,
+      width: 145,
       render: (_, r) => (
-        <Space size={4}>
-          <Tag color={r.channel === 'stable' ? 'blue' : 'orange'}>{r.channel}</Tag>
+        <Space size={4} wrap>
+          <Tag color={r.channel === 'stable' ? 'blue' : 'orange'} style={{ marginInlineEnd: 0 }}>
+            {r.channel}
+          </Tag>
           {r.isActive && (
-            <Tag color="green" icon={<CheckCircleOutlined />}>
+            <Tag color="green" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
               当前生效
             </Tag>
           )}
@@ -278,9 +419,228 @@ const OtaReleasesPage: React.FC = () => {
       ),
     },
     {
+      title: '企业签名状态',
+      dataIndex: 'signatureChecksum',
+      width: 205,
+      render: (_, r) => {
+        const matched = isSignatureMatched(r);
+        const isAgent = r.isAgentPackage !== false;
+
+        if (matched) {
+          return (
+            <Space size={4} wrap>
+              <Tooltip
+                title={
+                  <div>
+                    <div>企业统一签名校验一致</div>
+                    <div className="pm-mono" style={{ fontSize: 11, marginTop: 2 }}>
+                      SIGNATURE_CHECKSUM: {r.signatureChecksum || keystore?.signatureChecksum || '-'}
+                    </div>
+                  </div>
+                }
+              >
+                <Tag color="success" icon={<SafetyCertificateOutlined />} style={{ marginInlineEnd: 0 }}>
+                  签名一致
+                </Tag>
+              </Tooltip>
+              {r.signedByServer && (
+                <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                  已重签
+                </Tag>
+              )}
+              {r.signatureChecksum && (
+                <Tooltip title="复制 SIGNATURE_CHECKSUM">
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ paddingInline: 2 }}
+                    icon={<CopyOutlined />}
+                    onClick={() => copyText(r.signatureChecksum!, '已复制 SIGNATURE_CHECKSUM')}
+                  />
+                </Tooltip>
+              )}
+            </Space>
+          );
+        }
+
+        if (!isAgent) {
+          return (
+            <Space size={4} wrap>
+              <Tooltip
+                title={
+                  r.signatureChecksum
+                    ? `原包签名指纹: ${r.signatureChecksum}`
+                    : '保留第三方业务 APK 原厂签名'
+                }
+              >
+                <Tag style={{ marginInlineEnd: 0 }}>原厂签名</Tag>
+              </Tooltip>
+              {access.canPushOta && (
+                <Popconfirm
+                  title="确认使用企业密钥重签名该第三方业务 APK？"
+                  description="仅当您确认该业务包不需要保留原厂签名校验时再执行重签。"
+                  onConfirm={() => handleResignSingle(r)}
+                >
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ paddingInline: 2 }}
+                    loading={resigningId === r.id}
+                  >
+                    重签
+                  </Button>
+                </Popconfirm>
+              )}
+            </Space>
+          );
+        }
+
+        return (
+          <Space size={4} wrap>
+            <Tooltip
+              title={
+                r.signatureChecksum
+                  ? `包内指纹 (${r.signatureChecksum}) 与当前托管企业密钥不一致，覆盖安装会报签名冲突`
+                  : '缺少企业签名指纹或与托管密钥不一致，建议立即重签'
+              }
+            >
+              <Tag color="error" icon={<WarningOutlined />} style={{ marginInlineEnd: 0 }}>
+                签名不一致
+              </Tag>
+            </Tooltip>
+            {access.canPushOta && (
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 2 }}
+                icon={<SyncOutlined />}
+                loading={resigningId === r.id}
+                onClick={() => handleResignSingle(r)}
+              >
+                一键重签
+              </Button>
+            )}
+          </Space>
+        );
+      },
+    },
+    {
+      title: '云存储加速状态',
+      dataIndex: 'cloudSyncStatus',
+      width: 225,
+      render: (_, r) => {
+        const status = r.cloudSyncStatus || (r.externalDownloadUrl ? 'custom_url' : 'local');
+        const effectiveUrl = r.effectiveDownloadUrl || r.externalDownloadUrl || r.localDownloadUrl;
+
+        if (r.externalDownloadUrl || status === 'custom_url') {
+          return (
+            <Space size={4} wrap>
+              <Tooltip title={`自定义外链: ${r.externalDownloadUrl || effectiveUrl}`}>
+                <Tag color="purple" icon={<LinkOutlined />} style={{ marginInlineEnd: 0 }}>
+                  自定义外链
+                </Tag>
+              </Tooltip>
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 2 }}
+                icon={<CopyOutlined />}
+                onClick={() =>
+                  copyText(r.externalDownloadUrl || effectiveUrl || '', '已复制外部下载链接')
+                }
+              >
+                复制链接
+              </Button>
+            </Space>
+          );
+        }
+
+        if (status === 'synced') {
+          return (
+            <Space size={4} wrap>
+              <Tooltip
+                title={
+                  <div>
+                    <div>已同步至 OSS/R2 云存储加速</div>
+                    {r.cloudObjectKey && <div className="pm-mono">Key: {r.cloudObjectKey}</div>}
+                    {r.cloudSyncedAt && <div>同步于: {formatTime(r.cloudSyncedAt)}</div>}
+                  </div>
+                }
+              >
+                <Tag color="green" icon={<CloudOutlined />} style={{ marginInlineEnd: 0 }}>
+                  已同步 OSS/R2
+                </Tag>
+              </Tooltip>
+              {effectiveUrl && (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 2 }}
+                  icon={<CopyOutlined />}
+                  onClick={() => copyText(effectiveUrl, '已复制云端加速下载链接')}
+                >
+                  复制链接
+                </Button>
+              )}
+            </Space>
+          );
+        }
+
+        if (status === 'uploading') {
+          return (
+            <Tag color="processing" icon={<SyncOutlined spin />}>
+              正在上传云端...
+            </Tag>
+          );
+        }
+
+        if (status === 'failed') {
+          return (
+            <Space size={4} wrap>
+              <Tooltip title={r.cloudSyncError || '上传云存储失败'}>
+                <Tag color="error" style={{ marginInlineEnd: 0 }}>
+                  推云失败
+                </Tag>
+              </Tooltip>
+              {access.canPushOta && (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 2 }}
+                  icon={<CloudUploadOutlined />}
+                  loading={cloudSyncingId === r.id}
+                  onClick={() => handleSyncToCloudSingle(r)}
+                >
+                  重试推云
+                </Button>
+              )}
+            </Space>
+          );
+        }
+
+        return (
+          <Space size={4} wrap>
+            <Tag style={{ marginInlineEnd: 0 }}>本地直连</Tag>
+            {access.canPushOta && storageCfg.enabled && (
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 2 }}
+                icon={<CloudUploadOutlined />}
+                loading={cloudSyncingId === r.id}
+                onClick={() => handleSyncToCloudSingle(r)}
+              >
+                一键推云
+              </Button>
+            )}
+          </Space>
+        );
+      },
+    },
+    {
       title: '来源',
       dataIndex: 'source',
-      width: 145,
+      width: 120,
       render: (_, r) =>
         r.source === 'source_build' ? (
           <Tooltip
@@ -290,64 +650,65 @@ const OtaReleasesPage: React.FC = () => {
                 : '后台源码自动构建'
             }
           >
-            <Space size={4} wrap>
-              <Tag icon={<CodeOutlined />} color="purple" style={{ marginInlineEnd: 0 }}>
-                源码构建
-              </Tag>
-              {r.sourceCommit && (
-                <Typography.Text code className="pm-mono pm-nowrap-code" style={{ fontSize: 11 }}>
-                  {r.sourceCommit.slice(0, 7)}
-                </Typography.Text>
-              )}
-            </Space>
+            <Tag icon={<CodeOutlined />} color="purple" style={{ marginInlineEnd: 0 }}>
+              源码构建
+            </Tag>
           </Tooltip>
         ) : r.source === 'github' ? (
-          <Tag icon={<GithubOutlined />} color="geekblue">
+          <Tag icon={<GithubOutlined />} color="geekblue" style={{ marginInlineEnd: 0 }}>
             GitHub
           </Tag>
         ) : (
-          <Tag>上传</Tag>
+          <Tag style={{ marginInlineEnd: 0 }}>本地上传</Tag>
         ),
     },
     {
-      title: '企业扫码签名',
-      dataIndex: 'signatureChecksum',
-      width: 135,
-      render: (_, r) =>
-        r.signatureChecksum ? (
-          <Tooltip title={`SIGNATURE_CHECKSUM: ${r.signatureChecksum}`}>
-            <Typography.Text copyable={{ text: r.signatureChecksum }}>
-              <Tag color="purple" icon={<QrcodeOutlined />}>
-                扫码就绪
-              </Tag>
+      title: '体积 / SHA-256',
+      dataIndex: 'sha256',
+      width: 175,
+      render: (_, r) => (
+        <div style={{ fontSize: 12 }}>
+          <div>{formatBytes(r.fileSize)}</div>
+          <Tooltip
+            title={
+              <div>
+                <div>当前 SHA-256: {r.sha256 || '-'}</div>
+                {r.upstreamSha256 && (
+                  <div style={{ marginTop: 4 }}>上游原始 SHA-256: {r.upstreamSha256}</div>
+                )}
+              </div>
+            }
+          >
+            <Typography.Text
+              copyable={{ text: r.sha256 }}
+              code
+              className="pm-nowrap-code"
+              style={{ fontSize: 11 }}
+            >
+              {(r.sha256 || '').slice(0, 10)}...
             </Typography.Text>
           </Tooltip>
-        ) : (
-          <Tag>未附带</Tag>
-        ),
-    },
-    { title: '体积', dataIndex: 'fileSize', width: 95, render: (_, r) => formatBytes(r.fileSize) },
-    {
-      title: 'SHA-256',
-      dataIndex: 'sha256',
-      width: 165,
-      render: (_, r) => (
-        <Typography.Text copyable={{ text: r.sha256 }} code className="pm-nowrap-code">
-          {(r.sha256 || '').slice(0, 12)}...
-        </Typography.Text>
+        </div>
       ),
     },
-    { title: '更新说明', dataIndex: 'releaseNotes', width: 200, ellipsis: true },
-    { title: '发布时间', dataIndex: 'createdAt', width: 165, render: (_, r) => formatTime(r.createdAt) },
+    { title: '更新说明', dataIndex: 'releaseNotes', width: 185, ellipsis: true },
+    { title: '发布时间', dataIndex: 'createdAt', width: 155, render: (_, r) => formatTime(r.createdAt) },
     {
       title: '操作',
       valueType: 'option',
-      width: 285,
+      width: 315,
       fixed: 'right',
       render: (_, r) => [
         access.canPushOta && (
-          <Button key="push" type="link" size="small" icon={<RocketOutlined />} onClick={() => openPushModal(r)}>
-            推送升级
+          <Button
+            key="push"
+            type="link"
+            size="small"
+            style={{ paddingInline: 3 }}
+            icon={<RocketOutlined />}
+            onClick={() => openPushModal(r)}
+          >
+            推送
           </Button>
         ),
         access.canPushOta && r.channel === 'beta' && r.isAgentPackage !== false && (
@@ -371,11 +732,11 @@ const OtaReleasesPage: React.FC = () => {
               );
               relActionRef.current?.reload();
               taskActionRef.current?.reload();
-              loadMeta();
+              await loadMeta();
             }}
           >
-            <Button type="link" size="small" icon={<ArrowUpOutlined />}>
-              晋升正式版
+            <Button type="link" size="small" style={{ paddingInline: 3 }} icon={<ArrowUpOutlined />}>
+              晋升
             </Button>
           </Popconfirm>
         ),
@@ -384,29 +745,77 @@ const OtaReleasesPage: React.FC = () => {
             key="act"
             type="link"
             size="small"
+            style={{ paddingInline: 3 }}
             onClick={async () => {
               await activateApkRelease(r.id);
               message.success(`已将 v${r.versionName} 设为 ${r.channel} 通道生效版本`);
               relActionRef.current?.reload();
               taskActionRef.current?.reload();
-              loadMeta();
+              await loadMeta();
             }}
           >
-            设为生效
+            生效
           </Button>
+        ),
+        <Tooltip key="dl" title="下载当前重签名后的 APK 文件">
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 3 }}
+            icon={<DownloadOutlined />}
+            href={r.localDownloadUrl || `/api/v1/agent/apk-download/${r.id}`}
+            target="_blank"
+          >
+            下载
+          </Button>
+        </Tooltip>,
+        access.canPushOta && (
+          <Button
+            key="edit"
+            type="link"
+            size="small"
+            style={{ paddingInline: 3 }}
+            icon={<EditOutlined />}
+            loading={editLoadingId === r.id}
+            onClick={() => handleOpenEditRelease(r)}
+          >
+            编辑
+          </Button>
+        ),
+        access.canPushOta && (
+          <Popconfirm
+            key="resign"
+            title={`确认使用当前企业密钥重新签名 v${r.versionName}？`}
+            description="重签将重新生成 v1+v2+v3 签名并刷新 SHA-256；若已同步云存储将自动重新上传。"
+            onConfirm={() => handleResignSingle(r)}
+          >
+            <Button
+              type="link"
+              size="small"
+              style={{ paddingInline: 3 }}
+              loading={resigningId === r.id}
+            >
+              重签
+            </Button>
+          </Popconfirm>
         ),
         access.canPushOta && (
           <Popconfirm
             key="del"
             title="确认删除该 APK 版本？"
+            description={
+              storageCfg.deleteRemoteOnReleaseDelete && r.cloudSyncStatus === 'synced'
+                ? '将同步删除本地文件及云存储中的对应对象。'
+                : '将从版本库移除该记录并清理本地磁盘文件。'
+            }
             onConfirm={async () => {
               await deleteApkRelease(r.id);
-              message.success('已删除');
+              message.success('已删除 APK 版本');
               relActionRef.current?.reload();
-              loadMeta();
+              await loadMeta();
             }}
           >
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+            <Button type="link" size="small" danger style={{ paddingInline: 3 }} icon={<DeleteOutlined />}>
               删除
             </Button>
           </Popconfirm>
@@ -437,7 +846,7 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: '当前阶段',
       dataIndex: 'phase',
-      width: 140,
+      width: 145,
       render: (_, r) => {
         const st = PHASE_MAP[r.phase] || { text: r.phase || '-', color: 'default' };
         return (
@@ -448,26 +857,49 @@ const OtaReleasesPage: React.FC = () => {
         );
       },
     },
-    { title: '错误信息', dataIndex: 'errorMessage', width: 220, ellipsis: true },
+    { title: '错误信息', dataIndex: 'errorMessage', width: 240, ellipsis: true },
     { title: '创建时间', dataIndex: 'createdAt', width: 165, render: (_, r) => formatTime(r.createdAt) },
   ];
 
   return (
     <PageContainer
-      title="OTA 版本库与 GitHub 全自动升级中心"
-      subTitle="开箱直连 GitHub Releases 自动同步 APK 与 SIGNATURE_CHECKSUM，支持已配手机全自动免流 OTA 升级及 3 次失败自动熔断保护"
+      title="APK 版本管理与企业统一分发工作台"
+      subTitle="内置纯 Go 企业统一重签名引擎与 OSS/Cloudflare R2 云存储加速，支持 GitHub 历史选版拉取、多通道灰度推送与云端故障本地自动兜底"
       extra={[
         <Button
+          key="dl-local"
+          icon={<DownloadOutlined />}
+          href="/api/v1/agent/download-latest?source=local"
+          target="_blank"
+        >
+          内网直下最新 APK
+        </Button>,
+        <Button
           key="dl-latest"
+          type="primary"
+          ghost
           icon={<AndroidOutlined />}
           href="/api/v1/agent/download-latest"
           target="_blank"
         >
-          直接下载最新生效 APK
+          下载最新生效 APK
         </Button>,
       ]}
     >
-      {/* 顶部：GitHub 自动同步与全网自动升级策略总控栏 */}
+      {/* 一、顶部双核心卡片：企业统一签名密钥中心 + OSS / Cloudflare R2 云存储加速 */}
+      <EnterpriseSignAndCloudBar
+        keystore={keystore}
+        storageCfg={storageCfg}
+        loading={metaLoading}
+        onRefresh={loadMeta}
+        onAfterResign={() => {
+          relActionRef.current?.reload();
+        }}
+        externalKeystoreOpen={externalKeystoreOpen}
+        onExternalKeystoreOpenChange={setExternalKeystoreOpen}
+      />
+
+      {/* 二、GitHub 自动同步与重签名策略总控栏 */}
       <ProCard
         bordered
         style={{
@@ -479,44 +911,44 @@ const OtaReleasesPage: React.FC = () => {
         title={
           <Space wrap size={8}>
             <GithubOutlined style={{ fontSize: 18 }} />
-            <span style={{ fontWeight: 600 }}>GitHub 自动同步与全网自动升级策略</span>
-            <Tag color="geekblue" className="pm-mono">
+            <span style={{ fontWeight: 600 }}>GitHub 自动同步与重签名分发策略</span>
+            <Tag color="geekblue" className="pm-mono" style={{ marginInlineEnd: 0 }}>
               {autoCfg.githubRepo || 'PikachuCN/PhoneManagerV2'}
+            </Tag>
+            <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+              拉取自动企业重签{storageCfg.enabled && storageCfg.autoUploadOnImport ? ' + 自动推云' : ''}
             </Tag>
           </Space>
         }
         extra={
           <Space wrap>
             {access.canPushOta && (
-              <Button
-                icon={<SyncOutlined />}
-                loading={quickSyncing}
-                onClick={handleQuickSyncGitHub}
-              >
-                立即检查并同步 GitHub
+              <Button icon={<CloudDownloadOutlined />} onClick={() => setPickerOpen(true)}>
+                浏览历史选版拉取
               </Button>
             )}
             {access.canPushOta && (
-              <Button
-                type="primary"
-                icon={<SettingOutlined />}
-                onClick={handleOpenAutoDrawer}
-              >
-                配置自动同步与升级策略
+              <Button icon={<SyncOutlined />} loading={quickSyncing} onClick={handleQuickSyncGitHub}>
+                立即检查最新版
+              </Button>
+            )}
+            {access.canPushOta && (
+              <Button type="primary" icon={<SettingOutlined />} onClick={handleOpenAutoDrawer}>
+                自动同步与升级策略
               </Button>
             )}
           </Space>
         }
       >
-        <Row gutter={[16, 12]} align="middle">
+        <Row gutter={[16, 10]} align="middle">
           <Col xs={24} md={8}>
             <Space size={8} wrap>
               <Badge status={autoCfg.autoSyncEnabled ? 'processing' : 'default'} />
               <span>
-                定时轮询同步:{' '}
+                定时轮询:{' '}
                 <b>
                   {autoCfg.autoSyncEnabled
-                    ? `已开启 (每 ${autoCfg.syncIntervalMinutes || 30} 分钟)`
+                    ? `每 ${autoCfg.syncIntervalMinutes || 30} 分钟`
                     : '已关闭'}
                 </b>
               </span>
@@ -527,8 +959,7 @@ const OtaReleasesPage: React.FC = () => {
             <Space size={8} wrap>
               <Badge status={autoCfg.autoUpgradeEnabled ? 'success' : 'default'} />
               <span>
-                已配手机自动升级:{' '}
-                <b>{autoCfg.autoUpgradeEnabled ? '已开启' : '仅手动推送'}</b>
+                全网自动升级: <b>{autoCfg.autoUpgradeEnabled ? '已开启' : '仅手动推送'}</b>
               </span>
               {autoCfg.autoUpgradeEnabled && (
                 <>
@@ -538,7 +969,7 @@ const OtaReleasesPage: React.FC = () => {
                   <Tag color={autoCfg.autoUpgradeAllowMetered ? 'orange' : 'cyan'}>
                     {autoCfg.autoUpgradeAllowMetered ? '含4G流量' : '仅WiFi免流'}
                   </Tag>
-                  <Tag>连败 {autoCfg.maxConsecutiveFailures || 3} 次熔断切 manual</Tag>
+                  <Tag>连败 {autoCfg.maxConsecutiveFailures || 3} 次熔断</Tag>
                 </>
               )}
             </Space>
@@ -554,7 +985,7 @@ const OtaReleasesPage: React.FC = () => {
                   <span>{formatRelativeTime(autoCfg.lastSyncAt)}</span>
                 </>
               ) : (
-                <Typography.Text type="secondary">等待首次自动检查</Typography.Text>
+                <Typography.Text type="secondary">等待首次检查</Typography.Text>
               )}
               {autoCfg.lastSyncMessage && (
                 <div style={{ color: '#64748b', marginTop: 2 }}>{autoCfg.lastSyncMessage}</div>
@@ -564,24 +995,36 @@ const OtaReleasesPage: React.FC = () => {
         </Row>
       </ProCard>
 
+      {/* 三、通道生效概览与版本分布 */}
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={24} md={8}>
           <ProCard bordered title="Stable 稳定通道生效版" style={{ height: '100%' }}>
             {activeStable ? (
               <div>
-                <Space wrap>
+                <Space wrap size={6}>
                   <Typography.Title level={4} style={{ margin: 0 }}>
                     v{activeStable.versionName}
                   </Typography.Title>
                   <Tag color="green">Code {activeStable.versionCode}</Tag>
-                  {activeStable.signatureChecksum && <Tag color="purple">企业扫码就绪</Tag>}
+                  {isSignatureMatched(activeStable) ? (
+                    <Tag color="purple" icon={<SafetyCertificateOutlined />}>
+                      企业签名一致
+                    </Tag>
+                  ) : (
+                    <Tag color="warning">签名待重签</Tag>
+                  )}
+                  {activeStable.cloudSyncStatus === 'synced' && (
+                    <Tag color="cyan" icon={<CloudOutlined />}>
+                      云加速
+                    </Tag>
+                  )}
                 </Space>
                 <div style={{ marginTop: 6, fontSize: 12, color: '#64748b' }}>
                   体积: {formatBytes(activeStable.fileSize)} · 待升级设备: {dashboard?.outdatedDevices ?? 0} 台
                 </div>
               </div>
             ) : (
-              <Typography.Text type="secondary">尚未设置生效版本</Typography.Text>
+              <Typography.Text type="secondary">尚未设置 Stable 生效版本</Typography.Text>
             )}
           </ProCard>
         </Col>
@@ -589,18 +1032,23 @@ const OtaReleasesPage: React.FC = () => {
           <ProCard bordered title="Beta 灰度通道生效版" style={{ height: '100%' }}>
             {activeBeta ? (
               <div>
-                <Space wrap>
+                <Space wrap size={6}>
                   <Typography.Title level={4} style={{ margin: 0 }}>
                     v{activeBeta.versionName}
                   </Typography.Title>
                   <Tag color="orange">Code {activeBeta.versionCode}</Tag>
+                  {activeBeta.cloudSyncStatus === 'synced' && (
+                    <Tag color="cyan" icon={<CloudOutlined />}>
+                      云加速
+                    </Tag>
+                  )}
                 </Space>
                 <div style={{ marginTop: 6, fontSize: 12, color: '#64748b' }}>
                   体积: {formatBytes(activeBeta.fileSize)} · 已下载待确认: {dashboard?.downloadedTasks ?? 0} 台
                 </div>
               </div>
             ) : (
-              <Typography.Text type="secondary">尚未设置 Beta 版本</Typography.Text>
+              <Typography.Text type="secondary">尚未设置 Beta 灰度版本</Typography.Text>
             )}
           </ProCard>
         </Col>
@@ -621,36 +1069,118 @@ const OtaReleasesPage: React.FC = () => {
         </Col>
       </Row>
 
+      {/* 四、主工作区 Tabs：APK 版本管理 / 升级推送任务记录 / 高级：源码自动编译 */}
       <Tabs
         type="card"
         items={[
           {
             key: 'releases',
-            label: 'APK 版本库',
+            label: 'APK 版本管理',
             children: (
               <ProTable<API.ApkRelease>
                 actionRef={relActionRef}
                 rowKey="id"
                 search={false}
-                scroll={{ x: 1520 }}
+                scroll={{ x: 1680 }}
+                params={{ packageScope, channel: channelFilter, keyword }}
+                headerTitle={
+                  <Space wrap size={10}>
+                    <Segmented
+                      value={packageScope}
+                      onChange={(val) => setPackageScope(val as PackageScopeFilter)}
+                      options={[
+                        { label: '全部安装包', value: 'all' },
+                        { label: 'Agent 客户端主包', value: 'agent' },
+                        { label: '第三方业务 APK', value: 'third_party' },
+                      ]}
+                    />
+                    <Select
+                      allowClear
+                      placeholder="全部通道"
+                      style={{ width: 125 }}
+                      value={channelFilter || undefined}
+                      onChange={(v) => setChannelFilter(v || '')}
+                      options={[
+                        { label: 'stable 正式', value: 'stable' },
+                        { label: 'beta 灰度', value: 'beta' },
+                      ]}
+                    />
+                    <Input.Search
+                      allowClear
+                      placeholder="搜索包名 / 版本号 / 说明"
+                      style={{ width: 220 }}
+                      onSearch={(val) => setKeyword(val.trim())}
+                      onChange={(e) => {
+                        if (!e.target.value) setKeyword('');
+                      }}
+                    />
+                  </Space>
+                }
                 toolBarRender={() => [
                   access.canPushOta && (
-                    <Button key="github" icon={<GithubOutlined />} onClick={() => setGithubOpen(true)}>
-                      指定仓库手动同步
+                    <Button key="picker" icon={<GithubOutlined />} onClick={() => setPickerOpen(true)}>
+                      从 GitHub 选版拉取重签
                     </Button>
                   ),
                   access.canPushOta && (
-                    <Button key="upload" type="primary" icon={<UploadOutlined />} onClick={() => setUploadOpen(true)}>
+                    <Button key="cleanup" icon={<ClearOutlined />} onClick={() => setCleanupOpen(true)}>
+                      清理历史旧包
+                    </Button>
+                  ),
+                  access.canPushOta && (
+                    <Button
+                      key="upload"
+                      type="primary"
+                      icon={<UploadOutlined />}
+                      onClick={() => {
+                        setUploadFile(null);
+                        setUploadChannel('stable');
+                        setUploadAutoResign(true);
+                        setUploadExternalUrl('');
+                        setUploadNotes('');
+                        setUploadOpen(true);
+                      }}
+                    >
                       上传本地 APK
                     </Button>
                   ),
                 ]}
-                request={async () => {
-                  const list = await listApkReleases();
-                  return { data: Array.isArray(list) ? list : [], success: true };
+                request={async (params) => {
+                  const query: Record<string, any> = {};
+                  if (params.packageScope && params.packageScope !== 'all') {
+                    query.packageScope = params.packageScope;
+                  }
+                  if (params.channel) {
+                    query.channel = params.channel;
+                  }
+                  if (params.keyword) {
+                    query.keyword = params.keyword;
+                  }
+                  const list = await listApkReleases(query);
+                  let arr = Array.isArray(list) ? [...list] : [];
+                  // 客户端二次兜底筛选与按 ID 倒序（最新在前）
+                  if (params.packageScope === 'agent') {
+                    arr = arr.filter((r) => r.isAgentPackage !== false);
+                  } else if (params.packageScope === 'third_party') {
+                    arr = arr.filter((r) => r.isAgentPackage === false);
+                  }
+                  if (params.channel) {
+                    arr = arr.filter((r) => r.channel === params.channel);
+                  }
+                  if (params.keyword) {
+                    const kw = String(params.keyword).toLowerCase();
+                    arr = arr.filter(
+                      (r) =>
+                        (r.versionName || '').toLowerCase().includes(kw) ||
+                        (r.packageName || '').toLowerCase().includes(kw) ||
+                        (r.releaseNotes || '').toLowerCase().includes(kw),
+                    );
+                  }
+                  arr.sort((a, b) => b.id - a.id);
+                  return { data: arr, success: true };
                 }}
                 columns={releaseColumns}
-                pagination={false}
+                pagination={{ defaultPageSize: 20, showSizeChanger: true }}
               />
             ),
           },
@@ -662,7 +1192,7 @@ const OtaReleasesPage: React.FC = () => {
                 actionRef={taskActionRef}
                 rowKey="id"
                 search={false}
-                scroll={{ x: 1100 }}
+                scroll={{ x: 1120 }}
                 rowSelection={{
                   selectedRowKeys: selectedTaskIds,
                   onChange: (keys) => setSelectedTaskIds(keys as number[]),
@@ -680,7 +1210,10 @@ const OtaReleasesPage: React.FC = () => {
                   ),
                 ]}
                 request={async (params) => {
-                  const res = await listOtaTasks({ page: params.current || 1, pageSize: params.pageSize || 20 });
+                  const res = await listOtaTasks({
+                    page: params.current || 1,
+                    pageSize: params.pageSize || 20,
+                  });
                   const items = Array.isArray(res) ? res : res?.list || [];
                   const total = Array.isArray(res) ? res.length : res?.total ?? items.length;
                   return { data: items, total, success: true };
@@ -695,11 +1228,12 @@ const OtaReleasesPage: React.FC = () => {
             label: (
               <Space size={4}>
                 <ThunderboltOutlined />
-                <span>源码自动构建（极速迭代）</span>
+                <span>高级：源码自动编译</span>
               </Space>
             ),
             children: (
               <SourceBuildTab
+                onOpenKeystore={() => setExternalKeystoreOpen(true)}
                 onReleaseCreated={() => {
                   relActionRef.current?.reload();
                   taskActionRef.current?.reload();
@@ -711,7 +1245,19 @@ const OtaReleasesPage: React.FC = () => {
         ]}
       />
 
-      {/* GitHub 自动同步与全自动升级策略 DrawerForm (>=6 字段采用 grid={true} 两列布局 + destroyOnClose) */}
+      {/* GitHub 历史与最新 Release 选版拉取重签 Modal */}
+      <GitHubReleasePickerModal
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        defaultRepo={autoCfg.githubRepo || 'PikachuCN/PhoneManagerV2'}
+        onImported={async () => {
+          relActionRef.current?.reload();
+          taskActionRef.current?.reload();
+          await loadMeta();
+        }}
+      />
+
+      {/* GitHub 自动同步与全自动升级策略 DrawerForm (grid={true} + destroyOnClose) */}
       <DrawerForm
         title="GitHub 自动同步与已配手机全自动 OTA 升级策略"
         open={autoDrawerOpen}
@@ -726,13 +1272,13 @@ const OtaReleasesPage: React.FC = () => {
           if (saved) setAutoCfg({ ...DEFAULT_AUTO_CFG, ...saved });
           message.success('GitHub 自动同步与自动升级策略已保存并生效');
           setAutoDrawerOpen(false);
-          loadMeta();
+          await loadMeta();
           return true;
         }}
       >
         <Col span={24}>
           <Divider orientation="left" style={{ marginTop: 0 }}>
-            一、GitHub Releases 自动下载与版本激活
+            一、GitHub Releases 自动下载、重签与激活
           </Divider>
         </Col>
         <ProFormText
@@ -759,16 +1305,8 @@ const OtaReleasesPage: React.FC = () => {
           colProps={{ span: 16 }}
           placeholder="提高 API 速率配额或访问私有仓库时填写"
         />
-        <ProFormSwitch
-          name="clearToken"
-          label="清除已保存 Token"
-          colProps={{ span: 8 }}
-        />
-        <ProFormSwitch
-          name="autoSyncEnabled"
-          label="开启后台定时自动拉取"
-          colProps={{ span: 8 }}
-        />
+        <ProFormSwitch name="clearToken" label="清除已保存 Token" colProps={{ span: 8 }} />
+        <ProFormSwitch name="autoSyncEnabled" label="开启后台定时自动拉取" colProps={{ span: 8 }} />
         <ProFormSwitch
           name="syncIncludePrerelease"
           label="同步 Pre-release 至 Beta"
@@ -776,7 +1314,7 @@ const OtaReleasesPage: React.FC = () => {
         />
         <ProFormSwitch
           name="autoActivateOnSync"
-          label="同步新包后自动设为生效"
+          label="同步重签后自动设为生效"
           colProps={{ span: 8 }}
         />
 
@@ -786,7 +1324,7 @@ const OtaReleasesPage: React.FC = () => {
             type="info"
             showIcon
             style={{ marginBottom: 14 }}
-            message="防失联保障：Android Agent v2 升级覆盖安装通用空地址 APK 时 100% 保留手机原有服务器地址与一机一密密钥；单机连续升级失败达阈值将自动切入 manual 通道熔断。"
+            message="全链路企业重签保障：GitHub 拉取的 Agent APK 会自动使用本地托管企业密钥重签并同步云存储；覆盖升级 100% 保留手机原有服务器地址与一机一密密钥。"
           />
         </Col>
         <ProFormSwitch
@@ -837,18 +1375,23 @@ const OtaReleasesPage: React.FC = () => {
 
       {/* 上传本地 APK 弹窗 */}
       <Modal
-        title="上传新版 Agent APK"
+        title="上传本地 APK 安装包"
         open={uploadOpen}
         onCancel={() => setUploadOpen(false)}
         onOk={handleUploadSubmit}
         confirmLoading={uploading}
-        width="min(520px, 94vw)"
+        width="min(560px, 94vw)"
         destroyOnClose
       >
         <Space direction="vertical" style={{ width: '100%', marginTop: 8 }} size={14}>
           <Upload.Dragger
             accept=".apk"
             maxCount={1}
+            fileList={
+              uploadFile
+                ? [{ uid: '-1', name: uploadFile.name, status: 'done' }]
+                : []
+            }
             beforeUpload={(f) => {
               setUploadFile(f);
               return false;
@@ -858,10 +1401,13 @@ const OtaReleasesPage: React.FC = () => {
             <p className="ant-upload-drag-icon">
               <CloudDownloadOutlined />
             </p>
-            <p className="ant-upload-text">点击或拖拽 APK 文件（后端自动解析 Manifest 版本号与 SHA-256）</p>
+            <p className="ant-upload-text">
+              点击或拖拽 APK 文件（后端自动解析 Manifest 包名/版本号、SHA-256 与签名指纹）
+            </p>
           </Upload.Dragger>
+
           <div>
-            <div style={{ marginBottom: 4 }}>发布通道</div>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>发布通道</div>
             <Select
               style={{ width: '100%' }}
               value={uploadChannel}
@@ -872,11 +1418,41 @@ const OtaReleasesPage: React.FC = () => {
               ]}
             />
           </div>
+
+          <div
+            style={{
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: 8,
+              padding: '10px 12px',
+            }}
+          >
+            <Checkbox
+              checked={uploadAutoResign}
+              onChange={(e) => setUploadAutoResign(e.target.checked)}
+            >
+              <b>使用当前企业统一签名密钥自动重签名 (v1+v2+v3)</b>
+            </Checkbox>
+            <div style={{ fontSize: 12, color: '#64748b', marginTop: 4, marginLeft: 24 }}>
+              Agent 客户端主包强烈建议保持勾选以确保无缝覆盖升级与企业扫码校验一致；若上传第三方业务 APK 需要保留原厂签名，可取消勾选。
+            </div>
+          </div>
+
           <div>
-            <div style={{ marginBottom: 4 }}>版本更新说明</div>
-            <textarea
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>
+              可选：自定义外部 CDN / OSS 下载链接
+            </div>
+            <Input
+              value={uploadExternalUrl}
+              onChange={(e) => setUploadExternalUrl(e.target.value)}
+              placeholder="留空则按云存储配置自动推云或使用本地直连（https://cdn.example.com/app.apk）"
+            />
+          </div>
+
+          <div>
+            <div style={{ marginBottom: 4, fontWeight: 500 }}>版本更新说明</div>
+            <Input.TextArea
               rows={3}
-              style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d9d9d9' }}
               value={uploadNotes}
               onChange={(e) => setUploadNotes(e.target.value)}
               placeholder="填写本次更新内容..."
@@ -885,24 +1461,87 @@ const OtaReleasesPage: React.FC = () => {
         </Space>
       </Modal>
 
-      {/* 指定仓库手动同步 GitHub Releases 弹窗 */}
+      {/* 编辑版本说明与外链 ModalForm (destroyOnClose + 打开前拉取最新服务端记录) */}
       <ModalForm
-        title="从 GitHub Releases 手动拉取新版 APK"
-        open={githubOpen}
-        onOpenChange={setGithubOpen}
-        width="min(500px, 94vw)"
+        key={editingRelease?.id || 'edit-release'}
+        title={`编辑版本信息 — v${editingRelease?.versionName || ''}`}
+        open={editModalOpen}
+        onOpenChange={setEditModalOpen}
+        width="min(560px, 94vw)"
         modalProps={{ destroyOnClose: true }}
-        initialValues={{ repo: autoCfg.githubRepo || 'PikachuCN/PhoneManagerV2', channel: 'stable' }}
+        initialValues={
+          editingRelease
+            ? {
+                channel: editingRelease.channel,
+                externalDownloadUrl: editingRelease.externalDownloadUrl || '',
+                releaseNotes: editingRelease.releaseNotes || '',
+              }
+            : undefined
+        }
         onFinish={async (values) => {
-          const res = await syncGithubRelease(values);
-          if (res?.status === 'no_release') {
-            message.info(res.message || '该仓库暂无已发布的 Release');
-          } else {
-            message.success('已从 GitHub Release 拉取并同步最新 APK 版本！');
-          }
-          setGithubOpen(false);
+          if (!editingRelease) return false;
+          await updateApkRelease(editingRelease.id, {
+            channel: values.channel,
+            externalDownloadUrl: (values.externalDownloadUrl || '').trim(),
+            releaseNotes: values.releaseNotes || '',
+          });
+          message.success(`v${editingRelease.versionName} 版本信息与外部下载链接已更新`);
+          setEditModalOpen(false);
           relActionRef.current?.reload();
-          loadMeta();
+          await loadMeta();
+          return true;
+        }}
+      >
+        <ProFormSelect
+          name="channel"
+          label="发布通道"
+          rules={[{ required: true, message: '请选择发布通道' }]}
+          options={[
+            { label: 'stable (正式稳定版)', value: 'stable' },
+            { label: 'beta (灰度测试版)', value: 'beta' },
+          ]}
+        />
+        <ProFormText
+          name="externalDownloadUrl"
+          label="自定义外部下载链接 (CDN / 直链，留空清除并恢复 OSS/R2 或本地)"
+          placeholder="https://cdn.yourcompany.com/phonemanager-agent.apk"
+          tooltip="填写后，推送升级与企业扫码将优先下发此 URL，失败时仍自动回退至本地服务端兜底"
+        />
+        <ProFormTextArea
+          name="releaseNotes"
+          label="版本更新说明"
+          fieldProps={{ rows: 4, placeholder: '记录本次版本变更详情...' }}
+        />
+      </ModalForm>
+
+      {/* 清理历史旧包 ModalForm (destroyOnClose) */}
+      <ModalForm
+        title="清理历史旧版 APK（释放本地磁盘与云存储空间）"
+        open={cleanupOpen}
+        onOpenChange={setCleanupOpen}
+        width="min(520px, 94vw)"
+        modalProps={{ destroyOnClose: true }}
+        initialValues={{
+          keepCount: 5,
+          packageScope: 'all',
+          deleteCloud: true,
+        }}
+        onFinish={async (values) => {
+          const res = await cleanupOldApkReleases({
+            keepCount: values.keepCount,
+            packageScope: values.packageScope,
+            deleteCloud: values.deleteCloud,
+          });
+          const deleted = res?.deletedCount ?? res?.deleted ?? 0;
+          const freed = res?.freedBytes ? `，释放 ${formatBytes(res.freedBytes)}` : '';
+          message.success(
+            deleted > 0
+              ? `已清理 ${deleted} 个历史旧版本${freed}`
+              : '暂无超出保留数量的可清理历史旧版本',
+          );
+          setCleanupOpen(false);
+          relActionRef.current?.reload();
+          await loadMeta();
           return true;
         }}
       >
@@ -910,18 +1549,29 @@ const OtaReleasesPage: React.FC = () => {
           type="info"
           showIcon
           style={{ marginBottom: 14 }}
-          message="同步时将自动扫描附件中的 APK 与 android-signature-info.txt，提取 SIGNATURE_CHECKSUM 供企业扫码配机直接使用。"
+          message="安全保护：按「包名 + 通道」分别保留最新 N 个版本，所有标记为「当前生效 (isActive)」的版本永久受保护绝不会被删除。"
         />
-        <ProFormText name="repo" label="GitHub 仓库 (owner/repo)" placeholder="PikachuCN/PhoneManagerV2" />
+        <ProFormDigit
+          name="keepCount"
+          label="每个包 / 通道保留最近版本数 (N)"
+          min={1}
+          max={50}
+          rules={[{ required: true, message: '请输入保留版本数量' }]}
+        />
         <ProFormSelect
-          name="channel"
-          label="入库通道"
+          name="packageScope"
+          label="清理范围"
           options={[
-            { label: 'stable', value: 'stable' },
-            { label: 'beta', value: 'beta' },
+            { label: '全部安装包（Agent 主包 + 第三方业务 APK）', value: 'all' },
+            { label: '仅清理 Agent 客户端主包', value: 'agent' },
+            { label: '仅清理第三方业务 APK', value: 'third_party' },
           ]}
         />
-        <ProFormText.Password name="token" label="临时 GitHub PAT Token（可选）" />
+        <ProFormSwitch
+          name="deleteCloud"
+          label="同步清理云存储 OSS / R2 中的历史对象"
+          tooltip="关闭时仅删除管理服务端本地磁盘文件与版本记录"
+        />
       </ModalForm>
 
       {/* 手动推送升级弹窗 */}
@@ -938,11 +1588,28 @@ const OtaReleasesPage: React.FC = () => {
           <Button key="dryrun" loading={pushing} onClick={() => runPush(true)}>
             试算预览 (Dry-Run)
           </Button>,
-          <Button key="submit" type="primary" icon={<RocketOutlined />} loading={pushing} onClick={() => runPush(false)}>
+          <Button
+            key="submit"
+            type="primary"
+            icon={<RocketOutlined />}
+            loading={pushing}
+            onClick={() => runPush(false)}
+          >
             确认下发升级任务
           </Button>,
         ]}
       >
+        {pushTargetRelease &&
+          pushTargetRelease.isAgentPackage !== false &&
+          !isSignatureMatched(pushTargetRelease) && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginBottom: 12 }}
+              message="注意：该版本与当前托管企业密钥签名不一致，若目标手机安装的是企业统一签名包，直接覆盖可能触发签名冲突，建议先点击「重签」。"
+            />
+          )}
+
         <Form form={pushForm} layout="vertical" style={{ marginTop: 10 }}>
           <Form.Item name="targetType" label="推送目标范围">
             <ProFormRadio.Group
@@ -960,7 +1627,11 @@ const OtaReleasesPage: React.FC = () => {
               const tt = getFieldValue('targetType');
               if (tt === 'group') {
                 return (
-                  <Form.Item name="groupId" label="目标分组" rules={[{ required: true, message: '请选择分组' }]}>
+                  <Form.Item
+                    name="groupId"
+                    label="目标分组"
+                    rules={[{ required: true, message: '请选择分组' }]}
+                  >
                     <Select
                       placeholder="选择一个设备分组"
                       options={groups.map((g) => ({ label: g.name, value: g.id }))}
@@ -970,7 +1641,11 @@ const OtaReleasesPage: React.FC = () => {
               }
               if (tt === 'devices') {
                 return (
-                  <Form.Item name="deviceIds" label="目标设备" rules={[{ required: true, message: '请选择设备' }]}>
+                  <Form.Item
+                    name="deviceIds"
+                    label="目标设备"
+                    rules={[{ required: true, message: '请选择设备' }]}
+                  >
                     <Select
                       mode="multiple"
                       showSearch

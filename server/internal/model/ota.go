@@ -12,21 +12,33 @@ type ApkRelease struct {
 	Abi               string    `gorm:"size:32;default:'universal'" json:"abi"`
 	FileName          string    `gorm:"size:255;not null" json:"fileName"`
 	FilePath          string    `gorm:"size:500;not null" json:"-"`
-	FileSize          int64     `json:"fileSize"`
-	Sha256            string    `gorm:"size:64;index" json:"sha256"`
-	MinSdk            int       `json:"minSdk"`
-	SignatureChecksum string    `gorm:"size:128" json:"signatureChecksum"`
-	ReleaseNotes      string    `gorm:"type:text" json:"releaseNotes"`
-	Source            string    `gorm:"size:32;default:'upload'" json:"source"` // upload | github | source_build
-	SourceURL         string    `gorm:"size:500" json:"sourceUrl"`
-	SourceCommit      string    `gorm:"size:64;index" json:"sourceCommit"`
-	SourceBranch      string    `gorm:"size:64" json:"sourceBranch"`
-	BuildTaskID       uint      `gorm:"index" json:"buildTaskId"`
-	IsActive          bool      `gorm:"default:false;index" json:"isActive"`
-	IsAgentPackage    bool      `gorm:"default:true;index" json:"isAgentPackage"`
-	CreatedBy         string    `gorm:"size:64" json:"createdBy"`
-	CreatedAt         time.Time `json:"createdAt"`
-	UpdatedAt         time.Time `json:"updatedAt"`
+	FileSize            int64      `json:"fileSize"`
+	Sha256              string     `gorm:"size:64;index" json:"sha256"`
+	UpstreamSha256      string     `gorm:"size:64;index" json:"upstreamSha256,omitempty"`
+	MinSdk              int        `json:"minSdk"`
+	SignatureChecksum   string     `gorm:"size:128" json:"signatureChecksum"`
+	SignedByServer      bool       `gorm:"default:false" json:"signedByServer"`
+	CloudObjectKey      string     `gorm:"size:500" json:"cloudObjectKey,omitempty"`
+	CloudSyncStatus     string     `gorm:"size:32;default:'local'" json:"cloudSyncStatus"` // local | uploading | synced | failed | custom_url
+	CloudSyncError      string     `gorm:"size:500" json:"cloudSyncError,omitempty"`
+	CloudSyncedAt       *time.Time `json:"cloudSyncedAt,omitempty"`
+	ExternalDownloadURL string     `gorm:"size:1000" json:"externalDownloadUrl,omitempty"`
+	ReleaseNotes        string     `gorm:"type:text" json:"releaseNotes"`
+	Source              string     `gorm:"size:32;default:'upload'" json:"source"` // upload | github | source_build
+	SourceURL           string     `gorm:"size:500" json:"sourceUrl"`
+	SourceCommit        string     `gorm:"size:64;index" json:"sourceCommit"`
+	SourceBranch        string     `gorm:"size:64" json:"sourceBranch"`
+	BuildTaskID         uint       `gorm:"index" json:"buildTaskId"`
+	IsActive            bool       `gorm:"default:false;index" json:"isActive"`
+	IsAgentPackage      bool       `gorm:"default:true;index" json:"isAgentPackage"`
+	CreatedBy           string     `gorm:"size:64" json:"createdBy"`
+	CreatedAt           time.Time  `json:"createdAt"`
+	UpdatedAt           time.Time  `json:"updatedAt"`
+
+	// Computed API response fields (not persisted)
+	SignatureMatched     bool   `gorm:"-" json:"signatureMatched"`
+	EffectiveDownloadURL string `gorm:"-" json:"effectiveDownloadUrl,omitempty"`
+	LocalDownloadURL     string `gorm:"-" json:"localDownloadUrl,omitempty"`
 }
 
 // AgentBuildTask records an Android Agent source-sync and compilation pipeline run.

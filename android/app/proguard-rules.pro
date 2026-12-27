@@ -10,6 +10,7 @@
 -keep public class com.mcms.phonemanager.agent.core.ProvisioningProvider
 -keep public class com.mcms.phonemanager.agent.core.ProvisioningReceiver
 -keep public class com.mcms.phonemanager.agent.core.OtaApkContentProvider
+-keep public class com.mcms.phonemanager.agent.core.OtaInstallResultReceiver
 -keep public class com.mcms.phonemanager.agent.core.PackageEventReceiver
 -keep public class com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
 -keep public class com.mcms.phonemanager.agent.enterprise.EnterpriseAdminReceiver

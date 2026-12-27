@@ -318,9 +318,17 @@ object AgentConfig {
         groupName: String? = null
     ) {
         val store = coreStore(context)
-        if (!deviceName.isNullOrBlank()) store.putString(K_DEVICE_NAME, deviceName)
-        if (!assetCode.isNullOrBlank()) store.putString(K_ASSET_CODE, assetCode)
-        if (!groupName.isNullOrBlank()) store.putString(K_GROUP_NAME, groupName)
+        if (!deviceName.isNullOrBlank()) {
+            store.putString(K_DEVICE_NAME, deviceName.trim())
+        }
+        if (assetCode != null) {
+            val clean = assetCode.trim()
+            if (clean.isEmpty()) store.remove(K_ASSET_CODE) else store.putString(K_ASSET_CODE, clean)
+        }
+        if (groupName != null) {
+            val clean = groupName.trim()
+            if (clean.isEmpty()) store.remove(K_GROUP_NAME) else store.putString(K_GROUP_NAME, clean)
+        }
     }
 
     /** Explicit manual unbind by an operator clears both active and backup credentials. */

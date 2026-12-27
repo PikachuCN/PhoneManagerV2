@@ -297,11 +297,27 @@ func (s *Server) handleAgentEnroll(c *gin.Context) {
 	_ = s.db.Model(&model.EnrollmentToken{}).Where("id = ?", tok.ID).
 		Update("used_count", gorm.Expr("used_count + 1")).Error
 
+	groupName := ""
+	if target.GroupID > 0 {
+		var grp model.DeviceGroup
+		if err := s.db.First(&grp, target.GroupID).Error; err == nil {
+			groupName = grp.Name
+		}
+	}
+	assetCode := strings.TrimSpace(target.AssetCode)
+	if assetCode == "" {
+		assetCode = strings.TrimSpace(target.McmsAssetCode)
+	}
+
 	OK(c, gin.H{
 		"deviceId":            target.ID,
 		"deviceUuid":          target.DeviceUUID,
 		"deviceSecret":        plainSecret,
+		"name":                target.Name,
+		"deviceName":          target.Name,
+		"assetCode":           assetCode,
 		"groupId":             target.GroupID,
+		"groupName":           groupName,
 		"serverTime":          now.UnixMilli(),
 		"tunnelPath":          "/api/v1/agent/tunnel",
 		"heartbeatIntervalMs": target.HeartbeatIntervalMs,
@@ -390,6 +406,9 @@ func (s *Server) handleAgentLatestApk(c *gin.Context) {
 			}
 		}
 	}
+	if strings.EqualFold(channel, "manual") || channel == "" {
+		channel = "stable"
+	}
 
 	rel, err := s.otaSvc.PickActiveRelease(channel, abi)
 	if err != nil {
@@ -400,22 +419,27 @@ func (s *Server) handleAgentLatestApk(c *gin.Context) {
 	}
 
 	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	urls := s.otaSvc.ResolveReleaseDownloadURLs(rel, baseURL)
 	OK(c, gin.H{
-		"hasUpdate":    rel.VersionCode > curCode,
-		"releaseId":    rel.ID,
-		"packageName":  rel.PackageName,
-		"versionCode":  rel.VersionCode,
-		"versionName":  rel.VersionName,
-		"channel":      rel.Channel,
-		"abi":          rel.Abi,
-		"fileSize":     rel.FileSize,
-		"sha256":       rel.Sha256,
-		"releaseNotes": rel.ReleaseNotes,
-		"downloadUrl":  fmt.Sprintf("%s/api/v1/agent/apk-download/%d", baseURL, rel.ID),
+		"hasUpdate":           rel.VersionCode > curCode,
+		"releaseId":           rel.ID,
+		"packageName":         rel.PackageName,
+		"versionCode":         rel.VersionCode,
+		"versionName":         rel.VersionName,
+		"channel":             rel.Channel,
+		"abi":                 rel.Abi,
+		"fileSize":            rel.FileSize,
+		"sha256":              rel.Sha256,
+		"signatureChecksum":   rel.SignatureChecksum,
+		"releaseNotes":        rel.ReleaseNotes,
+		"downloadUrl":         urls.PrimaryURL,
+		"fallbackDownloadUrl": urls.FallbackURL,
+		"localDownloadUrl":    urls.LocalURL,
 	})
 }
 
-// handleAgentDownloadLatest streams the latest active (or newest cached) Agent APK binary directly.
+// handleAgentDownloadLatest streams the latest active (or newest cached) Agent APK binary directly,
+// or redirects (302) to the accelerated cloud storage URL unless ?source=local is specified.
 // If no local APK exists yet, performs a fast one-shot sync from PikachuCN/PhoneManagerV2 (or configured repo),
 // and falls back to a 302 redirect to GitHub Releases.
 func (s *Server) handleAgentDownloadLatest(c *gin.Context) {
@@ -424,6 +448,7 @@ func (s *Server) handleAgentDownloadLatest(c *gin.Context) {
 		channel = "stable"
 	}
 	abi := strings.TrimSpace(c.Query("abi"))
+	forceLocal := strings.EqualFold(strings.TrimSpace(c.Query("source")), "local")
 
 	findLocal := func() (*model.ApkRelease, bool) {
 		if rel, err := s.otaSvc.PickActiveRelease(channel, abi); err == nil && rel != nil {
@@ -449,6 +474,13 @@ func (s *Server) handleAgentDownloadLatest(c *gin.Context) {
 	}
 
 	if ok && rel != nil {
+		if !forceLocal {
+			urls := s.otaSvc.ResolveReleaseDownloadURLs(rel, externalBaseURL(c, s.cfg.Server.ExternalURL))
+			if urls.IsCloudPrimary && urls.PrimaryURL != "" {
+				c.Redirect(http.StatusFound, urls.PrimaryURL)
+				return
+			}
+		}
 		dlName := rel.FileName
 		if dlName == "" {
 			dlName = fmt.Sprintf("PhoneManager-Agent-v%s.apk", rel.VersionName)

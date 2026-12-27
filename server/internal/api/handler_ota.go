@@ -26,7 +26,21 @@ func (s *Server) handleListOtaReleases(c *gin.Context) {
 	if ch := strings.TrimSpace(c.Query("channel")); ch != "" {
 		q = q.Where("channel = ?", ch)
 	}
+	switch strings.ToLower(strings.TrimSpace(c.Query("packageScope"))) {
+	case "agent":
+		q = q.Where("is_agent_package = ?", true)
+	case "third_party":
+		q = q.Where("is_agent_package = ?", false)
+	}
+	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
+		like := "%" + strings.ToLower(kw) + "%"
+		q = q.Where(
+			"LOWER(package_name) LIKE ? OR LOWER(version_name) LIKE ? OR LOWER(file_name) LIKE ? OR LOWER(release_notes) LIKE ?",
+			like, like, like, like,
+		)
+	}
 	q.Order("id DESC").Find(&list)
+	s.otaSvc.EnrichReleases(list, externalBaseURL(c, s.cfg.Server.ExternalURL))
 	OK(c, list)
 }
 
@@ -45,13 +59,106 @@ func (s *Server) handleUploadOtaRelease(c *gin.Context) {
 	fallbackVerCode, _ := strconv.Atoi(strings.TrimSpace(c.PostForm("versionCode")))
 	notes := strings.TrimSpace(c.PostForm("releaseNotes"))
 	sigChecksum := strings.TrimSpace(c.PostForm("signatureChecksum"))
+	externalDownloadURL := strings.TrimSpace(c.PostForm("externalDownloadUrl"))
 
-	rel, err := s.otaSvc.SaveUploadedAPK(header.Filename, file, channel, fallbackPkg, fallbackVerName, fallbackVerCode, notes, sigChecksum, ua.User.Username)
+	var autoResign *bool
+	if rawResign := strings.TrimSpace(c.PostForm("autoResign")); rawResign != "" {
+		v := strings.EqualFold(rawResign, "true") || rawResign == "1" || strings.EqualFold(rawResign, "yes")
+		autoResign = &v
+	}
+
+	rel, err := s.otaSvc.SaveUploadedAPKWithOptions(c.Request.Context(), header.Filename, file, ota.UploadAPKOptions{
+		Channel:             channel,
+		FallbackPackageName: fallbackPkg,
+		FallbackVersionName: fallbackVerName,
+		FallbackVersionCode: fallbackVerCode,
+		ReleaseNotes:        notes,
+		SignatureChecksum:   sigChecksum,
+		Operator:            ua.User.Username,
+		AutoResign:          autoResign,
+		ExternalDownloadURL: externalDownloadURL,
+		BaseURL:             externalBaseURL(c, s.cfg.Server.ExternalURL),
+	})
 	if err != nil {
 		BadRequest(c, err.Error())
 		return
 	}
 	OK(c, rel)
+}
+
+func (s *Server) handleUpdateOtaRelease(c *gin.Context) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的版本 ID")
+		return
+	}
+	var req ota.UpdateReleaseMetaRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "参数格式错误: "+err.Error())
+		return
+	}
+	rel, err := s.otaSvc.UpdateReleaseMeta(id, req, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+	OK(c, rel)
+}
+
+func (s *Server) handleResignOtaRelease(c *gin.Context) {
+	ua := getUserAccess(c)
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的版本 ID")
+		return
+	}
+	rel, err := s.otaSvc.ResignRelease(c.Request.Context(), id, ua.User.Username, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+	OK(c, rel)
+}
+
+func (s *Server) handleBatchResignOtaReleases(c *gin.Context) {
+	ua := getUserAccess(c)
+	var req struct {
+		IncludeThirdParty bool `json:"includeThirdParty"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	res, err := s.otaSvc.BatchResignMismatchedReleases(c.Request.Context(), req.IncludeThirdParty, ua.User.Username, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+	OK(c, res)
+}
+
+func (s *Server) handleSyncOtaReleaseToCloud(c *gin.Context) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的版本 ID")
+		return
+	}
+	rel, err := s.otaSvc.SyncReleaseToCloud(c.Request.Context(), id)
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+	s.otaSvc.EnrichRelease(rel, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	OK(c, rel)
+}
+
+func (s *Server) handleCleanupOtaReleases(c *gin.Context) {
+	var req ota.CleanupReleasesRequest
+	_ = c.ShouldBindJSON(&req)
+	res, err := s.otaSvc.CleanupOldReleases(c.Request.Context(), req)
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+	OK(c, res)
 }
 
 func (s *Server) handleDeleteOtaRelease(c *gin.Context) {
@@ -60,15 +167,10 @@ func (s *Server) handleDeleteOtaRelease(c *gin.Context) {
 		BadRequest(c, "无效的版本 ID")
 		return
 	}
-	var rel model.ApkRelease
-	if err := s.db.First(&rel, id).Error; err != nil {
-		NotFound(c, "版本不存在")
+	if err := s.otaSvc.DeleteRelease(c.Request.Context(), id); err != nil {
+		NotFound(c, err.Error())
 		return
 	}
-	if rel.FilePath != "" {
-		_ = os.Remove(rel.FilePath)
-	}
-	s.db.Delete(&model.ApkRelease{}, id)
 	OKMsg(c, "已删除 APK 版本", nil)
 }
 
@@ -83,10 +185,108 @@ func (s *Server) handleActivateOtaRelease(c *gin.Context) {
 		NotFound(c, "激活失败: "+err.Error())
 		return
 	}
+	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
 	if rel.IsAgentPackage {
-		s.otaSvc.TriggerAutoUpgradeForRelease(rel, externalBaseURL(c, s.cfg.Server.ExternalURL))
+		s.otaSvc.TriggerAutoUpgradeForRelease(rel, baseURL)
 	}
+	s.otaSvc.EnrichRelease(rel, baseURL)
 	OK(c, rel)
+}
+
+func (s *Server) handleGetOtaStorageConfig(c *gin.Context) {
+	OK(c, s.otaSvc.GetStorageConfig())
+}
+
+func (s *Server) handleUpdateOtaStorageConfig(c *gin.Context) {
+	var req ota.OtaStorageConfig
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "云存储配置格式错误: "+err.Error())
+		return
+	}
+	saved, err := s.otaSvc.SaveStorageConfig(req)
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+	OK(c, saved)
+}
+
+func (s *Server) handleTestOtaStorageConfig(c *gin.Context) {
+	var req ota.OtaStorageConfig
+	var override *ota.OtaStorageConfig
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			BadRequest(c, "测试配置格式错误: "+err.Error())
+			return
+		}
+		override = &req
+	}
+	res, err := s.otaSvc.TestStorageConnection(c.Request.Context(), override)
+	if err != nil {
+		if res != nil {
+			Fail(c, 400, 400, res.Message)
+			return
+		}
+		BadRequest(c, err.Error())
+		return
+	}
+	OK(c, res)
+}
+
+func (s *Server) handleListGitHubReleases(c *gin.Context) {
+	repo := strings.TrimSpace(c.Query("repo"))
+	token := strings.TrimSpace(c.Query("token"))
+	perPage, _ := strconv.Atoi(strings.TrimSpace(c.Query("perPage")))
+	list, err := s.otaSvc.ListGitHubReleases(c.Request.Context(), repo, token, "", perPage)
+	if err != nil {
+		BadRequest(c, "获取 GitHub Releases 列表失败: "+err.Error())
+		return
+	}
+	OK(c, list)
+}
+
+func (s *Server) handleImportGitHubReleaseByTag(c *gin.Context) {
+	ua := getUserAccess(c)
+	var req struct {
+		Repo         string `json:"repo"`
+		Token        string `json:"token"`
+		TagName      string `json:"tagName" binding:"required"`
+		AssetName    string `json:"assetName"`
+		Channel      string `json:"channel"`
+		AutoActivate *bool  `json:"autoActivate"`
+		AutoUpgrade  *bool  `json:"autoUpgrade"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "请指定要拉取的 Release Tag")
+		return
+	}
+	autoCfg := s.otaSvc.GetAutomationConfig()
+	autoAct := autoCfg.AutoActivateOnSync
+	if req.AutoActivate != nil {
+		autoAct = *req.AutoActivate
+	}
+	autoUpg := false
+	if req.AutoUpgrade != nil {
+		autoUpg = *req.AutoUpgrade
+	}
+
+	res, err := s.otaSvc.ImportGitHubReleaseByTag(c.Request.Context(), ota.GitHubImportTagOptions{
+		Repo:         strings.TrimSpace(req.Repo),
+		Token:        strings.TrimSpace(req.Token),
+		APIBase:      autoCfg.GitHubAPIBase,
+		TagName:      strings.TrimSpace(req.TagName),
+		AssetName:    strings.TrimSpace(req.AssetName),
+		Channel:      strings.TrimSpace(req.Channel),
+		AutoActivate: autoAct,
+		AutoUpgrade:  autoUpg,
+		BaseURL:      externalBaseURL(c, s.cfg.Server.ExternalURL),
+		Operator:     ua.User.Username,
+	})
+	if err != nil {
+		BadRequest(c, "拉取指定 GitHub Release 失败: "+err.Error())
+		return
+	}
+	OK(c, res)
 }
 
 func (s *Server) handleGetOtaAutomationConfig(c *gin.Context) {
@@ -186,6 +386,7 @@ func (s *Server) handleOtaDashboard(c *gin.Context) {
 
 	var activeReleases []model.ApkRelease
 	s.db.Where("is_active = ?", true).Find(&activeReleases)
+	s.otaSvc.EnrichReleases(activeReleases, externalBaseURL(c, s.cfg.Server.ExternalURL))
 
 	var pendingTasks, downloadedTasks, failedTasks int64
 	allowedIDs, unrestricted := auth.AllowedDeviceIDs(s.db, ua.Scope)
@@ -320,6 +521,9 @@ func wiredRemoteConfigCatalog() []remoteConfigCatalogItem {
 		{Key: "keepalive.silentAudio", ValueType: "bool", DefaultValue: "false", WiredSince: "2.0.0", Description: "静音保活兜底开关（仅对激进杀后台 ROM 开启）"},
 		{Key: "accessibility.maxFps", ValueType: "int", DefaultValue: "5", WiredSince: "2.0.0", Description: "无障碍远控截屏默认最高帧率（1~15）"},
 		{Key: "accessibility.webpQuality", ValueType: "int", DefaultValue: "65", WiredSince: "2.0.0", Description: "无障碍远控 WebP 截屏压缩质量（20~95）"},
+		{Key: "notification.titleTemplate", ValueType: "string", DefaultValue: "PhoneManager · {mode}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{mode}/{status}/{network}/{publicIp}/{version}）"},
+		{Key: "notification.bodyTemplate", ValueType: "string", DefaultValue: "{status} · {network}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第二行状态文案模板（空字段自动折叠分隔符）"},
+		{Key: "notification.channelName", ValueType: "string", DefaultValue: "PhoneManager 企业托管服务", WiredSince: "2.2.0", Description: "Android 系统通知渠道显示名称（支持热更新）"},
 	}
 }
 

@@ -70,12 +70,17 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         val enterpriseMode: Boolean,
         val deviceName: String,
         val assetCode: String,
+        val groupName: String,
         val deviceUuid: String,
         val serverUrl: String,
         val backupServerUrl: String,
         val canFallbackServer: Boolean,
         val activeConnections: Int,
-        val enrolling: Boolean
+        val enrolling: Boolean,
+        val otaPhase: String,
+        val otaProgress: Int,
+        val otaMessage: String,
+        val otaUpdateSeq: Long
     )
 
     companion object {
@@ -136,6 +141,15 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             instanceRef.get()?.otaManager?.onPackageInstalled(packageName)
         }
 
+        fun handleOtaInstallResult(context: Context, intent: Intent) {
+            val svc = instanceRef.get()
+            if (svc != null) {
+                svc.otaManager.handleInstallResult(context, intent)
+            } else {
+                OtaUpgradeManager.handleOrphanInstallResult(context, intent)
+            }
+        }
+
         fun addUiListener(listener: (UiSnapshot) -> Unit) {
             uiListeners.add(listener)
         }
@@ -149,24 +163,30 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         fun buildSnapshot(context: Context): UiSnapshot {
             val svc = instanceRef.get()
             val enrolled = AgentConfig.isEnrolled(context)
-            val tunnelState = svc?.tunnelClient?.currentState()
-                ?: if (enrolled) TunnelClient.STATE_DISCONNECTED else TunnelClient.STATE_DISCONNECTED
+            val tunnelState = svc?.let { if (it.isTunnelClientReady()) it.tunnelClient.currentState() else TunnelClient.STATE_DISCONNECTED }
+                ?: TunnelClient.STATE_DISCONNECTED
+            val otaTask = svc?.let { if (it.isOtaManagerReady()) it.otaManager.currentTaskSnapshot() else null }
             return UiSnapshot(
                 enrolled = enrolled,
                 tunnelState = tunnelState,
                 statusDetail = svc?.lastStatusDetail ?: "",
-                cellularReady = svc?.cellularBinder?.isCellularReady() ?: false,
+                cellularReady = svc?.let { if (it.isCellularBinderReady()) it.cellularBinder.isCellularReady() else false } ?: false,
                 accessibilityEnabled = AgentAccessibilityService.isEnabledInSettings(context),
                 batteryWhitelisted = OemKeepAliveHelper.isIgnoringBatteryOptimizations(context),
                 enterpriseMode = EnterprisePolicyManager.isDeviceOwner(context),
                 deviceName = AgentConfig.getDeviceName(context).ifBlank { "${Build.BRAND} ${Build.MODEL}".trim() },
                 assetCode = AgentConfig.getAssetCode(context),
+                groupName = AgentConfig.getGroupName(context),
                 deviceUuid = AgentConfig.getDeviceUuid(context),
                 serverUrl = AgentConfig.getServerUrl(context),
                 backupServerUrl = AgentConfig.getBackupServerUrl(context),
                 canFallbackServer = AgentConfig.canFallbackToLastConnectedServer(context),
-                activeConnections = svc?.proxyEngine?.activeConnections?.get() ?: 0,
-                enrolling = svc?.enrollingFlag?.get() ?: false
+                activeConnections = svc?.let { if (it.isProxyEngineReady()) it.proxyEngine.activeConnections.get() else 0 } ?: 0,
+                enrolling = svc?.enrollingFlag?.get() ?: false,
+                otaPhase = otaTask?.state ?: "",
+                otaProgress = otaTask?.progress ?: 0,
+                otaMessage = otaTask?.message ?: "",
+                otaUpdateSeq = otaTask?.updateSeq ?: 0L
             )
         }
     }
@@ -180,11 +200,17 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     @Volatile private var lastIpProbeAttemptMs: Long = 0L
     @Volatile private var lastIpProbeSuccessMs: Long = 0L
     @Volatile private var lastProbedCellularHandle: Long = 0L
+    @Volatile private var lastAppliedChannelName: String = ""
 
     private lateinit var cellularBinder: CellularNetworkBinder
     private lateinit var proxyEngine: NioProxyEngine
     private lateinit var tunnelClient: TunnelClient
     internal lateinit var otaManager: OtaUpgradeManager
+
+    private fun isCellularBinderReady(): Boolean = ::cellularBinder.isInitialized
+    private fun isProxyEngineReady(): Boolean = ::proxyEngine.isInitialized
+    private fun isTunnelClientReady(): Boolean = ::tunnelClient.isInitialized
+    private fun isOtaManagerReady(): Boolean = ::otaManager.isInitialized
 
     private var heartbeatJob: Job? = null
     private var notifDismissReceiver: BroadcastReceiver? = null
@@ -195,12 +221,13 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         super.onCreate()
         instanceRef.set(this)
 
-        ensureForegroundNotification("正在启动托管服务...")
+        ensureForegroundNotification(overrideStatus = "正在启动托管服务...")
         registerNotifDismissReceiver()
 
         val httpClient = AgentApp.httpClient()
         cellularBinder = CellularNetworkBinder(this).apply {
             addStateListener { ready ->
+                refreshForegroundNotification()
                 publishUiSnapshot()
                 if (ready) {
                     serviceScope.launch {
@@ -218,12 +245,21 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
         tunnelClient = TunnelClient(httpClient, proxyEngine, serviceScope, this)
 
-        otaManager = OtaUpgradeManager(this, httpClient, serviceScope) { taskId, state, msg ->
-            if (tunnelClient.isConnected()) {
-                serviceScope.launch { sendHeartbeatNow() }
+        otaManager = OtaUpgradeManager(
+            context = this,
+            httpClient = httpClient,
+            scope = serviceScope,
+            onStateReport = { taskId, state, msg ->
+                publishUiSnapshot()
+                if (tunnelClient.isConnected()) {
+                    serviceScope.launch { sendHeartbeatNow() }
+                }
+                RingLogBuffer.i("OTA", "State callback task#$taskId [$state] $msg")
+            },
+            onUiProgressChanged = {
+                publishUiSnapshot()
             }
-            RingLogBuffer.i("OTA", "State callback task#$taskId [$state] $msg")
-        }.apply {
+        ).apply {
             register()
         }
 
@@ -241,7 +277,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureForegroundNotification(buildNotificationSummary())
+        ensureForegroundNotification()
 
         when (intent?.action) {
             ACTION_UNBIND -> handleUnbind()
@@ -301,7 +337,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     fun checkForUpdateManually(onResult: (hasUpdate: Boolean, message: String, release: JSONObject?) -> Unit) {
         serviceScope.launch {
             try {
-                val data = otaManager.checkLatestRelease("stable")
+                // Pass empty channel so server resolves this device's assigned agentChannel (stable/beta)
+                val data = otaManager.checkLatestRelease()
                 if (data == null) {
                     withContext(Dispatchers.Main) { onResult(false, "当前已是最新版本", null) }
                     return@launch
@@ -329,8 +366,10 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
     fun startManualOtaInstall(releaseData: JSONObject) {
         val taskJson = JSONObject(releaseData.toString()).apply {
-            if (!has("mode")) put("mode", "silent")
+            if (!has("mode") && !has("installMode")) put("mode", "silent")
             if (!has("allowMetered")) put("allowMetered", true)
+            put("approved", true)
+            put("manualTriggered", true)
         }
         otaManager.startTask(taskJson)
     }
@@ -340,7 +379,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         AgentAccessibilityService.getInstance()?.stopRemoteSession()
         tunnelClient.stop()
         lastStatusDetail = "已解除绑定"
-        updateNotification("未绑定 · 等待配机")
+        refreshForegroundNotification()
         publishUiSnapshot()
     }
 
@@ -416,19 +455,30 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 val hbMs = data.optLong("heartbeatIntervalMs", 0L)
                 if (hbMs > 0L) serverOverrideIntervalMs = PowerPolicy.clampServerOverride(hbMs)
 
+                val enrolledName = data.optString("deviceName", "").ifBlank { data.optString("name", "") }
+                val enrolledAsset = data.optString("assetCode", "").ifBlank { data.optString("mcmsAssetCode", "") }
+                val enrolledGroup = data.optString("groupName", "")
+
                 AgentConfig.saveEnrollment(
                     context = this,
                     serverUrl = serverUrl,
                     deviceSecret = secret,
                     deviceId = data.optLong("deviceId", 0L),
-                    deviceName = data.optString("name", data.optString("deviceName", "")),
-                    assetCode = data.optString("assetCode", ""),
+                    deviceName = enrolledName,
+                    assetCode = enrolledAsset,
                     groupId = data.optLong("groupId", 0L),
-                    groupName = data.optString("groupName", "")
+                    groupName = enrolledGroup
+                )
+                AgentConfig.updateDeviceMeta(
+                    context = this,
+                    deviceName = enrolledName.ifBlank { null },
+                    assetCode = if (data.has("assetCode") || data.has("mcmsAssetCode")) enrolledAsset else null,
+                    groupName = if (data.has("groupName")) enrolledGroup else null
                 )
 
                 RingLogBuffer.i("Enroll", "Enrolled successfully (deviceId=${data.optLong("deviceId", 0L)})")
                 lastStatusDetail = "注册成功，正在建立隧道..."
+                refreshForegroundNotification()
                 tunnelClient.start(serverUrl, AgentConfig.getDeviceUuid(this), secret)
                 return Pair(true, "绑定成功")
             }
@@ -459,7 +509,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         } else if (!lastStatusDetail.contains("自动回退原服务器")) {
             lastStatusDetail = if (reason.isNotBlank()) "已断开 ($reason)" else "等待连接"
         }
-        updateNotification(buildNotificationSummary())
+        refreshForegroundNotification()
         publishUiSnapshot()
 
         if (state == TunnelClient.STATE_CONNECTED) {
@@ -483,7 +533,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 "Fallback",
                 "连续 ${AgentConfig.FALLBACK_FAILURE_THRESHOLD} 次连接失败 ($reason)，已自动回退原服务器: $restoredUrl"
             )
-            updateNotification("已自动回退原服务器")
+            refreshForegroundNotification(overrideStatus = "已自动回退原服务器")
             publishUiSnapshot()
             serviceScope.launch {
                 delay(250L)
@@ -599,23 +649,46 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             serverOverrideIntervalMs = PowerPolicy.clampServerOverride(intervalMs)
         }
 
-        // Optional metadata refresh from server (e.g. MCMS asset code or device rename)
+        // Sync device metadata from server (device rename, asset code, group change)
+        val prevName = AgentConfig.getDeviceName(this)
+        val prevAsset = AgentConfig.getAssetCode(this)
+        val prevGroup = AgentConfig.getGroupName(this)
+
+        val ackName = payload.optString("deviceName", "").ifBlank { payload.optString("name", "") }.trim().ifBlank { null }
+        val ackAsset = when {
+            payload.has("assetCode") -> payload.optString("assetCode", "").trim()
+            payload.has("mcmsAssetCode") -> payload.optString("mcmsAssetCode", "").trim()
+            else -> null
+        }
+        val ackGroup = if (payload.has("groupName")) payload.optString("groupName", "").trim() else null
+
         AgentConfig.updateDeviceMeta(
             context = this,
-            deviceName = payload.optString("deviceName", "").ifBlank { null },
-            assetCode = payload.optString("assetCode", payload.optString("mcmsAssetCode", "")).ifBlank { null }
+            deviceName = ackName,
+            assetCode = ackAsset,
+            groupName = ackGroup
         )
+        val metaChanged = prevName != AgentConfig.getDeviceName(this) ||
+            prevAsset != AgentConfig.getAssetCode(this) ||
+            prevGroup != AgentConfig.getGroupName(this)
 
         // Remote config sync
+        var remoteConfigChanged = false
         val rc = payload.optJSONObject("remoteConfig")
         if (rc != null) {
             val hash = rc.optString("hash", "")
             val values = rc.optJSONObject("values")
-            if (hash.isNotBlank() && values != null) {
-                AgentConfig.saveRemoteConfig(this, hash, values)
+            if (hash.isNotBlank() && (values != null || hash != AgentConfig.getRemoteConfigHash(this))) {
+                val effectiveValues = values ?: JSONObject()
+                AgentConfig.saveRemoteConfig(this, hash, effectiveValues)
                 syncSilentKeepAliveAudio()
-                RingLogBuffer.i("Config", "Synced remote config (hash=${hash.take(10)}, keys=${values.length()})")
+                remoteConfigChanged = true
+                RingLogBuffer.i("Config", "Synced remote config (hash=${hash.take(10)}, keys=${effectiveValues.length()})")
             }
+        }
+
+        if (metaChanged || remoteConfigChanged) {
+            refreshForegroundNotification()
         }
 
         // Enterprise policy push (Device Owner only)
@@ -907,6 +980,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 lastIpProbeSuccessMs = System.currentTimeMillis()
                 lastProbedCellularHandle = cellularNet?.networkHandle ?: 0L
                 AgentConfig.saveCachedPublicIp(this@CoreManageService, result.ip, result.sourceUrl)
+                refreshForegroundNotification()
                 RingLogBuffer.traceLocal(
                     "PublicIP",
                     "Detected public IP ${result.ip} via ${result.sourceUrl} (cellular=${cellularNet != null})"
@@ -1049,11 +1123,70 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
     // --- Foreground Notification & System Monitors ---
 
-    private fun ensureForegroundNotification(contentText: String) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private fun renderForegroundNotificationContent(overrideStatus: String? = null): NotificationTemplateRenderer.RenderedNotification {
+        val enrolled = AgentConfig.isEnrolled(this)
+        val modeLabel = if (EnterprisePolicyManager.isDeviceOwner(this)) "企业专机" else "标准模式"
+        val tunnelLabel = if (isTunnelClientReady()) {
+            when (tunnelClient.currentState()) {
+                TunnelClient.STATE_CONNECTED -> "在线"
+                TunnelClient.STATE_CONNECTING -> "连接中"
+                else -> "重连中"
+            }
+        } else {
+            "启动中"
+        }
+        val cellLabel = if (isCellularBinderReady() && cellularBinder.isCellularReady()) {
+            "4G/5G就绪"
+        } else {
+            "无移动网络"
+        }
+        val rawVer = DeviceInfoCollector.getAgentVersionName(this).trim()
+        val versionLabel = when {
+            rawVer.isEmpty() -> ""
+            rawVer.startsWith("v", ignoreCase = true) -> rawVer
+            else -> "v$rawVer"
+        }
+        val data = NotificationTemplateRenderer.ContextData(
+            deviceName = AgentConfig.getDeviceName(this).ifBlank { "${Build.BRAND} ${Build.MODEL}".trim() },
+            assetCode = AgentConfig.getAssetCode(this),
+            groupName = AgentConfig.getGroupName(this),
+            mode = modeLabel,
+            status = tunnelLabel,
+            network = cellLabel,
+            publicIp = AgentConfig.getCachedPublicIp(this)?.ip ?: "",
+            version = versionLabel
+        )
+        val titleTpl = AgentConfig.getRemoteString(
+            this,
+            NotificationTemplateRenderer.KEY_TITLE_TEMPLATE,
+            NotificationTemplateRenderer.DEFAULT_TITLE_TEMPLATE
+        )
+        val bodyTpl = AgentConfig.getRemoteString(
+            this,
+            NotificationTemplateRenderer.KEY_BODY_TEMPLATE,
+            NotificationTemplateRenderer.DEFAULT_BODY_TEMPLATE
+        )
+        val channelName = AgentConfig.getRemoteString(
+            this,
+            NotificationTemplateRenderer.KEY_CHANNEL_NAME,
+            NotificationTemplateRenderer.DEFAULT_CHANNEL_NAME
+        )
+        return NotificationTemplateRenderer.renderNotification(
+            titleTemplate = titleTpl,
+            bodyTemplate = bodyTpl,
+            channelName = channelName,
+            data = data,
+            enrolled = enrolled,
+            overrideStatus = overrideStatus
+        )
+    }
+
+    private fun ensureNotificationChannel(nm: NotificationManager, channelName: String) {
+        val cleanName = channelName.trim().ifBlank { NotificationTemplateRenderer.DEFAULT_CHANNEL_NAME }
+        if (cleanName == lastAppliedChannelName) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "PhoneManager 企业托管服务",
+            cleanName,
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             setShowBadge(false)
@@ -1061,8 +1194,15 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             enableVibration(false)
         }
         nm.createNotificationChannel(channel)
+        lastAppliedChannelName = cleanName
+    }
 
-        val notif = buildNotification(contentText)
+    private fun ensureForegroundNotification(overrideStatus: String? = null) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val rendered = renderForegroundNotificationContent(overrideStatus)
+        ensureNotificationChannel(nm, rendered.channelName)
+
+        val notif = buildNotification(rendered.title, rendered.body)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIF_ID,
@@ -1074,15 +1214,17 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         }
     }
 
-    private fun updateNotification(contentText: String) {
+    private fun refreshForegroundNotification(overrideStatus: String? = null) {
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIF_ID, buildNotification(contentText))
+            val rendered = renderForegroundNotificationContent(overrideStatus)
+            ensureNotificationChannel(nm, rendered.channelName)
+            nm.notify(NOTIF_ID, buildNotification(rendered.title, rendered.body))
         } catch (_: Exception) {
         }
     }
 
-    private fun buildNotification(contentText: String): Notification {
+    private fun buildNotification(title: String, body: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -1095,33 +1237,21 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             Intent(ACTION_NOTIF_DISMISSED).setPackage(packageName),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val modeLabel = if (EnterprisePolicyManager.isDeviceOwner(this)) "企业专机" else "标准模式"
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield_status)
-            .setContentTitle("PhoneManager · $modeLabel")
-            .setContentText(contentText)
+            .setContentTitle(title)
+            .setContentText(body)
             .setOngoing(true)
             .setContentIntent(contentPi)
             .setDeleteIntent(dismissPi)
             .build()
     }
 
-    private fun buildNotificationSummary(): String {
-        if (!AgentConfig.isEnrolled(this)) return "未绑定 · 请打开客户端完成配置"
-        val tunnelLabel = when (tunnelClient.currentState()) {
-            TunnelClient.STATE_CONNECTED -> "在线"
-            TunnelClient.STATE_CONNECTING -> "连接中"
-            else -> "重连中"
-        }
-        val cellLabel = if (cellularBinder.isCellularReady()) "4G/5G就绪" else "无移动网络"
-        return "$tunnelLabel · $cellLabel"
-    }
-
     private fun registerNotifDismissReceiver() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == ACTION_NOTIF_DISMISSED) {
-                    updateNotification(buildNotificationSummary())
+                    refreshForegroundNotification()
                 }
             }
         }

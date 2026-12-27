@@ -180,12 +180,15 @@ type HeartbeatPayload struct {
 
 // HeartbeatAckPayload is sent back to the Agent inside "heartbeat_ack".
 type HeartbeatAckPayload struct {
-	ServerTime          int64                 `json:"serverTime"`
-	HeartbeatIntervalMs int64                 `json:"heartbeatIntervalMs"`
-	RequestAppList      bool                  `json:"requestAppList"`
-	RemoteConfig        RemoteConfigSnapshot  `json:"remoteConfig"`
-	PendingCommands     []map[string]any      `json:"pendingCommands,omitempty"`
-	EnterprisePolicy    json.RawMessage       `json:"enterprisePolicy,omitempty"`
+	ServerTime          int64                `json:"serverTime"`
+	HeartbeatIntervalMs int64                `json:"heartbeatIntervalMs"`
+	RequestAppList      bool                 `json:"requestAppList"`
+	DeviceName          string               `json:"deviceName"`
+	AssetCode           string               `json:"assetCode"`
+	GroupName           string               `json:"groupName"`
+	RemoteConfig        RemoteConfigSnapshot `json:"remoteConfig"`
+	PendingCommands     []map[string]any     `json:"pendingCommands,omitempty"`
+	EnterprisePolicy    json.RawMessage      `json:"enterprisePolicy,omitempty"`
 }
 
 // HeartbeatProcessor handles incoming Agent heartbeats, logs, command acks, and app list diffs.
@@ -410,10 +413,25 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 		pendingCmds = append(pendingCmds, p.otaSvc.PendingCommandsForDevice(dev.ID, p.externalURL)...)
 	}
 
+	groupName := ""
+	if dev.GroupID > 0 {
+		var grp model.DeviceGroup
+		if err := p.db.First(&grp, dev.GroupID).Error; err == nil {
+			groupName = grp.Name
+		}
+	}
+	assetCode := strings.TrimSpace(dev.AssetCode)
+	if assetCode == "" {
+		assetCode = strings.TrimSpace(dev.McmsAssetCode)
+	}
+
 	ack := &HeartbeatAckPayload{
 		ServerTime:          now.UnixMilli(),
 		HeartbeatIntervalMs: dev.HeartbeatIntervalMs,
 		RequestAppList:      requestApps,
+		DeviceName:          dev.Name,
+		AssetCode:           assetCode,
+		GroupName:           groupName,
 		RemoteConfig:        ackCfg,
 		PendingCommands:     pendingCmds,
 	}

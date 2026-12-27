@@ -70,6 +70,7 @@ import { copyText, formatBytes, formatRelativeTime, formatTime } from '@/utils/f
 
 interface Props {
   onReleaseCreated?: () => void;
+  onOpenKeystore?: () => void;
 }
 
 const RUNNING_STATUSES = new Set(['pending', 'syncing', 'building', 'importing']);
@@ -121,7 +122,7 @@ function formatDuration(ms?: number): string {
   return `${min}m ${rem}s`;
 }
 
-const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
+const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated, onOpenKeystore }) => {
   const access = useAccess();
   const tableActionRef = useRef<ActionType>();
   const logContainerRef = useRef<HTMLDivElement>(null);
@@ -247,6 +248,10 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
   };
 
   const handleOpenKeystoreModal = async () => {
+    if (onOpenKeystore) {
+      onOpenKeystore();
+      return;
+    }
     try {
       const fresh = await getKeystoreInfo();
       if (fresh) setKeystore(fresh);

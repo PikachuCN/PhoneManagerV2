@@ -1,22 +1,30 @@
 package com.mcms.phonemanager.agent.core
 
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.mcms.phonemanager.agent.R
 import com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -24,27 +32,33 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.lang.ref.WeakReference
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Full OTA upgrade & APK dispatch engine with explicit state machine:
  * `IDLE -> WAITING_WIFI -> DOWNLOADING -> DOWNLOADED -> INSTALLING -> INSTALLED / FAILED`.
  *
- * Features:
- * - Streaming download via shared [OkHttpClient] + SHA-256 integrity verification.
- * - 3-tier installation strategy:
- *   1. Device Owner silent `PackageInstaller.Session` (`USER_ACTION_NOT_REQUIRED`)
- *   2. Accessibility gated auto-confirm assist (armed strictly for target `packageName`)
- *   3. Standard system installer prompt (`PackageInstaller.Session` -> `STATUS_PENDING_USER_ACTION`,
- *      with native [OtaApkContentProvider] fallback if OEM ROM freezes session commit).
+ * Android 14 / 15 (`targetSdk = 35`) hardened design:
+ * - Static explicit [OtaInstallResultReceiver] target for `PackageInstaller.Session.commit`
+ *   `PendingIntent.FLAG_MUTABLE` (eliminates Android 14+ `IllegalArgumentException`).
+ * - Cloud OSS/R2 primary URL + local server auto-fallback with strict same-origin credential
+ *   isolation (`X-Device-UUID` / `X-Device-Secret` are NEVER leaked to third-party CDN/OSS hosts).
+ * - Pre-install local signing certificate SHA-256 check to catch `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
+ *   upfront with actionable Chinese diagnostics.
+ * - Foreground `WeakReference<Activity>` direct launch + background high-priority clickable
+ *   notification to overcome Android 15 Background Activity Launch (BAL) restrictions.
  */
 class OtaUpgradeManager(
     private val context: Context,
     private val httpClient: OkHttpClient,
     private val scope: CoroutineScope,
-    private val onStateReport: (taskId: Long, state: String, message: String) -> Unit
+    private val onStateReport: (taskId: Long, state: String, message: String) -> Unit,
+    private val onUiProgressChanged: () -> Unit = {}
 ) {
     companion object {
         const val STATE_WAITING_WIFI = "WAITING_WIFI"
@@ -54,8 +68,42 @@ class OtaUpgradeManager(
         const val STATE_INSTALLED = "INSTALLED"
         const val STATE_FAILED = "FAILED"
 
-        private const val ACTION_INSTALL_RESULT = "com.mcms.phonemanager.agent.OTA_INSTALL_RESULT"
+        const val ACTION_INSTALL_RESULT = "com.mcms.phonemanager.agent.OTA_INSTALL_RESULT"
+        private const val EXTRA_SESSION_ID = "session_id"
+        private const val EXTRA_TASK_ID = "task_id"
+        private const val EXTRA_APK_PATH = "apk_path"
+        private const val EXTRA_PACKAGE_NAME = "package_name"
+        private const val EXTRA_VERSION_NAME = "version_name"
+
+        const val OTA_CONFIRM_CHANNEL_ID = "pm2_ota_confirm_channel"
+        const val OTA_CONFIRM_CHANNEL_NAME = "客户端升级确认"
+        const val OTA_CONFIRM_NOTIF_ID = 2009
+
+        const val SIGNATURE_CONFLICT_MESSAGE =
+            "签名冲突 (INSTALL_FAILED_UPDATE_INCOMPATIBLE)：新包签名与手机已装旧版不一致，请在管理后台执行企业统一重签名（或先卸载旧版再安装）"
+
         private const val SESSION_TIMEOUT_MS = 60_000L
+
+        private val foregroundActivityRef = AtomicReference<WeakReference<Activity>?>(null)
+        private val updateSeqGen = AtomicLong(0L)
+
+        /** Registers foreground [Activity] strictly via [WeakReference] (must pair with [detachForegroundActivity] in `onStop`). */
+        fun attachForegroundActivity(activity: Activity) {
+            foregroundActivityRef.set(WeakReference(activity))
+        }
+
+        /** Clears foreground [Activity] reference on `onStop` to guarantee zero Activity memory leaks. */
+        fun detachForegroundActivity(activity: Activity) {
+            val current = foregroundActivityRef.get()?.get()
+            if (current == null || current === activity) {
+                foregroundActivityRef.set(null)
+            }
+        }
+
+        internal fun getLiveForegroundActivity(): Activity? {
+            val act = foregroundActivityRef.get()?.get() ?: return null
+            return if (!act.isFinishing && !act.isDestroyed) act else null
+        }
 
         fun computeFileSha256(file: File): String {
             val md = MessageDigest.getInstance("SHA-256")
@@ -72,6 +120,232 @@ class OtaUpgradeManager(
             for (b in digest) sb.append(String.format("%02x", b))
             return sb.toString()
         }
+
+        /**
+         * Returns true ONLY when [targetUrl] shares exact `scheme + host + port` with [serverUrl].
+         * Ensures device credentials (`X-Device-UUID`, `X-Device-Secret`) are never sent to OSS/R2/CDN hosts.
+         */
+        fun isSameOrigin(targetUrl: String, serverUrl: String): Boolean {
+            val target = targetUrl.trim().toHttpUrlOrNull() ?: return false
+            val server = AgentConfig.normalizeUrl(serverUrl).toHttpUrlOrNull() ?: return false
+            return target.scheme.equals(server.scheme, ignoreCase = true) &&
+                target.host.equals(server.host, ignoreCase = true) &&
+                target.port == server.port
+        }
+
+        fun resolveAbsoluteUrl(rawUrl: String, serverUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                return trimmed
+            }
+            val base = AgentConfig.normalizeUrl(serverUrl)
+            if (base.isEmpty()) return ""
+            val path = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+            return "$base$path"
+        }
+
+        /**
+         * Builds ordered deduplicated download candidates:
+         * 1. Primary URL (typically Cloud OSS/R2 accelerated URL or external URL)
+         * 2. Explicit `fallbackDownloadUrl` (if distinct from primary)
+         * 3. Connected local server URL (`<serverUrl>/api/v1/agent/apk-download/<releaseId>`) whenever
+         *    not already covered, protecting against cloud outages or `externalUrl` LAN/WAN mismatch.
+         */
+        fun resolveDownloadCandidates(
+            primaryUrl: String,
+            fallbackUrl: String?,
+            releaseId: Long,
+            serverUrl: String
+        ): List<String> {
+            val result = LinkedHashSet<String>()
+            val resolvedPrimary = resolveAbsoluteUrl(primaryUrl, serverUrl)
+            if (resolvedPrimary.isNotEmpty()) {
+                result.add(resolvedPrimary)
+            }
+            val resolvedFallback = resolveAbsoluteUrl(fallbackUrl.orEmpty(), serverUrl)
+            if (resolvedFallback.isNotEmpty()) {
+                result.add(resolvedFallback)
+            }
+            val cleanServer = AgentConfig.normalizeUrl(serverUrl)
+            if (releaseId > 0L && cleanServer.isNotEmpty()) {
+                val localDefault = "$cleanServer/api/v1/agent/apk-download/$releaseId"
+                if (resolvedPrimary.isEmpty() || !isSameOrigin(resolvedPrimary, cleanServer) || resolvedPrimary != localDefault) {
+                    result.add(localDefault)
+                }
+            }
+            return result.toList()
+        }
+
+        /** Builds `GET /api/v1/agent/latest-apk` URL, omitting `channel` when blank so server uses device's assigned channel. */
+        fun buildLatestApkUrl(
+            serverUrl: String,
+            channel: String,
+            abi: String,
+            currentVersionCode: Int
+        ): String {
+            val base = AgentConfig.normalizeUrl(serverUrl)
+            val params = mutableListOf<String>()
+            if (channel.isNotBlank()) {
+                params.add("channel=${URLEncoder.encode(channel.trim(), "UTF-8")}")
+            }
+            if (abi.isNotBlank()) {
+                params.add("abi=${URLEncoder.encode(abi.trim(), "UTF-8")}")
+            }
+            params.add("currentVersionCode=$currentVersionCode")
+            return "$base/api/v1/agent/latest-apk?${params.joinToString("&")}"
+        }
+
+        /** Checks whether an incoming APK's signing certificates are compatible with the currently installed package. */
+        fun areSigningCertsCompatible(
+            installedCurrent: Set<String>,
+            archiveCurrent: Set<String>,
+            archiveHistory: Set<String> = archiveCurrent
+        ): Boolean {
+            if (installedCurrent.isEmpty() || archiveCurrent.isEmpty()) return true
+            if (installedCurrent == archiveCurrent) return true
+            return installedCurrent.size == 1 && archiveHistory.contains(installedCurrent.first())
+        }
+
+        /** Translates Android [PackageInstaller] failure codes into actionable Chinese diagnostics. */
+        fun translateInstallFailure(status: Int, rawMessage: String?): String {
+            val raw = rawMessage?.trim().orEmpty()
+            val upper = raw.uppercase()
+            if (upper.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") ||
+                upper.contains("SIGNATURES DO NOT MATCH") ||
+                upper.contains("INCONSISTENT_CERTIFICATES")
+            ) {
+                return SIGNATURE_CONFLICT_MESSAGE
+            }
+            if (upper.contains("INSTALL_FAILED_VERSION_DOWNGRADE")) {
+                return "版本降级被拒绝 (INSTALL_FAILED_VERSION_DOWNGRADE)：新包版本号低于手机当前已安装版本"
+            }
+            val detailSuffix = if (raw.isNotEmpty()) "（$raw）" else ""
+            return when (status) {
+                PackageInstaller.STATUS_FAILURE_CONFLICT ->
+                    "安装冲突 (STATUS_FAILURE_CONFLICT)：新包与手机已装应用存在签名或权限冲突$detailSuffix"
+                PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                    "设备不兼容 (STATUS_FAILURE_INCOMPATIBLE)：该 APK 与当前 Android 版本或 CPU 架构不兼容$detailSuffix"
+                PackageInstaller.STATUS_FAILURE_STORAGE ->
+                    "存储空间不足 (STATUS_FAILURE_STORAGE)：手机剩余存储空间不足，请清理空间后重试$detailSuffix"
+                PackageInstaller.STATUS_FAILURE_ABORTED ->
+                    "安装已取消 (STATUS_FAILURE_ABORTED)：用户取消了安装或系统终止了本次安装$detailSuffix"
+                PackageInstaller.STATUS_FAILURE_INVALID ->
+                    "安装包无效或损坏 (STATUS_FAILURE_INVALID)：APK 解析校验失败，请重新下载后重试$detailSuffix"
+                PackageInstaller.STATUS_FAILURE_BLOCKED ->
+                    "安装被系统拦截 (STATUS_FAILURE_BLOCKED)：请检查是否已开启「允许安装未知应用」或系统安装限制$detailSuffix"
+                else ->
+                    "安装失败 (status=$status)$detailSuffix"
+            }
+        }
+
+        /** Posts a high-priority clickable notification whose tap directly launches [confirmIntent], bypassing Android 15 BAL. */
+        fun postInstallConfirmNotification(
+            context: Context,
+            confirmIntent: Intent,
+            versionName: String = "",
+            packageName: String = ""
+        ) {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val channel = NotificationChannel(
+                    OTA_CONFIRM_CHANNEL_ID,
+                    OTA_CONFIRM_CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "客户端或企业业务应用新版本下载完成后的安装确认提醒"
+                    enableVibration(true)
+                    setShowBadge(true)
+                }
+                nm.createNotificationChannel(channel)
+
+                val launchIntent = Intent(confirmIntent).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val pi = PendingIntent.getActivity(
+                    context,
+                    OTA_CONFIRM_NOTIF_ID,
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val verSuffix = if (versionName.isNotBlank()) {
+                    val v = if (versionName.startsWith("v", ignoreCase = true)) versionName else "v$versionName"
+                    " ($v)"
+                } else ""
+                val title = "新版本已下载就绪$verSuffix"
+                val body = if (packageName.isNotBlank() && packageName != context.packageName) {
+                    "点击立即确认安装 $packageName"
+                } else {
+                    "点击立即确认完成 PhoneManager 更新"
+                }
+                val notif = Notification.Builder(context, OTA_CONFIRM_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_shield_status)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setAutoCancel(true)
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .setContentIntent(pi)
+                    .build()
+                nm.notify(OTA_CONFIRM_NOTIF_ID, notif)
+            } catch (e: Exception) {
+                RingLogBuffer.w("OTA", "Post install-confirm notification failed: ${e.message}")
+            }
+        }
+
+        fun cancelInstallConfirmNotification(context: Context) {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(OTA_CONFIRM_NOTIF_ID)
+            } catch (_: Exception) {
+            }
+        }
+
+        /** Handles a static receiver callback if [CoreManageService] happens to be restarting. */
+        fun handleOrphanInstallResult(context: Context, intent: Intent) {
+            val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
+            val versionName = intent.getStringExtra(EXTRA_VERSION_NAME) ?: ""
+            val pkgName = intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: ""
+            when (status) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    val confirmIntent = extractConfirmIntent(intent) ?: return
+                    postInstallConfirmNotification(context, confirmIntent, versionName, pkgName)
+                    try {
+                        val fg = getLiveForegroundActivity()
+                        if (fg != null) {
+                            Handler(Looper.getMainLooper()).post {
+                                try {
+                                    fg.startActivity(confirmIntent)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        } else {
+                            context.startActivity(Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                PackageInstaller.STATUS_SUCCESS -> {
+                    cancelInstallConfirmNotification(context)
+                    RingLogBuffer.i("OTA", "Orphan install result: STATUS_SUCCESS ($pkgName)")
+                }
+                else -> {
+                    cancelInstallConfirmNotification(context)
+                    val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                    RingLogBuffer.e("OTA", "Orphan install failed: ${translateInstallFailure(status, msg)}")
+                }
+            }
+        }
+
+        private fun extractConfirmIntent(intent: Intent): Intent? {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_INTENT)
+            }
+        }
     }
 
     data class OtaTaskState(
@@ -81,57 +355,42 @@ class OtaUpgradeManager(
         val versionCode: Int,
         val versionName: String,
         val downloadUrl: String,
+        val fallbackDownloadUrl: String = "",
         val expectedSha256: String,
         val mode: String,         // "silent" | "confirm"
         val allowMetered: Boolean,
         val approved: Boolean,
         val state: String,
+        val progress: Int = 0,
         val message: String = "",
-        val localFilePath: String = ""
+        val localFilePath: String = "",
+        val manualTriggered: Boolean = false,
+        val updateSeq: Long = 0L
     )
 
     private val activeTask = AtomicReference<OtaTaskState?>(null)
     private val pendingSessions = ConcurrentHashMap<Int, Runnable>()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var resultReceiver: BroadcastReceiver? = null
 
     fun register() {
-        if (resultReceiver != null) return
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context, intent: Intent) {
-                if (intent.action != ACTION_INSTALL_RESULT) return
-                handleInstallResult(ctx, intent)
-            }
-        }
-        val filter = IntentFilter(ACTION_INSTALL_RESULT)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            context.registerReceiver(receiver, filter)
-        }
-        resultReceiver = receiver
+        // PackageInstaller results are delivered to static explicit OtaInstallResultReceiver
+        // declared in AndroidManifest.xml (Android 14/15 FLAG_MUTABLE compliant).
     }
 
     fun unregister() {
-        resultReceiver?.let {
-            try {
-                context.unregisterReceiver(it)
-            } catch (_: Exception) {
-            }
-        }
-        resultReceiver = null
         pendingSessions.values.forEach { mainHandler.removeCallbacks(it) }
         pendingSessions.clear()
     }
+
+    fun currentTaskSnapshot(): OtaTaskState? = activeTask.get()
 
     fun currentPendingApkJson(): JSONObject? {
         val task = activeTask.get() ?: return null
         val progress = when (task.state) {
             STATE_WAITING_WIFI -> 5
-            STATE_DOWNLOADING -> 40
+            STATE_DOWNLOADING -> task.progress.coerceIn(5, 79)
             STATE_DOWNLOADED -> 80
-            STATE_INSTALLING -> 95
+            STATE_INSTALLING -> task.progress.coerceIn(85, 95)
             STATE_INSTALLED -> 100
             else -> 0
         }
@@ -152,6 +411,7 @@ class OtaUpgradeManager(
             put("versionCode", task.versionCode)
             put("versionName", task.versionName)
             put("state", task.state)
+            put("progress", task.progress)
             put("message", task.message)
         }
     }
@@ -160,19 +420,43 @@ class OtaUpgradeManager(
     fun startTask(payload: JSONObject) {
         val taskId = payload.optLong("taskId", payload.optLong("id", 0L))
         val releaseId = payload.optLong("releaseId", 0L)
-        val pkgName = payload.optString("packageName", context.packageName)
+        val pkgName = payload.optString("packageName", "").ifBlank { context.packageName }
         val vCode = payload.optInt("versionCode", 0)
         val vName = payload.optString("versionName", "")
         val rawUrl = payload.optString("downloadUrl", "").ifBlank {
-            if (releaseId > 0) "/api/v1/agent/apk-download/$releaseId" else ""
+            if (releaseId > 0L) "/api/v1/agent/apk-download/$releaseId" else ""
+        }
+        val fallbackUrl = payload.optString("fallbackDownloadUrl", "").ifBlank {
+            payload.optString("localDownloadUrl", "")
         }
         val sha256 = payload.optString("sha256", "").lowercase()
         val mode = payload.optString("installMode", payload.optString("mode", "silent")).lowercase()
         val allowMetered = payload.optBoolean("allowMetered", false)
         val approved = payload.optBoolean("approved", mode == "silent")
+        val manualTriggered = payload.optBoolean("manualTriggered", false)
 
-        if (rawUrl.isBlank()) {
-            report(taskId, STATE_FAILED, "Missing APK download URL")
+        if (rawUrl.isBlank() && fallbackUrl.isBlank()) {
+            val failed = OtaTaskState(
+                taskId = taskId,
+                releaseId = releaseId,
+                packageName = pkgName,
+                versionCode = vCode,
+                versionName = vName,
+                downloadUrl = "",
+                fallbackDownloadUrl = "",
+                expectedSha256 = sha256,
+                mode = mode,
+                allowMetered = allowMetered,
+                approved = approved,
+                state = STATE_FAILED,
+                progress = 0,
+                message = "服务端未提供有效的 APK 下载地址",
+                manualTriggered = manualTriggered,
+                updateSeq = updateSeqGen.incrementAndGet()
+            )
+            activeTask.set(failed)
+            report(taskId, STATE_FAILED, failed.message)
+            notifyUiChanged()
             return
         }
 
@@ -187,11 +471,25 @@ class OtaUpgradeManager(
         ) {
             val verifiedFile = File(existing.localFilePath)
             if (sha256.isBlank() || computeFileSha256(verifiedFile).equals(sha256, ignoreCase = true)) {
-                val approvedTask = existing.copy(approved = true, mode = mode)
+                val approvedTask = existing.copy(
+                    approved = true,
+                    mode = mode,
+                    manualTriggered = manualTriggered || existing.manualTriggered,
+                    updateSeq = updateSeqGen.incrementAndGet()
+                )
                 activeTask.set(approvedTask)
-                scope.launch { installApk(approvedTask, verifiedFile, autoAssist = true) }
+                scope.launch { verifySignatureAndInstall(approvedTask, verifiedFile, autoAssist = true) }
                 return
             }
+        }
+
+        // Avoid duplicate concurrent download for the exact same background push
+        if (!manualTriggered && existing != null &&
+            releaseId > 0L && existing.releaseId == releaseId &&
+            existing.state == STATE_DOWNLOADING
+        ) {
+            RingLogBuffer.i("OTA", "Release #$releaseId is already downloading; skipping duplicate push")
+            return
         }
 
         val task = OtaTaskState(
@@ -201,13 +499,18 @@ class OtaUpgradeManager(
             versionCode = vCode,
             versionName = vName,
             downloadUrl = rawUrl,
+            fallbackDownloadUrl = fallbackUrl,
             expectedSha256 = sha256,
             mode = mode,
             allowMetered = allowMetered,
             approved = approved,
-            state = STATE_WAITING_WIFI
+            state = STATE_WAITING_WIFI,
+            progress = 5,
+            manualTriggered = manualTriggered,
+            updateSeq = updateSeqGen.incrementAndGet()
         )
         activeTask.set(task)
+        notifyUiChanged()
 
         scope.launch {
             proceedTask(task)
@@ -229,11 +532,11 @@ class OtaUpgradeManager(
         if (task.state != STATE_DOWNLOADED && task.state != STATE_FAILED) return
         val file = File(task.localFilePath)
         if (!file.exists()) {
-            updateAndReport(task, STATE_FAILED, "Downloaded APK file missing")
+            updateAndReport(task, STATE_FAILED, "已下载的 APK 文件已丢失，请重新推送", progress = 0)
             return
         }
         scope.launch {
-            installApk(task, file, autoAssist = true)
+            verifySignatureAndInstall(task, file, autoAssist = true)
         }
     }
 
@@ -241,21 +544,25 @@ class OtaUpgradeManager(
     fun onPackageInstalled(installedPkg: String) {
         val task = activeTask.get() ?: return
         if (task.packageName != installedPkg) return
+        cancelInstallConfirmNotification(context)
         AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
-        updateAndReport(task, STATE_INSTALLED, "Package $installedPkg installed")
+        updateAndReport(task, STATE_INSTALLED, "应用 $installedPkg 安装成功", progress = 100)
         try {
             if (task.localFilePath.isNotBlank()) File(task.localFilePath).delete()
         } catch (_: Exception) {
         }
     }
 
-    /** Checks `GET /api/v1/agent/latest-apk` manually (triggered by UI "检查更新"). */
-    suspend fun checkLatestRelease(channel: String = "stable"): JSONObject? = withContext(Dispatchers.IO) {
+    /**
+     * Checks `GET /api/v1/agent/latest-apk` manually (triggered by UI "检查更新").
+     * Defaults to empty [channel] so the server resolves the device's assigned `agentChannel` (`stable`/`beta`).
+     */
+    suspend fun checkLatestRelease(channel: String = ""): JSONObject? = withContext(Dispatchers.IO) {
         val baseUrl = AgentConfig.getServerUrl(context)
         if (baseUrl.isBlank()) return@withContext null
         val abi = DeviceInfoCollector.getPrimaryAbi()
         val curCode = DeviceInfoCollector.getAgentVersionCode(context)
-        val url = "$baseUrl/api/v1/agent/latest-apk?channel=$channel&abi=$abi&currentVersionCode=$curCode"
+        val url = buildLatestApkUrl(baseUrl, channel, abi, curCode)
         val req = Request.Builder()
             .url(url)
             .header("X-Device-UUID", AgentConfig.getDeviceUuid(context))
@@ -271,30 +578,105 @@ class OtaUpgradeManager(
         }
     }
 
+    /** Invoked by static [OtaInstallResultReceiver] via [CoreManageService]. */
+    fun handleInstallResult(ctx: Context, intent: Intent) {
+        val sessionId = intent.getIntExtra(
+            EXTRA_SESSION_ID,
+            intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        )
+        val taskId = intent.getLongExtra(EXTRA_TASK_ID, 0L)
+        pendingSessions.remove(sessionId)?.let { mainHandler.removeCallbacks(it) }
+
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
+        val rawMsg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: ""
+        val task = activeTask.get()
+        val versionName = task?.versionName?.ifBlank { intent.getStringExtra(EXTRA_VERSION_NAME) ?: "" }
+            ?: (intent.getStringExtra(EXTRA_VERSION_NAME) ?: "")
+        val pkgName = task?.packageName?.ifBlank { intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: "" }
+            ?: (intent.getStringExtra(EXTRA_PACKAGE_NAME) ?: "")
+
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val confirmIntent = extractConfirmIntent(intent)
+                if (confirmIntent == null) {
+                    val err = "系统安装器未返回确认页面 Intent"
+                    RingLogBuffer.e("OTA", err)
+                    if (task != null) updateAndReport(task, STATE_FAILED, err, progress = 0)
+                    else report(taskId, STATE_FAILED, err)
+                    return
+                }
+                val launchedForeground = dispatchConfirmUi(
+                    ctx = ctx,
+                    confirmIntent = confirmIntent,
+                    versionName = versionName,
+                    packageName = pkgName
+                )
+                val statusMsg = if (launchedForeground) {
+                    "已弹出系统安装确认，请点击确认完成更新"
+                } else {
+                    "新版本已下载就绪，请点击系统通知完成安装"
+                }
+                if (task != null) {
+                    updateProgressLocal(task, STATE_INSTALLING, 95, statusMsg)
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> {
+                cancelInstallConfirmNotification(ctx)
+                AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
+                if (task != null) {
+                    updateAndReport(task, STATE_INSTALLED, "更新安装成功", progress = 100)
+                    try {
+                        if (task.localFilePath.isNotBlank()) File(task.localFilePath).delete()
+                    } catch (_: Exception) {
+                    }
+                } else {
+                    report(taskId, STATE_INSTALLED, "更新安装成功")
+                }
+            }
+            else -> {
+                cancelInstallConfirmNotification(ctx)
+                AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
+                val friendlyErr = translateInstallFailure(status, rawMsg)
+                RingLogBuffer.e("OTA", "Install failed status=$status raw=$rawMsg -> $friendlyErr")
+                if (task != null) updateAndReport(task, STATE_FAILED, friendlyErr, progress = 0)
+                else report(taskId, STATE_FAILED, friendlyErr)
+            }
+        }
+    }
+
     private suspend fun proceedTask(initial: OtaTaskState) {
         if (!initial.allowMetered && !isUnmeteredWifi()) {
-            updateAndReport(initial, STATE_WAITING_WIFI, "Waiting for WiFi before downloading APK")
+            updateAndReport(initial, STATE_WAITING_WIFI, "等待连接 Wi-Fi 后自动下载更新", progress = 5)
             return
         }
 
-        val downloading = updateAndReport(initial, STATE_DOWNLOADING, "Downloading APK...")
+        val downloading = updateAndReport(initial, STATE_DOWNLOADING, "正在下载更新...", progress = 5)
         val apkFile = try {
             downloadAndVerify(downloading)
         } catch (e: Exception) {
-            updateAndReport(downloading, STATE_FAILED, "Download failed: ${e.message}")
+            updateAndReport(downloading, STATE_FAILED, "下载失败：${e.message ?: e.javaClass.simpleName}", progress = 0)
             return
         }
 
         val downloaded = downloading.copy(
             state = STATE_DOWNLOADED,
-            message = "Verified SHA256 (${apkFile.length() / 1024} KB)",
-            localFilePath = apkFile.absolutePath
+            progress = 80,
+            message = "下载并校验完成 (${apkFile.length() / 1024} KB)",
+            localFilePath = apkFile.absolutePath,
+            updateSeq = updateSeqGen.incrementAndGet()
         )
         activeTask.set(downloaded)
         report(downloaded.taskId, STATE_DOWNLOADED, downloaded.message)
+        notifyUiChanged()
+
+        // Local signing certificate pre-check immediately after SHA-256 verification
+        val sigError = verifySignatureCompatibility(apkFile, downloaded.packageName)
+        if (sigError != null) {
+            updateAndReport(downloaded, STATE_FAILED, sigError, progress = 0)
+            return
+        }
 
         if (downloaded.mode == "confirm" && !downloaded.approved) {
-            // Wait for admin ApproveInstall (which re-sends install_apk with approved=true)
             RingLogBuffer.i("OTA", "Task #${downloaded.taskId} downloaded; awaiting admin install approval")
             return
         }
@@ -302,15 +684,19 @@ class OtaUpgradeManager(
         installApk(downloaded, apkFile, autoAssist = true)
     }
 
+    private suspend fun verifySignatureAndInstall(task: OtaTaskState, apkFile: File, autoAssist: Boolean) {
+        val sigError = withContext(Dispatchers.IO) {
+            verifySignatureCompatibility(apkFile, task.packageName)
+        }
+        if (sigError != null) {
+            updateAndReport(task, STATE_FAILED, sigError, progress = 0)
+            return
+        }
+        installApk(task, apkFile, autoAssist)
+    }
+
     private suspend fun downloadAndVerify(task: OtaTaskState): File = withContext(Dispatchers.IO) {
         val baseUrl = AgentConfig.getServerUrl(context)
-        val fullUrl = if (task.downloadUrl.startsWith("http://", true) || task.downloadUrl.startsWith("https://", true)) {
-            task.downloadUrl
-        } else {
-            val path = if (task.downloadUrl.startsWith("/")) task.downloadUrl else "/${task.downloadUrl}"
-            "$baseUrl$path"
-        }
-
         val otaDir = File(context.filesDir, "ota").apply { mkdirs() }
         val safeName = "ota_${task.releaseId}_${task.versionCode}.apk"
         val finalFile = File(otaDir, safeName)
@@ -324,59 +710,244 @@ class OtaUpgradeManager(
             }
         }
 
-        val req = Request.Builder()
-            .url(fullUrl)
-            .header("X-Device-UUID", AgentConfig.getDeviceUuid(context))
-            .header("X-Device-Secret", AgentConfig.getDeviceSecret(context))
-            .get()
-            .build()
+        val candidates = resolveDownloadCandidates(
+            primaryUrl = task.downloadUrl,
+            fallbackUrl = task.fallbackDownloadUrl,
+            releaseId = task.releaseId,
+            serverUrl = baseUrl
+        )
+        if (candidates.isEmpty()) {
+            throw IOException("缺少有效的 APK 下载地址")
+        }
 
-        httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code} downloading $fullUrl")
+        val errors = mutableListOf<String>()
+        for ((index, candidateUrl) in candidates.withIndex()) {
+            if (index > 0) {
+                RingLogBuffer.w("OTA", "主下载地址失败，自动回退备用源 (${index + 1}/${candidates.size}): $candidateUrl")
+                updateProgressLocal(task, STATE_DOWNLOADING, 10, "主链下载失败，切换备用源重试...")
             }
-            val body = resp.body ?: throw IOException("Empty APK response")
+            try {
+                return@withContext downloadSingleCandidate(
+                    candidateUrl = candidateUrl,
+                    baseServerUrl = baseUrl,
+                    task = task,
+                    tmpFile = tmpFile,
+                    finalFile = finalFile
+                )
+            } catch (e: Exception) {
+                try { tmpFile.delete() } catch (_: Exception) {}
+                val reason = e.message ?: e.javaClass.simpleName
+                RingLogBuffer.w("OTA", "Candidate #${index + 1} failed ($candidateUrl): $reason")
+                errors.add(if (candidates.size > 1) "源${index + 1}($reason)" else reason)
+            }
+        }
+        throw IOException(errors.joinToString("；"))
+    }
+
+    private fun downloadSingleCandidate(
+        candidateUrl: String,
+        baseServerUrl: String,
+        task: OtaTaskState,
+        tmpFile: File,
+        finalFile: File
+    ): File {
+        val reqBuilder = Request.Builder().url(candidateUrl).get()
+        // STRICT same-origin credential isolation: NEVER send X-Device-Secret to OSS/R2/CDN hosts!
+        if (isSameOrigin(candidateUrl, baseServerUrl)) {
+            val uuid = AgentConfig.getDeviceUuid(context)
+            val secret = AgentConfig.getDeviceSecret(context)
+            if (uuid.isNotBlank()) reqBuilder.header("X-Device-UUID", uuid)
+            if (secret.isNotBlank()) reqBuilder.header("X-Device-Secret", secret)
+        }
+
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code}")
+            }
+            val body = resp.body ?: throw IOException("响应体为空")
+            val contentLength = body.contentLength()
             val md = MessageDigest.getInstance("SHA-256")
             var totalBytes = 0L
-            body.byteStream().use { input ->
-                FileOutputStream(tmpFile).use { out ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        md.update(buf, 0, n)
-                        totalBytes += n
+            var lastReportPct = -1
+            var lastReportAtMs = 0L
+            try {
+                body.byteStream().use { input ->
+                    FileOutputStream(tmpFile).use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            md.update(buf, 0, n)
+                            totalBytes += n
+
+                            val now = System.currentTimeMillis()
+                            if (contentLength > 0L) {
+                                val pct = ((totalBytes * 100L) / contentLength).toInt().coerceIn(0, 100)
+                                val mappedProgress = 5 + (pct * 70 / 100)
+                                if (pct - lastReportPct >= 5 || now - lastReportAtMs >= 350L) {
+                                    lastReportPct = pct
+                                    lastReportAtMs = now
+                                    updateProgressLocal(
+                                        task,
+                                        STATE_DOWNLOADING,
+                                        mappedProgress,
+                                        "正在下载 $pct% (${totalBytes / 1024} / ${contentLength / 1024} KB)..."
+                                    )
+                                }
+                            } else if (now - lastReportAtMs >= 400L) {
+                                lastReportAtMs = now
+                                updateProgressLocal(
+                                    task,
+                                    STATE_DOWNLOADING,
+                                    40,
+                                    "正在下载 (${totalBytes / 1024} KB)..."
+                                )
+                            }
+                        }
+                        out.flush()
                     }
-                    out.flush()
+                }
+            } finally {
+                if (totalBytes > 0L) {
+                    TrafficStatsTracker.recordOtaBytes(totalBytes)
                 }
             }
-            TrafficStatsTracker.recordOtaBytes(totalBytes)
 
             val actualSha = md.digest().joinToString("") { "%02x".format(it) }
             val expected = task.expectedSha256.ifBlank { resp.header("X-Apk-Sha256") ?: "" }
             if (expected.isNotBlank() && !actualSha.equals(expected, ignoreCase = true)) {
                 tmpFile.delete()
-                throw IOException("SHA256 mismatch: expected=${expected.take(12)} actual=${actualSha.take(12)}")
+                throw IOException("SHA256 不匹配 (期望=${expected.take(12)} 实际=${actualSha.take(12)})")
             }
             if (finalFile.exists()) finalFile.delete()
             if (!tmpFile.renameTo(finalFile)) {
                 tmpFile.copyTo(finalFile, overwrite = true)
                 tmpFile.delete()
             }
-            RingLogBuffer.i("OTA", "Downloaded & verified ${finalFile.name} (${totalBytes / 1024} KB)")
-            finalFile
+            RingLogBuffer.i("OTA", "Downloaded & verified ${finalFile.name} (${totalBytes / 1024} KB) from $candidateUrl")
+            return finalFile
         }
+    }
+
+    /**
+     * Compares signing certificates of [apkFile] against the currently installed target package.
+     * Returns null if compatible (or target package is not installed yet), or a diagnostic Chinese message on mismatch.
+     */
+    private fun verifySignatureCompatibility(apkFile: File, expectedPackageName: String): String? {
+        return try {
+            val archiveInfo = getArchivePackageInfoWithSignatures(apkFile.absolutePath) ?: return null
+            val targetPkg = archiveInfo.packageName?.takeIf { it.isNotBlank() } ?: expectedPackageName
+            if (targetPkg.isBlank()) return null
+
+            val installedInfo = try {
+                getInstalledPackageInfoWithSignatures(targetPkg)
+            } catch (_: PackageManager.NameNotFoundException) {
+                return null // Fresh installation: no existing package signature to conflict with
+            } ?: return null
+
+            val (installedCurrent, _) = extractSigningFingerprints(installedInfo)
+            val (archiveCurrent, archiveHistory) = extractSigningFingerprints(archiveInfo)
+            if (!areSigningCertsCompatible(installedCurrent, archiveCurrent, archiveHistory)) {
+                RingLogBuffer.e(
+                    "OTA",
+                    "Signature mismatch for $targetPkg: installed=${installedCurrent.firstOrNull()?.take(16)} archive=${archiveCurrent.firstOrNull()?.take(16)}"
+                )
+                SIGNATURE_CONFLICT_MESSAGE
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            RingLogBuffer.w("OTA", "Signature pre-check skipped: ${e.message}")
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getInstalledPackageInfoWithSignatures(packageName: String): PackageInfo? {
+        val pm = context.packageManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val info = pm.getPackageInfo(
+                packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+            )
+            if (info.signingInfo != null) info
+            else pm.getPackageInfo(
+                packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNATURES.toLong())
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            if (info.signingInfo != null) info
+            else pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+        } else {
+            pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getArchivePackageInfoWithSignatures(apkPath: String): PackageInfo? {
+        val pm = context.packageManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val info = pm.getPackageArchiveInfo(
+                apkPath,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+            )
+            if (info?.signingInfo != null) info
+            else pm.getPackageArchiveInfo(
+                apkPath,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNATURES.toLong())
+            ) ?: info
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES)
+            if (info?.signingInfo != null) info
+            else pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES) ?: info
+        } else {
+            pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
+        }
+    }
+
+    private fun extractSigningFingerprints(pkgInfo: PackageInfo): Pair<Set<String>, Set<String>> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = pkgInfo.signingInfo
+            if (si != null) {
+                val current = hashSignatures(si.apkContentsSigners)
+                val history = if (si.hasMultipleSigners()) {
+                    current
+                } else {
+                    hashSignatures(si.signingCertificateHistory).ifEmpty { current }
+                }
+                if (current.isNotEmpty()) {
+                    return Pair(current, history)
+                }
+            }
+        }
+        @Suppress("DEPRECATION")
+        val legacy = hashSignatures(pkgInfo.signatures)
+        return Pair(legacy, legacy)
+    }
+
+    private fun hashSignatures(signatures: Array<Signature>?): Set<String> {
+        if (signatures.isNullOrEmpty()) return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        val out = LinkedHashSet<String>(signatures.size)
+        for (sig in signatures) {
+            val bytes = sig.toByteArray()
+            if (bytes.isNotEmpty()) {
+                out.add(md.digest(bytes).joinToString("") { "%02x".format(it) })
+            }
+        }
+        return out
     }
 
     private suspend fun installApk(task: OtaTaskState, apkFile: File, autoAssist: Boolean) = withContext(Dispatchers.IO) {
         val isDo = EnterprisePolicyManager.isDeviceOwner(context)
         val tierLabel = when {
-            isDo -> "DeviceOwner-Silent"
-            autoAssist && AgentAccessibilityService.isRunning() -> "Accessibility-Assisted"
-            else -> "System-Confirm"
+            isDo -> "企业静默安装"
+            autoAssist && AgentAccessibilityService.isRunning() -> "无障碍辅助安装"
+            else -> "系统确认安装"
         }
-        val installing = updateAndReport(task, STATE_INSTALLING, "Installing ($tierLabel)...")
+        val installing = updateAndReport(task, STATE_INSTALLING, "正在校验并调起安装 ($tierLabel)...", progress = 90)
 
         // Tier 2: arm strictly gated Accessibility auto-confirm only for non-DO devices
         if (!isDo && autoAssist) {
@@ -384,38 +955,66 @@ class OtaUpgradeManager(
         }
 
         try {
-            commitPackageInstallerSession(apkFile, task.taskId, silent = isDo)
+            commitPackageInstallerSession(installing, apkFile, silent = isDo)
+        } catch (e: SecurityException) {
+            AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
+            if (!isDo && !canRequestPackageInstallsSafe()) {
+                updateAndReport(
+                    installing,
+                    STATE_FAILED,
+                    "缺少「允许安装未知应用」权限，请打开客户端并前往系统设置授权后重试",
+                    progress = 0
+                )
+            } else {
+                RingLogBuffer.w("OTA", "PackageInstaller SecurityException, trying fallback installer: ${e.message}")
+                tryFallbackInstaller(installing, apkFile)
+            }
         } catch (e: Exception) {
             RingLogBuffer.w("OTA", "PackageInstaller session failed, falling back to content URI: ${e.message}")
-            try {
-                launchFallbackInstaller(apkFile)
-            } catch (e2: Exception) {
-                AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
-                updateAndReport(installing, STATE_FAILED, "Install launch failed: ${e2.message}")
-            }
+            tryFallbackInstaller(installing, apkFile)
         }
     }
 
-    private fun commitPackageInstallerSession(apkFile: File, taskId: Long, silent: Boolean) {
+    private fun tryFallbackInstaller(installing: OtaTaskState, apkFile: File) {
+        try {
+            launchFallbackInstaller(installing, apkFile)
+        } catch (e2: Exception) {
+            AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
+            updateAndReport(installing, STATE_FAILED, "拉起系统安装器失败：${e2.message}", progress = 0)
+        }
+    }
+
+    private fun commitPackageInstallerSession(task: OtaTaskState, apkFile: File, silent: Boolean) {
         val installer = context.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        if (silent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            if (task.packageName.isNotBlank()) {
+                setAppPackageName(task.packageName)
+            }
+            if (apkFile.length() > 0L) {
+                setSize(apkFile.length())
+            }
+            if (silent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
         }
         val sessionId = installer.createSession(params)
-        val session = installer.openSession(sessionId)
+        var session: PackageInstaller.Session? = null
         try {
+            session = installer.openSession(sessionId)
             FileInputStream(apkFile).use { input ->
                 session.openWrite("base.apk", 0L, apkFile.length()).use { out ->
                     input.copyTo(out, 16 * 1024)
                     session.fsync(out)
                 }
             }
-            val resultIntent = Intent(ACTION_INSTALL_RESULT).apply {
-                setPackage(context.packageName)
-                putExtra("session_id", sessionId)
-                putExtra("task_id", taskId)
-                putExtra("apk_path", apkFile.absolutePath)
+            // Explicit static BroadcastReceiver component (Android 14/15 targetSdk=35 compliant!)
+            val resultIntent = Intent(context, OtaInstallResultReceiver::class.java).apply {
+                action = ACTION_INSTALL_RESULT
+                putExtra(EXTRA_SESSION_ID, sessionId)
+                putExtra(EXTRA_TASK_ID, task.taskId)
+                putExtra(EXTRA_APK_PATH, apkFile.absolutePath)
+                putExtra(EXTRA_PACKAGE_NAME, task.packageName)
+                putExtra(EXTRA_VERSION_NAME, task.versionName)
             }
             val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -426,69 +1025,97 @@ class OtaUpgradeManager(
 
             val timeoutTask = Runnable {
                 pendingSessions.remove(sessionId) ?: return@Runnable
-                RingLogBuffer.w("OTA", "Session $sessionId timed out; launching fallback installer")
+                RingLogBuffer.w("OTA", "Session $sessionId timed out; abandoning and launching fallback installer")
                 try { installer.abandonSession(sessionId) } catch (_: Exception) {}
-                try { launchFallbackInstaller(apkFile) } catch (_: Exception) {}
+                val curTask = activeTask.get() ?: task
+                tryFallbackInstaller(curTask, apkFile)
             }
             pendingSessions[sessionId] = timeoutTask
             mainHandler.postDelayed(timeoutTask, SESSION_TIMEOUT_MS)
 
             session.commit(pi.intentSender)
+        } catch (t: Throwable) {
+            pendingSessions.remove(sessionId)?.let { mainHandler.removeCallbacks(it) }
+            try { installer.abandonSession(sessionId) } catch (_: Exception) {}
+            throw t
         } finally {
-            session.close()
+            try { session?.close() } catch (_: Exception) {}
         }
     }
 
-    private fun launchFallbackInstaller(apkFile: File) {
+    private fun launchFallbackInstaller(task: OtaTaskState, apkFile: File) {
         val uri = OtaApkContentProvider.uriForApk(apkFile.name)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, OtaApkContentProvider.MIME_APK)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // Essential on Pixel / Android 14-15 so IntentResolver preserves content:// read grant
+            clipData = ClipData.newRawUri("apk", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(intent)
+        val launchedFg = dispatchConfirmUi(
+            ctx = context,
+            confirmIntent = intent,
+            versionName = task.versionName,
+            packageName = task.packageName
+        )
+        val msg = if (launchedFg) {
+            "已调用系统安装器，请确认安装"
+        } else {
+            "新版本已下载就绪，请点击系统通知完成安装"
+        }
+        updateProgressLocal(task, STATE_INSTALLING, 95, msg)
     }
 
-    private fun handleInstallResult(ctx: Context, intent: Intent) {
-        val sessionId = intent.getIntExtra("session_id", -1)
-        val taskId = intent.getLongExtra("task_id", 0L)
-        pendingSessions.remove(sessionId)?.let { mainHandler.removeCallbacks(it) }
-
-        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
-        val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: ""
-        val task = activeTask.get()
-
-        when (status) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                @Suppress("DEPRECATION")
-                val confirmIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-                } else {
-                    intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                }
-                if (confirmIntent != null) {
-                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    try {
-                        ctx.startActivity(confirmIntent)
-                        RingLogBuffer.i("OTA", "Launched system installer confirmation UI")
-                    } catch (e: Exception) {
-                        AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
-                        if (task != null) updateAndReport(task, STATE_FAILED, "Confirm UI launch failed: ${e.message}")
-                        else report(taskId, STATE_FAILED, "Confirm UI launch failed: ${e.message}")
+    /**
+     * Launches installer confirmation UI overcoming Android 15 BAL restrictions:
+     * 1. If [MainActivity] is in foreground (`WeakReference`), launches directly from that Activity.
+     * 2. Otherwise posts a high-priority clickable system notification AND attempts background launch
+     *    (for OEM ROMs or active Accessibility auto-confirm).
+     */
+    private fun dispatchConfirmUi(
+        ctx: Context,
+        confirmIntent: Intent,
+        versionName: String,
+        packageName: String
+    ): Boolean {
+        val fgActivity = getLiveForegroundActivity()
+        if (fgActivity != null) {
+            val directIntent = Intent(confirmIntent)
+            mainHandler.post {
+                try {
+                    if (!fgActivity.isFinishing && !fgActivity.isDestroyed) {
+                        fgActivity.startActivity(directIntent)
+                        RingLogBuffer.i("OTA", "Launched installer confirmation UI directly from foreground Activity")
+                        return@post
                     }
+                } catch (e: Exception) {
+                    RingLogBuffer.w("OTA", "Foreground Activity launch failed, falling back to notification: ${e.message}")
+                }
+                // Fallback if Activity went background right before post ran
+                postInstallConfirmNotification(ctx, confirmIntent, versionName, packageName)
+                try {
+                    ctx.startActivity(Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (_: Exception) {
                 }
             }
-            PackageInstaller.STATUS_SUCCESS -> {
-                AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
-                if (task != null) updateAndReport(task, STATE_INSTALLED, "Installed successfully")
-                else report(taskId, STATE_INSTALLED, "Installed successfully")
-            }
-            else -> {
-                AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
-                val err = "Install failed status=$status msg=$msg"
-                RingLogBuffer.e("OTA", err)
-                if (task != null) updateAndReport(task, STATE_FAILED, err)
-                else report(taskId, STATE_FAILED, err)
-            }
+            return true
+        }
+
+        // Background state: ALWAYS post clickable high-priority notification so Android 15 BAL never strands updates
+        postInstallConfirmNotification(ctx, confirmIntent, versionName, packageName)
+        try {
+            ctx.startActivity(Intent(confirmIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            RingLogBuffer.i("OTA", "Posted install-confirm notification & attempted background installer launch")
+        } catch (e: Exception) {
+            RingLogBuffer.w("OTA", "Background installer launch blocked (BAL); awaiting user tap on notification: ${e.message}")
+        }
+        return false
+    }
+
+    private fun canRequestPackageInstallsSafe(): Boolean {
+        return try {
+            context.packageManager.canRequestPackageInstalls()
+        } catch (_: Exception) {
+            true
         }
     }
 
@@ -504,10 +1131,39 @@ class OtaUpgradeManager(
         }
     }
 
-    private fun updateAndReport(task: OtaTaskState, newState: String, msg: String): OtaTaskState {
-        val updated = task.copy(state = newState, message = msg)
+    private fun updateProgressLocal(task: OtaTaskState, state: String, progress: Int, msg: String) {
+        val current = activeTask.get() ?: task
+        val updated = current.copy(
+            state = state,
+            progress = progress,
+            message = msg,
+            updateSeq = updateSeqGen.incrementAndGet()
+        )
+        activeTask.set(updated)
+        notifyUiChanged()
+    }
+
+    private fun updateAndReport(
+        task: OtaTaskState,
+        newState: String,
+        msg: String,
+        progress: Int = task.progress
+    ): OtaTaskState {
+        val current = activeTask.get()
+        val base = if (current != null && current.taskId == task.taskId && current.releaseId == task.releaseId) {
+            current
+        } else {
+            task
+        }
+        val updated = base.copy(
+            state = newState,
+            progress = progress,
+            message = msg,
+            updateSeq = updateSeqGen.incrementAndGet()
+        )
         activeTask.set(updated)
         report(updated.taskId, newState, msg)
+        notifyUiChanged()
         return updated
     }
 
@@ -515,6 +1171,13 @@ class OtaUpgradeManager(
         RingLogBuffer.i("OTA", "Task #$taskId -> $state: $message")
         try {
             onStateReport(taskId, state, message)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun notifyUiChanged() {
+        try {
+            onUiProgressChanged()
         } catch (_: Exception) {
         }
     }

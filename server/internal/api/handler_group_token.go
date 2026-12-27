@@ -347,6 +347,7 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 		EnrollmentToken   string `json:"enrollmentToken"`
 		TokenID           uint   `json:"tokenId"`
 		ReleaseID         uint   `json:"releaseId"`
+		DownloadSource    string `json:"downloadSource"` // auto | cloud | local
 		DownloadURL       string `json:"downloadUrl"`
 		SignatureChecksum string `json:"signatureChecksum"`
 		WifiSsid          string `json:"wifiSsid"`
@@ -387,6 +388,10 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 
 	downloadURL := strings.TrimSpace(req.DownloadURL)
 	sigChecksum := strings.TrimSpace(req.SignatureChecksum)
+	downloadSource := strings.ToLower(strings.TrimSpace(req.DownloadSource))
+	if downloadSource == "" {
+		downloadSource = "auto"
+	}
 
 	var rel model.ApkRelease
 	var hasRel bool
@@ -399,17 +404,50 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 		hasRel = s.db.Where("is_agent_package = ?", true).Order("version_code DESC").First(&rel).Error == nil
 	}
 
-	if downloadURL == "" && hasRel {
-		downloadURL = fmt.Sprintf("%s/api/v1/agent/apk-download/%d", serverURL, rel.ID)
+	localDownloadURL := ""
+	cloudDownloadURL := ""
+	downloadSourceUsed := "local"
+	if hasRel {
+		urls := s.otaSvc.ResolveReleaseDownloadURLs(&rel, serverURL)
+		localDownloadURL = urls.LocalURL
+		cloudDownloadURL = urls.CloudURL
+		if downloadURL != "" {
+			downloadSourceUsed = "custom"
+		} else {
+			switch downloadSource {
+			case "local":
+				downloadURL = localDownloadURL
+				downloadSourceUsed = "local"
+			case "cloud":
+				if cloudDownloadURL != "" {
+					downloadURL = cloudDownloadURL
+					downloadSourceUsed = "cloud"
+				} else {
+					downloadURL = localDownloadURL
+					downloadSourceUsed = "local"
+				}
+			default: // auto
+				if urls.IsCloudPrimary && cloudDownloadURL != "" {
+					downloadURL = cloudDownloadURL
+					downloadSourceUsed = "cloud"
+				} else {
+					downloadURL = localDownloadURL
+					downloadSourceUsed = "local"
+				}
+			}
+		}
+	} else if downloadURL != "" {
+		downloadSourceUsed = "custom"
 	}
+
+	ksInfo := s.otaSvc.GetKeystoreInfo()
 	if sigChecksum == "" && hasRel {
 		sigChecksum = rel.SignatureChecksum
 	}
-	if sigChecksum == "" {
-		if ksInfo := s.otaSvc.GetKeystoreInfo(); ksInfo.Configured && ksInfo.SignatureChecksum != "" {
-			sigChecksum = ksInfo.SignatureChecksum
-		}
+	if sigChecksum == "" && ksInfo.Configured && ksInfo.SignatureChecksum != "" {
+		sigChecksum = ksInfo.SignatureChecksum
 	}
+	signatureMatched := ksInfo.Configured && ksInfo.SignatureChecksum != "" && sigChecksum != "" && sigChecksum == ksInfo.SignatureChecksum
 
 	skipEnc := true
 	if req.SkipEncryption != nil {
@@ -425,7 +463,7 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 	}
 
 	qrPayload := map[string]any{
-		"android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME":           enterpriseAdminComponent,
+		"android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME":            enterpriseAdminComponent,
 		"android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": downloadURL,
 		"android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM":        sigChecksum,
 		"android.app.extra.PROVISIONING_SKIP_ENCRYPTION":                        skipEnc,
@@ -458,13 +496,22 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 	}
 
 	rawBytes, _ := json.Marshal(qrPayload)
-	OK(c, gin.H{
-		"qrJson":            string(rawBytes),
-		"payload":           qrPayload,
-		"componentName":     enterpriseAdminComponent,
-		"downloadUrl":       downloadURL,
-		"signatureChecksum": sigChecksum,
-		"serverUrl":         serverURL,
-		"enrollmentToken":   enrollToken,
-	})
+	resp := gin.H{
+		"qrJson":             string(rawBytes),
+		"payload":            qrPayload,
+		"componentName":      enterpriseAdminComponent,
+		"downloadUrl":        downloadURL,
+		"downloadSourceUsed": downloadSourceUsed,
+		"cloudDownloadUrl":   cloudDownloadURL,
+		"localDownloadUrl":   localDownloadURL,
+		"signatureChecksum":  sigChecksum,
+		"signatureMatched":   signatureMatched,
+		"serverUrl":          serverURL,
+		"enrollmentToken":    enrollToken,
+	}
+	if hasRel {
+		resp["releaseId"] = rel.ID
+		resp["versionName"] = rel.VersionName
+	}
+	OK(c, resp)
 }

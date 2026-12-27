@@ -134,8 +134,18 @@ func TestAutoOtaDefaultsSignatureChecksumAndCircuitBreaker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncFromGitHubWithOptions failed: %v", err)
 	}
-	if len(syncRes.Imported) != 1 || syncRes.Imported[0].SignatureChecksum != expectedSig || !syncRes.Imported[0].IsActive {
-		t.Fatalf("expected imported active APK with extracted signatureChecksum, got %+v", syncRes.Imported)
+	if ota.ExtractSignatureChecksum("SIGNATURE_CHECKSUM: "+expectedSig) != expectedSig {
+		t.Fatalf("ExtractSignatureChecksum helper failed")
+	}
+	ksInfo := svc.GetKeystoreInfo()
+	if !ksInfo.Configured || len(ksInfo.SignatureChecksum) != 43 {
+		t.Fatalf("expected enterprise keystore auto-initialized during GitHub sync, got %+v", ksInfo)
+	}
+	if len(syncRes.Imported) != 1 || !syncRes.Imported[0].SignedByServer || syncRes.Imported[0].SignatureChecksum != ksInfo.SignatureChecksum || !syncRes.Imported[0].IsActive {
+		t.Fatalf("expected imported active APK auto-resigned with enterprise keystore checksum %s, got %+v", ksInfo.SignatureChecksum, syncRes.Imported)
+	}
+	if syncRes.Imported[0].UpstreamSha256 == "" || syncRes.Imported[0].UpstreamSha256 == syncRes.Imported[0].Sha256 {
+		t.Fatalf("expected upstreamSha256 recorded and distinct from resigned sha256: %+v", syncRes.Imported[0])
 	}
 	if syncRes.AutoUpgradeTasks != 1 {
 		t.Fatalf("expected 1 auto-upgrade task (stable only, skipping manual), got %d", syncRes.AutoUpgradeTasks)

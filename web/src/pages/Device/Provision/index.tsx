@@ -1,6 +1,7 @@
 import {
   CameraOutlined,
   CheckCircleOutlined,
+  CloudOutlined,
   CodeOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -42,6 +43,7 @@ import {
   Form,
   Input,
   Popconfirm,
+  Radio,
   Result,
   Row,
   Select,
@@ -76,7 +78,7 @@ import {
   listEnrollmentTokens,
   updateEnrollmentToken,
 } from '@/services/enrollment';
-import { listApkReleases } from '@/services/ota';
+import { getKeystoreInfo, getOtaStorageConfig, listApkReleases } from '@/services/ota';
 import { getNetworkSummary } from '@/services/system';
 import { copyText, formatTime } from '@/utils/format';
 import { runUsbProvisionWorkflow, type ProvisionStepLog } from '@/utils/webadb/provisioner';
@@ -106,6 +108,8 @@ const ProvisionPage: React.FC = () => {
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
   const [tokens, setTokens] = useState<API.EnrollmentToken[]>([]);
   const [releases, setReleases] = useState<API.ApkRelease[]>([]);
+  const [keystore, setKeystore] = useState<API.KeystoreInfo | null>(null);
+  const [storageCfg, setStorageCfg] = useState<API.OtaStorageConfig | null>(null);
   const [netSummary, setNetSummary] = useState<API.NetworkSummary | null>(null);
   const [probeModalOpen, setProbeModalOpen] = useState(false);
   const [probeTargetUrl, setProbeTargetUrl] = useState<string | undefined>(undefined);
@@ -180,11 +184,13 @@ const ProvisionPage: React.FC = () => {
   ]);
 
   const loadMeta = async () => {
-    const [gList, tList, rList, nSummary] = await Promise.all([
+    const [gList, tList, rList, nSummary, ksInfo, stgCfg] = await Promise.all([
       listDeviceGroups().catch(() => []),
       listEnrollmentTokens().catch(() => []),
       listApkReleases().catch(() => []),
       getNetworkSummary(true).catch(() => null),
+      getKeystoreInfo().catch(() => null),
+      getOtaStorageConfig().catch(() => null),
     ]);
     const gArr = Array.isArray(gList) ? gList : [];
     const tArr = Array.isArray(tList) ? tList : [];
@@ -194,6 +200,12 @@ const ProvisionPage: React.FC = () => {
     setReleases(rArr);
     if (nSummary) {
       setNetSummary(nSummary);
+    }
+    if (ksInfo) {
+      setKeystore(ksInfo);
+    }
+    if (stgCfg) {
+      setStorageCfg(stgCfg);
     }
 
     const browserOnLoopback =
@@ -218,6 +230,7 @@ const ProvisionPage: React.FC = () => {
       const nextFields: Record<string, any> = {
         enrollmentToken: active.token,
         wifiSecurityType: 'WPA',
+        downloadSource: 'auto',
       };
       const existingQrUrl = qrForm.getFieldValue('serverUrl');
       if (defaultUrl && (!existingQrUrl || isLoopbackUrl(existingQrUrl))) {
@@ -248,7 +261,26 @@ const ProvisionPage: React.FC = () => {
     setSearchParams(next === 'usb-provision' ? {} : { tab: next }, { replace: true });
   };
 
-  const activeRelease = releases.find((r) => r.isActive && r.channel === 'stable') || releases[0];
+  const activeRelease =
+    releases.find((r) => r.isActive && r.channel === 'stable' && r.isAgentPackage !== false) ||
+    releases.find((r) => r.isAgentPackage !== false) ||
+    releases[0];
+  const activeReleaseSigMatched = Boolean(
+    keystore?.configured &&
+      activeRelease &&
+      (typeof activeRelease.signatureMatched === 'boolean'
+        ? activeRelease.signatureMatched
+        : Boolean(
+            keystore.signatureChecksum &&
+              activeRelease.signatureChecksum &&
+              keystore.signatureChecksum === activeRelease.signatureChecksum,
+          )),
+  );
+  const cloudReadyForQr = Boolean(
+    storageCfg?.enabled &&
+      activeRelease &&
+      (activeRelease.cloudSyncStatus === 'synced' || Boolean(activeRelease.externalDownloadUrl)),
+  );
   const enabledTokenCount = tokens.filter((t) => t.enabled).length;
 
   const handleRunUsbProvision = async () => {
@@ -310,6 +342,7 @@ const ProvisionPage: React.FC = () => {
       const res = await generateEnterpriseQr({
         serverUrl: values.serverUrl,
         enrollmentToken: values.enrollmentToken,
+        downloadSource: values.downloadSource || 'auto',
         wifiSsid: values.wifiSsid,
         wifiPassword: values.wifiPassword,
         wifiSecurityType: values.wifiSecurityType || 'WPA',
@@ -1079,12 +1112,78 @@ const ProvisionPage: React.FC = () => {
 
                 <Col xs={24} xl={14}>
                   <ProCard title="Android Enterprise 零接触配机参数" bordered>
+                    {/* 当前企业统一签名 SIGNATURE_CHECKSUM 就绪状态条 */}
+                    <div
+                      style={{
+                        background: activeReleaseSigMatched ? '#f0fdf4' : '#fffbeb',
+                        border: `1px solid ${activeReleaseSigMatched ? '#bbf7d0' : '#fde68a'}`,
+                        borderRadius: 10,
+                        padding: '10px 14px',
+                        marginBottom: 16,
+                      }}
+                    >
+                      <Space wrap style={{ width: '100%', justifyContent: 'space-between' }} size={8}>
+                        <Space wrap size={6}>
+                          <SafetyCertificateOutlined
+                            style={{
+                              color: activeReleaseSigMatched ? '#16a34a' : '#d97706',
+                              fontSize: 16,
+                            }}
+                          />
+                          <Typography.Text strong style={{ fontSize: 13 }}>
+                            企业统一签名 SIGNATURE_CHECKSUM 状态：
+                          </Typography.Text>
+                          {activeReleaseSigMatched ? (
+                            <Tag color="success" style={{ marginInlineEnd: 0 }}>
+                              已就绪 · v{activeRelease?.versionName} 签名一致
+                            </Tag>
+                          ) : keystore?.configured && activeRelease ? (
+                            <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                              当前生效包 v{activeRelease.versionName} 与企业密钥不一致
+                            </Tag>
+                          ) : keystore?.configured ? (
+                            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                              密钥已托管 · 尚未同步生效 Agent APK
+                            </Tag>
+                          ) : (
+                            <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                              企业签名尚未就绪
+                            </Tag>
+                          )}
+                        </Space>
+                        {!activeReleaseSigMatched && (
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0, height: 'auto' }}
+                            onClick={() => history.push('/ota/releases')}
+                          >
+                            前往 OTA 版本中心重签 →
+                          </Button>
+                        )}
+                      </Space>
+                      {(keystore?.signatureChecksum || activeRelease?.signatureChecksum) && (
+                        <div style={{ marginTop: 6, fontSize: 12, color: '#475569' }}>
+                          当前指纹：
+                          <Typography.Text
+                            copyable
+                            code
+                            className="pm-mono"
+                            style={{ fontSize: 11, wordBreak: 'break-all' }}
+                          >
+                            {keystore?.signatureChecksum || activeRelease?.signatureChecksum}
+                          </Typography.Text>
+                        </div>
+                      )}
+                    </div>
+
                     <Form
                       form={qrForm}
                       layout="vertical"
                       initialValues={{
                         ...(preferredServerUrl ? { serverUrl: preferredServerUrl } : {}),
                         wifiSecurityType: 'WPA',
+                        downloadSource: 'auto',
                       }}
                       onFinish={handleGenerateQr}
                     >
@@ -1161,6 +1260,43 @@ const ProvisionPage: React.FC = () => {
                         <Col xs={24} md={12}>
                           <Form.Item name="wifiPassword" label="WiFi 密码">
                             <Input.Password placeholder="可选（开放网络留空）" />
+                          </Form.Item>
+                        </Col>
+                        <Col span={24}>
+                          <Form.Item
+                            name="downloadSource"
+                            label={
+                              <Space size={6}>
+                                <CloudOutlined style={{ color: '#0284c7' }} />
+                                <span>APK 下载源策略</span>
+                                {cloudReadyForQr ? (
+                                  <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                                    云存储 OSS/R2 已就绪
+                                  </Tag>
+                                ) : (
+                                  <Tag style={{ marginInlineEnd: 0 }}>
+                                    当前未同步云存储（自动回退本地直连）
+                                  </Tag>
+                                )}
+                              </Space>
+                            }
+                          >
+                            <Radio.Group style={{ width: '100%' }}>
+                              <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                                <Radio value="auto">
+                                  <b>自动优选 OSS/R2 云存储加速</b>
+                                  <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
+                                    已同步云端时走高速 CDN/预签名下载，否则自动回退服务端直连
+                                  </Typography.Text>
+                                </Radio>
+                                <Radio value="local">
+                                  <b>强制使用本地服务端直连（内网推荐）</b>
+                                  <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
+                                    无外网或纯局域网配机室推荐，直接从当前服务器拉取重签包
+                                  </Typography.Text>
+                                </Radio>
+                              </Space>
+                            </Radio.Group>
                           </Form.Item>
                         </Col>
                       </Row>
@@ -1245,6 +1381,101 @@ const ProvisionPage: React.FC = () => {
                             showIcon
                             message="新机或恢复出厂设置后，在语言选择欢迎界面空白处连续点击 6 次即可唤起扫码器！"
                           />
+                        </div>
+                        <div
+                          style={{
+                            marginTop: 12,
+                            textAlign: 'left',
+                            background: '#f8fafc',
+                            border: '1px solid #e2e8f0',
+                            borderRadius: 8,
+                            padding: '10px 12px',
+                            fontSize: 12,
+                          }}
+                        >
+                          <Space wrap size={6} style={{ marginBottom: 6 }}>
+                            <Typography.Text strong>实际生效下载源：</Typography.Text>
+                            {qrResult.downloadSourceUsed === 'cloud' ? (
+                              <Tag color="green" icon={<CloudOutlined />} style={{ marginInlineEnd: 0 }}>
+                                OSS/R2 云存储加速
+                              </Tag>
+                            ) : qrResult.downloadSourceUsed === 'custom' ? (
+                              <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                                自定义外部链接
+                              </Tag>
+                            ) : (
+                              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                                本地服务端直连
+                              </Tag>
+                            )}
+                            {qrResult.signatureMatched === true ? (
+                              <Tag
+                                color="success"
+                                icon={<SafetyCertificateOutlined />}
+                                style={{ marginInlineEnd: 0 }}
+                              >
+                                企业签名校验一致
+                              </Tag>
+                            ) : qrResult.signatureMatched === false ? (
+                              <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                                签名与托管密钥不一致
+                              </Tag>
+                            ) : null}
+                          </Space>
+                          {qrResult.downloadUrl && (
+                            <div style={{ marginBottom: 4 }}>
+                              <span style={{ color: '#64748b' }}>二维码内 APK 地址：</span>
+                              <Typography.Text
+                                copyable
+                                code
+                                className="pm-mono"
+                                style={{ fontSize: 11, wordBreak: 'break-all' }}
+                              >
+                                {qrResult.downloadUrl}
+                              </Typography.Text>
+                            </div>
+                          )}
+                          {qrResult.cloudDownloadUrl &&
+                            qrResult.cloudDownloadUrl !== qrResult.downloadUrl && (
+                              <div style={{ marginBottom: 4 }}>
+                                <span style={{ color: '#64748b' }}>可用云端加速地址：</span>
+                                <Typography.Text
+                                  copyable
+                                  code
+                                  className="pm-mono"
+                                  style={{ fontSize: 11, wordBreak: 'break-all' }}
+                                >
+                                  {qrResult.cloudDownloadUrl}
+                                </Typography.Text>
+                              </div>
+                            )}
+                          {qrResult.localDownloadUrl &&
+                            qrResult.localDownloadUrl !== qrResult.downloadUrl && (
+                              <div style={{ marginBottom: 4 }}>
+                                <span style={{ color: '#64748b' }}>内网本地兜底地址：</span>
+                                <Typography.Text
+                                  copyable
+                                  code
+                                  className="pm-mono"
+                                  style={{ fontSize: 11, wordBreak: 'break-all' }}
+                                >
+                                  {qrResult.localDownloadUrl}
+                                </Typography.Text>
+                              </div>
+                            )}
+                          {qrResult.signatureChecksum && (
+                            <div>
+                              <span style={{ color: '#64748b' }}>SIGNATURE_CHECKSUM：</span>
+                              <Typography.Text
+                                copyable
+                                code
+                                className="pm-mono"
+                                style={{ fontSize: 11, wordBreak: 'break-all' }}
+                              >
+                                {qrResult.signatureChecksum}
+                              </Typography.Text>
+                            </div>
+                          )}
                         </div>
                         <Divider style={{ margin: '14px 0 10px' }} />
                         <div style={{ textAlign: 'left' }}>

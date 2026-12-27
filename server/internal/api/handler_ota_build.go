@@ -5,11 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/phonemanager/phonemanager-server/internal/auth"
+	"github.com/phonemanager/phonemanager-server/internal/model"
 	"github.com/phonemanager/phonemanager-server/internal/ota"
 )
 
@@ -137,6 +141,54 @@ func (s *Server) handleGenerateKeystore(c *gin.Context) {
 		return
 	}
 	OK(c, info)
+}
+
+// handleExportKeystore verifies the authenticated administrator's login password and returns a ZIP
+// archive containing agent-release.keystore, certificate.pem, and keystore-recovery-info.txt.
+func (s *Server) handleExportKeystore(c *gin.Context) {
+	ua := getUserAccess(c)
+	if ua == nil {
+		Unauthorized(c, "未认证")
+		return
+	}
+	var req struct {
+		ConfirmPassword string `json:"confirmPassword" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ConfirmPassword) == "" {
+		BadRequest(c, "请输入当前管理员登录密码以确认导出企业签名密钥")
+		return
+	}
+	if !auth.VerifyPassword(req.ConfirmPassword, ua.User.PasswordHash) {
+		BadRequest(c, "当前管理员登录密码不正确，拒绝导出企业签名密钥")
+		return
+	}
+
+	zipBytes, info, err := s.otaSvc.ExportKeystoreBackupZip(ua.User.Username)
+	if err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
+
+	// Explicit high-risk audit trail for private signing keystore export
+	_ = s.db.Create(&model.SysAuditLog{
+		UserID:     ua.User.ID,
+		Username:   ua.User.Username,
+		Action:     "ota_keystore_export",
+		Resource:   "ota",
+		ResourceID: info.Alias,
+		Method:     http.MethodPost,
+		Path:       c.Request.URL.Path,
+		StatusCode: http.StatusOK,
+		ClientIP:   c.ClientIP(),
+		Detail:     fmt.Sprintf("管理员 %s 导出企业签名密钥备份包 alias=%s checksum=%s", ua.User.Username, info.Alias, info.SignatureChecksum),
+		CreatedAt:  time.Now().UTC(),
+	}).Error
+
+	c.Header("Content-Disposition", `attachment; filename="phonemanager-enterprise-keystore-backup.zip"`)
+	c.Header("X-Keystore-Alias", info.Alias)
+	c.Header("X-Keystore-Checksum", info.SignatureChecksum)
+	c.Header("Cache-Control", "no-store")
+	c.Data(http.StatusOK, "application/zip", zipBytes)
 }
 
 // ======================== Beta-to-Stable Promote ========================

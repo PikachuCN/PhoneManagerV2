@@ -26,7 +26,8 @@ const AgentPackageName = "com.mcms.phonemanager.agent"
 type LocalBuildRunnerHook func(ctx context.Context, task *model.AgentBuildTask, cfg *SourceBuildConfig, logFn func(string)) (apkPath string, sigChecksum string, err error)
 
 // Service orchestrates APK release storage, GitHub sync, Agent source auto-building,
-// managed enterprise keystore, OTA upgrade pushing, install approval, and phase reconciliation.
+// managed enterprise keystore, pure-Go APK resigning, S3/R2/OSS cloud storage acceleration,
+// OTA upgrade pushing, install approval, and phase reconciliation.
 type Service struct {
 	db             *gorm.DB
 	hub            *tunnel.Hub
@@ -37,6 +38,7 @@ type Service struct {
 	defaultToken   string
 	defaultAPIBase string
 
+	keystoreMu    sync.Mutex
 	buildMu       sync.Mutex
 	runningTaskID uint
 	activeBuilds  map[uint]*activeBuildHandle
@@ -108,12 +110,50 @@ func sanitizeFileName(name string) string {
 	return out
 }
 
-// SaveUploadedAPK writes an uploaded APK stream to disk, parses binary AndroidManifest.xml + SHA-256,
-// falling back to form metadata if the uploaded APK uses an unusual manifest encoding.
+// UploadAPKOptions configures APK upload ingestion, optional enterprise resigning, and external CDN URL.
+type UploadAPKOptions struct {
+	Channel             string
+	FallbackPackageName string
+	FallbackVersionName string
+	FallbackVersionCode int
+	ReleaseNotes        string
+	SignatureChecksum   string
+	Operator            string
+	AutoResign          *bool // nil => true for Agent package, false for third-party APK
+	ExternalDownloadURL string
+	BaseURL             string
+}
+
+// SaveUploadedAPK preserves the concise upload signature while delegating to SaveUploadedAPKWithOptions.
 func (s *Service) SaveUploadedAPK(fileName string, r io.Reader, channel, fallbackPkg, fallbackVerName string, fallbackVerCode int, releaseNotes, sigChecksum, operator string) (*model.ApkRelease, error) {
+	return s.SaveUploadedAPKWithOptions(context.Background(), fileName, r, UploadAPKOptions{
+		Channel:             channel,
+		FallbackPackageName: fallbackPkg,
+		FallbackVersionName: fallbackVerName,
+		FallbackVersionCode: fallbackVerCode,
+		ReleaseNotes:        releaseNotes,
+		SignatureChecksum:   sigChecksum,
+		Operator:            operator,
+	})
+}
+
+// SaveUploadedAPKWithOptions writes an uploaded APK stream to disk, parses binary AndroidManifest.xml + SHA-256,
+// optionally re-signs with the managed enterprise keystore (default true for Agent, false for third-party),
+// extracts real signing certificate checksum, and optionally syncs to OSS/R2 cloud storage.
+func (s *Service) SaveUploadedAPKWithOptions(ctx context.Context, fileName string, r io.Reader, opts UploadAPKOptions) (*model.ApkRelease, error) {
+	channel := strings.TrimSpace(opts.Channel)
 	if channel == "" {
 		channel = "stable"
 	}
+	if channel != "stable" && channel != "beta" {
+		return nil, fmt.Errorf("不支持的发布通道: %s", channel)
+	}
+
+	extURL := strings.TrimSpace(opts.ExternalDownloadURL)
+	if extURL != "" && !isValidHTTPURL(extURL) {
+		return nil, errors.New("自定义外部下载链接必须以 http:// 或 https:// 开头")
+	}
+
 	tmpPath := filepath.Join(s.apkDir, fmt.Sprintf("upload-%d-%s", time.Now().UnixNano(), sanitizeFileName(fileName)))
 	f, err := os.Create(tmpPath)
 	if err != nil {
@@ -126,12 +166,14 @@ func (s *Service) SaveUploadedAPK(fileName string, r io.Reader, channel, fallbac
 		_ = os.Remove(tmpPath)
 		return nil, err
 	}
-	sum := hex.EncodeToString(h.Sum(nil))
+	origSum := hex.EncodeToString(h.Sum(nil))
+	sum := origSum
+	size := n
 
 	meta, parseErr := ParseAPKFile(tmpPath)
-	pkg := fallbackPkg
-	verCode := fallbackVerCode
-	verName := fallbackVerName
+	pkg := strings.TrimSpace(opts.FallbackPackageName)
+	verCode := opts.FallbackVersionCode
+	verName := strings.TrimSpace(opts.FallbackVersionName)
 	abi := "universal"
 	minSdk := 26
 	if parseErr == nil && meta != nil {
@@ -150,34 +192,90 @@ func (s *Service) SaveUploadedAPK(fileName string, r io.Reader, channel, fallbac
 		return nil, errors.New("缺少包名或版本号信息")
 	}
 
+	isAgent := pkg == AgentPackageName
+	shouldResign := isAgent
+	if opts.AutoResign != nil {
+		shouldResign = *opts.AutoResign
+	}
+
+	sigChecksum := strings.TrimSpace(opts.SignatureChecksum)
+	signedByServer := false
+	upstreamSha := ""
+
+	if shouldResign {
+		mat, _, ksErr := s.LoadEnterpriseSigningMaterial()
+		if ksErr != nil {
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("加载企业签名密钥失败: %w", ksErr)
+		}
+		newSha, newSize, newChk, signErr := ResignAPKFile(tmpPath, tmpPath, mat)
+		if signErr != nil {
+			_ = os.Remove(tmpPath)
+			return nil, fmt.Errorf("企业统一重签名 APK 失败: %w", signErr)
+		}
+		upstreamSha = origSum
+		sum = newSha
+		size = newSize
+		sigChecksum = newChk
+		signedByServer = true
+	} else if sigChecksum == "" {
+		if extracted, eErr := ExtractAPKSigningCertChecksum(tmpPath); eErr == nil && extracted != "" {
+			sigChecksum = extracted
+		}
+	}
+
 	finalName := fmt.Sprintf("%s-v%s-%d-%s.apk", pkg, verName, verCode, sum[:8])
 	finalPath := filepath.Join(s.apkDir, sanitizeFileName(finalName))
-	if err := os.Rename(tmpPath, finalPath); err != nil {
+	if err := atomicReplaceFile(tmpPath, finalPath); err != nil {
 		finalPath = tmpPath
 	}
 
+	cloudStatus := "local"
+	if extURL != "" {
+		cloudStatus = "custom_url"
+	}
+
 	rel := &model.ApkRelease{
-		PackageName:       pkg,
-		VersionCode:       verCode,
-		VersionName:       verName,
-		Channel:           channel,
-		Abi:               abi,
-		FileName:          fileName,
-		FilePath:          finalPath,
-		FileSize:          n,
-		Sha256:            sum,
-		MinSdk:            minSdk,
-		SignatureChecksum: strings.TrimSpace(sigChecksum),
-		ReleaseNotes:      releaseNotes,
-		Source:            "upload",
-		IsActive:          false,
-		IsAgentPackage:    pkg == AgentPackageName,
-		CreatedBy:         operator,
+		PackageName:         pkg,
+		VersionCode:         verCode,
+		VersionName:         verName,
+		Channel:             channel,
+		Abi:                 abi,
+		FileName:            fileName,
+		FilePath:            finalPath,
+		FileSize:            size,
+		Sha256:              sum,
+		UpstreamSha256:      upstreamSha,
+		MinSdk:              minSdk,
+		SignatureChecksum:   sigChecksum,
+		SignedByServer:      signedByServer,
+		CloudSyncStatus:     cloudStatus,
+		ExternalDownloadURL: extURL,
+		ReleaseNotes:        opts.ReleaseNotes,
+		Source:              "upload",
+		IsActive:            false,
+		IsAgentPackage:      isAgent,
+		CreatedBy:           opts.Operator,
 	}
 	if err := s.db.Create(rel).Error; err != nil {
 		_ = os.Remove(finalPath)
 		return nil, err
 	}
+	if !isAgent {
+		_ = s.db.Model(rel).Update("is_agent_package", false).Error
+		rel.IsAgentPackage = false
+	}
+
+	// Best-effort automatic push to OSS/R2 when configured (unless custom external URL specified)
+	if extURL == "" && s.shouldAutoUploadCloud() {
+		if synced, syncErr := s.SyncReleaseToCloud(ctx, rel.ID); syncErr == nil && synced != nil {
+			rel = synced
+		} else {
+			_ = s.db.First(rel, rel.ID)
+		}
+	}
+
+	s.EnrichRelease(rel, opts.BaseURL)
 	return rel, nil
 }
 
@@ -215,7 +313,8 @@ type BuiltAPKMeta struct {
 }
 
 // SaveBuiltAPK validates a freshly compiled APK (manifest + SHA256 + 0 .so), copies it into apkDir,
-// and creates an ApkRelease record with Source="source_build".
+// auto-resigns if its signature differs from the managed enterprise keystore, creates an ApkRelease
+// with Source="source_build", and optionally syncs to OSS/R2.
 func (s *Service) SaveBuiltAPK(srcAPKPath string, meta BuiltAPKMeta) (*model.ApkRelease, error) {
 	if err := VerifyAPKNoNativeLibs(srcAPKPath); err != nil {
 		return nil, err
@@ -240,6 +339,38 @@ func (s *Service) SaveBuiltAPK(srcAPKPath string, meta BuiltAPKMeta) (*model.Apk
 		return nil, fmt.Errorf("归档编译 APK 失败: %w", err)
 	}
 
+	shaHex := parsed.Sha256
+	fileSize := parsed.FileSize
+	upstreamSha := ""
+	sigChecksum := strings.TrimSpace(meta.SignatureChecksum)
+	signedByServer := false
+
+	if sigChecksum == "" {
+		if extracted, eErr := ExtractAPKSigningCertChecksum(finalPath); eErr == nil && extracted != "" {
+			sigChecksum = extracted
+		}
+	}
+
+	// If a managed enterprise keystore is configured and this Agent build does not match it, unify signature automatically
+	isAgent := parsed.PackageName == AgentPackageName
+	if isAgent {
+		if ksInfo := s.GetKeystoreInfo(); ksInfo.Configured && ksInfo.SignatureChecksum != "" {
+			if sigChecksum != ksInfo.SignatureChecksum {
+				if mat, _, matErr := s.LoadEnterpriseSigningMaterial(); matErr == nil {
+					if newSha, newSize, newChk, signErr := ResignAPKFile(finalPath, finalPath, mat); signErr == nil {
+						upstreamSha = parsed.Sha256
+						shaHex = newSha
+						fileSize = newSize
+						sigChecksum = newChk
+						signedByServer = true
+					}
+				}
+			} else {
+				signedByServer = true
+			}
+		}
+	}
+
 	rel := &model.ApkRelease{
 		PackageName:       parsed.PackageName,
 		VersionCode:       parsed.VersionCode,
@@ -248,10 +379,13 @@ func (s *Service) SaveBuiltAPK(srcAPKPath string, meta BuiltAPKMeta) (*model.Apk
 		Abi:               parsed.Abi,
 		FileName:          fileName,
 		FilePath:          finalPath,
-		FileSize:          parsed.FileSize,
-		Sha256:            parsed.Sha256,
+		FileSize:          fileSize,
+		Sha256:            shaHex,
+		UpstreamSha256:    upstreamSha,
 		MinSdk:            parsed.MinSdk,
-		SignatureChecksum: strings.TrimSpace(meta.SignatureChecksum),
+		SignatureChecksum: sigChecksum,
+		SignedByServer:    signedByServer,
+		CloudSyncStatus:   "local",
 		ReleaseNotes:      meta.ReleaseNotes,
 		Source:            "source_build",
 		SourceURL:         meta.SourceURL,
@@ -259,14 +393,368 @@ func (s *Service) SaveBuiltAPK(srcAPKPath string, meta BuiltAPKMeta) (*model.Apk
 		SourceBranch:      meta.SourceBranch,
 		BuildTaskID:       meta.BuildTaskID,
 		IsActive:          false,
-		IsAgentPackage:    parsed.PackageName == AgentPackageName,
+		IsAgentPackage:    isAgent,
 		CreatedBy:         meta.Operator,
 	}
 	if err := s.db.Create(rel).Error; err != nil {
 		_ = os.Remove(finalPath)
 		return nil, err
 	}
+	if !isAgent {
+		_ = s.db.Model(rel).Update("is_agent_package", false).Error
+		rel.IsAgentPackage = false
+	}
+
+	if s.shouldAutoUploadCloud() {
+		if synced, syncErr := s.SyncReleaseToCloud(context.Background(), rel.ID); syncErr == nil && synced != nil {
+			rel = synced
+		} else {
+			_ = s.db.First(rel, rel.ID)
+		}
+	}
 	return rel, nil
+}
+
+// EnrichRelease populates computed response fields (SignatureMatched, EffectiveDownloadURL, LocalDownloadURL).
+func (s *Service) EnrichRelease(rel *model.ApkRelease, localBaseURL string) {
+	if rel == nil {
+		return
+	}
+	ksInfo := s.GetKeystoreInfo()
+	s.enrichReleaseWithKeystore(rel, ksInfo, localBaseURL)
+}
+
+// EnrichReleases populates computed response fields across a slice of releases.
+func (s *Service) EnrichReleases(list []model.ApkRelease, localBaseURL string) {
+	if len(list) == 0 {
+		return
+	}
+	ksInfo := s.GetKeystoreInfo()
+	for i := range list {
+		s.enrichReleaseWithKeystore(&list[i], ksInfo, localBaseURL)
+	}
+}
+
+func (s *Service) enrichReleaseWithKeystore(rel *model.ApkRelease, ksInfo KeystoreInfo, localBaseURL string) {
+	rel.SignatureMatched = ksInfo.Configured &&
+		ksInfo.SignatureChecksum != "" &&
+		rel.SignatureChecksum != "" &&
+		rel.SignatureChecksum == ksInfo.SignatureChecksum
+
+	if rel.CloudSyncStatus == "" {
+		if strings.TrimSpace(rel.ExternalDownloadURL) != "" {
+			rel.CloudSyncStatus = "custom_url"
+		} else {
+			rel.CloudSyncStatus = "local"
+		}
+	}
+	urls := s.ResolveReleaseDownloadURLs(rel, localBaseURL)
+	rel.EffectiveDownloadURL = urls.PrimaryURL
+	rel.LocalDownloadURL = urls.LocalURL
+}
+
+// ResignRelease re-signs an existing ApkRelease on disk using the managed enterprise keystore,
+// updates its SHA-256 / FileSize / SignatureChecksum / SignedByServer, and re-syncs to cloud if applicable.
+func (s *Service) ResignRelease(ctx context.Context, releaseID uint, operator, baseURL string) (*model.ApkRelease, error) {
+	var rel model.ApkRelease
+	if err := s.db.First(&rel, releaseID).Error; err != nil {
+		return nil, errors.New("APK 版本不存在")
+	}
+	if _, err := os.Stat(rel.FilePath); err != nil {
+		return nil, errors.New("APK 磁盘文件不存在，无法重签名")
+	}
+
+	mat, _, err := s.LoadEnterpriseSigningMaterial()
+	if err != nil {
+		return nil, fmt.Errorf("加载企业签名密钥失败: %w", err)
+	}
+
+	upstreamSha := rel.UpstreamSha256
+	if upstreamSha == "" {
+		upstreamSha = rel.Sha256
+	}
+
+	oldPath := rel.FilePath
+	tmpDst := filepath.Join(s.apkDir, fmt.Sprintf("resign-%d-%d.apk.tmp", rel.ID, time.Now().UnixNano()))
+	newSha, newSize, newChk, err := ResignAPKFile(oldPath, tmpDst, mat)
+	if err != nil {
+		_ = os.Remove(tmpDst)
+		return nil, fmt.Errorf("重签名 APK 失败: %w", err)
+	}
+
+	finalName := fmt.Sprintf("%s-v%s-%d-%s.apk", rel.PackageName, rel.VersionName, rel.VersionCode, newSha[:8])
+	finalPath := filepath.Join(s.apkDir, sanitizeFileName(finalName))
+	if err := atomicReplaceFile(tmpDst, finalPath); err != nil {
+		_ = os.Remove(tmpDst)
+		return nil, fmt.Errorf("保存重签名 APK 失败: %w", err)
+	}
+
+	rel.FilePath = finalPath
+	rel.FileSize = newSize
+	rel.Sha256 = newSha
+	rel.UpstreamSha256 = upstreamSha
+	rel.SignatureChecksum = newChk
+	rel.SignedByServer = true
+	if err := s.db.Model(&rel).Updates(map[string]any{
+		"file_path":          finalPath,
+		"file_size":          newSize,
+		"sha256":             newSha,
+		"upstream_sha256":    upstreamSha,
+		"signature_checksum": newChk,
+		"signed_by_server":   true,
+	}).Error; err != nil {
+		return nil, err
+	}
+
+	// Remove old file if path changed and no other row points to it
+	if oldPath != "" && oldPath != finalPath {
+		var shared int64
+		s.db.Model(&model.ApkRelease{}).Where("file_path = ? AND id <> ?", oldPath, rel.ID).Count(&shared)
+		if shared == 0 {
+			_ = os.Remove(oldPath)
+		}
+	}
+
+	// Re-upload to OSS/R2 if previously synced or auto-upload enabled (and no manual external URL override)
+	wasSynced := rel.CloudSyncStatus == "synced" || rel.CloudObjectKey != ""
+	if strings.TrimSpace(rel.ExternalDownloadURL) == "" && (wasSynced || s.shouldAutoUploadCloud()) {
+		if cfg := s.getStorageConfigRaw(); cfg.Enabled {
+			if synced, syncErr := s.SyncReleaseToCloud(ctx, rel.ID); syncErr == nil && synced != nil {
+				rel = *synced
+			} else {
+				_ = s.db.First(&rel, rel.ID)
+			}
+		}
+	}
+
+	_ = operator
+	s.EnrichRelease(&rel, baseURL)
+	return &rel, nil
+}
+
+// BatchResignResult summarizes a batch enterprise re-signing operation across mismatched releases.
+type BatchResignResult struct {
+	Total                     int      `json:"total"`
+	Resigned                  int      `json:"resigned"`
+	Skipped                   int      `json:"skipped"`
+	Failed                    int      `json:"failed"`
+	Errors                    []string `json:"errors,omitempty"`
+	KeystoreSignatureChecksum string   `json:"keystoreSignatureChecksum"`
+}
+
+// BatchResignMismatchedReleases re-signs all mismatched Agent (or optionally third-party) releases.
+func (s *Service) BatchResignMismatchedReleases(ctx context.Context, includeThirdParty bool, operator, baseURL string) (*BatchResignResult, error) {
+	ksInfo, err := s.EnsureEnterpriseKeystore()
+	if err != nil {
+		return nil, fmt.Errorf("初始化企业签名密钥失败: %w", err)
+	}
+
+	q := s.db.Model(&model.ApkRelease{}).
+		Where("signature_checksum IS NULL OR signature_checksum = '' OR signature_checksum <> ?", ksInfo.SignatureChecksum)
+	if !includeThirdParty {
+		q = q.Where("is_agent_package = ?", true)
+	}
+
+	var list []model.ApkRelease
+	if err := q.Order("id DESC").Find(&list).Error; err != nil {
+		return nil, err
+	}
+
+	res := &BatchResignResult{
+		Total:                     len(list),
+		KeystoreSignatureChecksum: ksInfo.SignatureChecksum,
+	}
+	for _, rel := range list {
+		if _, err := os.Stat(rel.FilePath); err != nil {
+			res.Skipped++
+			res.Errors = append(res.Errors, fmt.Sprintf("#%d (%s v%s): 本地文件缺失", rel.ID, rel.PackageName, rel.VersionName))
+			continue
+		}
+		if _, rErr := s.ResignRelease(ctx, rel.ID, operator, baseURL); rErr != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, fmt.Sprintf("#%d (%s v%s): %v", rel.ID, rel.PackageName, rel.VersionName, rErr))
+			continue
+		}
+		res.Resigned++
+	}
+	return res, nil
+}
+
+// UpdateReleaseMetaRequest specifies editable fields on an existing ApkRelease.
+type UpdateReleaseMetaRequest struct {
+	Channel             *string `json:"channel"`
+	ReleaseNotes        *string `json:"releaseNotes"`
+	ExternalDownloadURL *string `json:"externalDownloadUrl"`
+}
+
+// UpdateReleaseMeta updates channel, releaseNotes, and/or externalDownloadUrl on an ApkRelease.
+func (s *Service) UpdateReleaseMeta(releaseID uint, req UpdateReleaseMetaRequest, baseURL string) (*model.ApkRelease, error) {
+	var rel model.ApkRelease
+	if err := s.db.First(&rel, releaseID).Error; err != nil {
+		return nil, errors.New("APK 版本不存在")
+	}
+
+	updates := map[string]any{}
+	if req.Channel != nil {
+		ch := strings.TrimSpace(*req.Channel)
+		if ch != "stable" && ch != "beta" {
+			return nil, fmt.Errorf("不支持的发布通道: %s（仅支持 stable / beta）", ch)
+		}
+		if ch != rel.Channel {
+			if rel.IsActive {
+				// Prevent duplicate active releases in the target channel when moving an active release
+				rel.IsActive = false
+				updates["is_active"] = false
+			}
+			rel.Channel = ch
+			updates["channel"] = ch
+		}
+	}
+	if req.ReleaseNotes != nil {
+		rel.ReleaseNotes = *req.ReleaseNotes
+		updates["release_notes"] = *req.ReleaseNotes
+	}
+	if req.ExternalDownloadURL != nil {
+		ext := strings.TrimSpace(*req.ExternalDownloadURL)
+		if ext != "" && !isValidHTTPURL(ext) {
+			return nil, errors.New("自定义外部下载链接必须以 http:// 或 https:// 开头")
+		}
+		rel.ExternalDownloadURL = ext
+		updates["external_download_url"] = ext
+		if ext != "" && rel.CloudSyncStatus != "synced" {
+			rel.CloudSyncStatus = "custom_url"
+			updates["cloud_sync_status"] = "custom_url"
+		} else if ext == "" && rel.CloudSyncStatus == "custom_url" {
+			if rel.CloudObjectKey != "" {
+				rel.CloudSyncStatus = "synced"
+				updates["cloud_sync_status"] = "synced"
+			} else {
+				rel.CloudSyncStatus = "local"
+				updates["cloud_sync_status"] = "local"
+			}
+		}
+	}
+
+	if len(updates) > 0 {
+		if err := s.db.Model(&rel).Updates(updates).Error; err != nil {
+			return nil, err
+		}
+	}
+	s.EnrichRelease(&rel, baseURL)
+	return &rel, nil
+}
+
+// CleanupReleasesRequest controls bulk retention cleanup of old inactive APK releases.
+type CleanupReleasesRequest struct {
+	KeepCount    int    `json:"keepCount"`
+	PackageScope string `json:"packageScope"` // all | agent | third_party
+	DeleteCloud  bool   `json:"deleteCloud"`
+}
+
+// CleanupReleasesResult summarizes purged releases and reclaimed storage.
+type CleanupReleasesResult struct {
+	DeletedCount      int    `json:"deletedCount"`
+	FreedBytes        int64  `json:"freedBytes"`
+	DeletedIDs        []uint `json:"deletedIds"`
+	CloudDeletedCount int    `json:"cloudDeletedCount"`
+}
+
+// CleanupOldReleases retains at least KeepCount newest releases per (packageName, channel) group
+// and NEVER deletes any release with isActive=true.
+func (s *Service) CleanupOldReleases(ctx context.Context, req CleanupReleasesRequest) (*CleanupReleasesResult, error) {
+	keep := req.KeepCount
+	if keep < 1 {
+		keep = 5
+	}
+	scope := strings.ToLower(strings.TrimSpace(req.PackageScope))
+	if scope == "" {
+		scope = "all"
+	}
+
+	q := s.db.Model(&model.ApkRelease{})
+	switch scope {
+	case "agent":
+		q = q.Where("is_agent_package = ?", true)
+	case "third_party":
+		q = q.Where("is_agent_package = ?", false)
+	}
+
+	var all []model.ApkRelease
+	if err := q.Order("version_code DESC, id DESC").Find(&all).Error; err != nil {
+		return nil, err
+	}
+
+	groups := make(map[string][]model.ApkRelease)
+	for _, r := range all {
+		key := r.PackageName + "|" + r.Channel
+		groups[key] = append(groups[key], r)
+	}
+
+	res := &CleanupReleasesResult{DeletedIDs: []uint{}}
+	for _, items := range groups {
+		kept := 0
+		for _, r := range items {
+			// NEVER delete active releases
+			if r.IsActive {
+				kept++
+				continue
+			}
+			if kept < keep {
+				kept++
+				continue
+			}
+
+			// Delete this stale non-active release
+			if err := s.db.Delete(&model.ApkRelease{}, r.ID).Error; err != nil {
+				continue
+			}
+			res.DeletedCount++
+			res.DeletedIDs = append(res.DeletedIDs, r.ID)
+			res.FreedBytes += r.FileSize
+
+			if r.FilePath != "" {
+				var shared int64
+				s.db.Model(&model.ApkRelease{}).Where("file_path = ?", r.FilePath).Count(&shared)
+				if shared == 0 {
+					_ = os.Remove(r.FilePath)
+				}
+			}
+			if req.DeleteCloud && r.CloudObjectKey != "" {
+				if err := s.DeleteCloudObject(ctx, r.CloudObjectKey); err == nil {
+					res.CloudDeletedCount++
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
+// DeleteRelease deletes an ApkRelease DB record, its unshared local file, and optionally its remote cloud object.
+func (s *Service) DeleteRelease(ctx context.Context, releaseID uint) error {
+	var rel model.ApkRelease
+	if err := s.db.First(&rel, releaseID).Error; err != nil {
+		return errors.New("版本不存在")
+	}
+	if err := s.db.Delete(&model.ApkRelease{}, releaseID).Error; err != nil {
+		return err
+	}
+	if rel.FilePath != "" {
+		var shared int64
+		s.db.Model(&model.ApkRelease{}).Where("file_path = ?", rel.FilePath).Count(&shared)
+		if shared == 0 {
+			_ = os.Remove(rel.FilePath)
+		}
+	}
+	storageCfg := s.getStorageConfigRaw()
+	if storageCfg.Enabled && storageCfg.DeleteRemoteOnReleaseDelete && rel.CloudObjectKey != "" {
+		_ = s.DeleteCloudObject(ctx, rel.CloudObjectKey)
+	}
+	return nil
+}
+
+func isValidHTTPURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 // PromoteResult summarizes a Beta-to-Stable release promotion.
@@ -323,26 +811,32 @@ func (s *Service) PromoteRelease(releaseID uint, targetChannel, operator, baseUR
 			operator = "admin"
 		}
 		row := model.ApkRelease{
-			PackageName:       src.PackageName,
-			VersionCode:       src.VersionCode,
-			VersionName:       src.VersionName,
-			Channel:           targetChannel,
-			Abi:               src.Abi,
-			FileName:          src.FileName,
-			FilePath:          destPath,
-			FileSize:          src.FileSize,
-			Sha256:            src.Sha256,
-			MinSdk:            src.MinSdk,
-			SignatureChecksum: src.SignatureChecksum,
-			ReleaseNotes:      notes,
-			Source:            src.Source,
-			SourceURL:         src.SourceURL,
-			SourceCommit:      src.SourceCommit,
-			SourceBranch:      src.SourceBranch,
-			BuildTaskID:       src.BuildTaskID,
-			IsActive:          false,
-			IsAgentPackage:    true,
-			CreatedBy:         operator,
+			PackageName:         src.PackageName,
+			VersionCode:         src.VersionCode,
+			VersionName:         src.VersionName,
+			Channel:             targetChannel,
+			Abi:                 src.Abi,
+			FileName:            src.FileName,
+			FilePath:            destPath,
+			FileSize:            src.FileSize,
+			Sha256:              src.Sha256,
+			UpstreamSha256:      src.UpstreamSha256,
+			MinSdk:              src.MinSdk,
+			SignatureChecksum:   src.SignatureChecksum,
+			SignedByServer:      src.SignedByServer,
+			CloudObjectKey:      src.CloudObjectKey,
+			CloudSyncStatus:     src.CloudSyncStatus,
+			CloudSyncedAt:       src.CloudSyncedAt,
+			ExternalDownloadURL: src.ExternalDownloadURL,
+			ReleaseNotes:        notes,
+			Source:              src.Source,
+			SourceURL:           src.SourceURL,
+			SourceCommit:        src.SourceCommit,
+			SourceBranch:        src.SourceBranch,
+			BuildTaskID:         src.BuildTaskID,
+			IsActive:            false,
+			IsAgentPackage:      true,
+			CreatedBy:           operator,
 		}
 		if err := s.db.Create(&row).Error; err != nil {
 			_ = os.Remove(destPath)
@@ -355,6 +849,7 @@ func (s *Service) PromoteRelease(releaseID uint, targetChannel, operator, baseUR
 		promoted = act
 	}
 
+	s.EnrichRelease(promoted, baseURL)
 	res := &PromoteResult{
 		Release:         promoted,
 		SourceReleaseID: src.ID,
@@ -449,7 +944,7 @@ type PushUpgradeRequest struct {
 	ReleaseID    uint   `json:"releaseId"`
 	DeviceIDs    []uint `json:"deviceIds"`
 	GroupID      uint   `json:"groupId"`
-	InstallMode  string `json:"installMode"`  // confirm | silent
+	InstallMode  string `json:"installMode"` // confirm | silent
 	AllowMetered bool   `json:"allowMetered"`
 	DryRun       bool   `json:"dryRun"`
 }
@@ -488,6 +983,7 @@ func (s *Service) PushUpgrade(req PushUpgradeRequest, scope auth.DataScope, oper
 		return nil, err
 	}
 
+	s.EnrichRelease(&rel, baseURL)
 	res := &PushUpgradeResult{Release: rel}
 	for _, dev := range devices {
 		skipReason := ""
@@ -588,28 +1084,31 @@ func (s *Service) ApproveInstall(taskIDs []uint, scope auth.DataScope, baseURL s
 	return approvedCount, pushedNow, nil
 }
 
+func (s *Service) buildInstallApkPayload(rel *model.ApkRelease, task *model.OtaTask, baseURL string) map[string]any {
+	urls := s.ResolveReleaseDownloadURLs(rel, baseURL)
+	return map[string]any{
+		"taskId":              task.ID,
+		"releaseId":           rel.ID,
+		"packageName":         rel.PackageName,
+		"versionCode":         rel.VersionCode,
+		"versionName":         rel.VersionName,
+		"sha256":              rel.Sha256,
+		"fileSize":            rel.FileSize,
+		"downloadUrl":         urls.PrimaryURL,
+		"fallbackDownloadUrl": urls.FallbackURL,
+		"localDownloadUrl":    urls.LocalURL,
+		"isAgentUpgrade":      task.IsAgentUpgrade,
+		"installMode":         task.InstallMode,
+		"allowMetered":        task.AllowMetered,
+		"approved":            task.InstallApproved,
+	}
+}
+
 func (s *Service) dispatchTaskIfOnline(dev *model.Device, rel *model.ApkRelease, task *model.OtaTask, baseURL string) bool {
 	if s.hub == nil || !s.hub.IsOnline(dev.DeviceUUID) {
 		return false
 	}
-	dlPath := fmt.Sprintf("/api/v1/agent/apk-download/%d", rel.ID)
-	if baseURL != "" {
-		dlPath = strings.TrimRight(baseURL, "/") + dlPath
-	}
-	payload := map[string]any{
-		"taskId":         task.ID,
-		"releaseId":      rel.ID,
-		"packageName":    rel.PackageName,
-		"versionCode":    rel.VersionCode,
-		"versionName":    rel.VersionName,
-		"sha256":         rel.Sha256,
-		"fileSize":       rel.FileSize,
-		"downloadUrl":    dlPath,
-		"isAgentUpgrade": task.IsAgentUpgrade,
-		"installMode":    task.InstallMode,
-		"allowMetered":   task.AllowMetered,
-		"approved":       task.InstallApproved,
-	}
+	payload := s.buildInstallApkPayload(rel, task, baseURL)
 	err := s.hub.SendRPC(dev.DeviceUUID, tunnel.MsgCommand, task.CommandID, map[string]any{
 		"commandId":   task.CommandID,
 		"commandType": "install_apk",
@@ -628,7 +1127,7 @@ func (s *Service) dispatchTaskIfOnline(dev *model.Device, rel *model.ApkRelease,
 	return true
 }
 
-// PendingCommandPayload returns an install_apk command payload for any undispatched OTA task for deviceID.
+// PendingCommandsForDevice returns install_apk command payloads for any undispatched OTA tasks for deviceID.
 func (s *Service) PendingCommandsForDevice(deviceID uint, baseURL string) []map[string]any {
 	var tasks []model.OtaTask
 	s.db.Where("device_id = ? AND status = 0", deviceID).Order("id ASC").Limit(5).Find(&tasks)
@@ -637,32 +1136,16 @@ func (s *Service) PendingCommandsForDevice(deviceID uint, baseURL string) []map[
 	}
 	out := make([]map[string]any, 0, len(tasks))
 	now := time.Now().UTC()
-	for _, t := range tasks {
+	for i := range tasks {
+		t := &tasks[i]
 		var rel model.ApkRelease
 		if err := s.db.First(&rel, t.ReleaseID).Error; err != nil {
 			continue
 		}
-		dlPath := fmt.Sprintf("/api/v1/agent/apk-download/%d", rel.ID)
-		if baseURL != "" {
-			dlPath = strings.TrimRight(baseURL, "/") + dlPath
-		}
 		out = append(out, map[string]any{
 			"commandId":   t.CommandID,
 			"commandType": "install_apk",
-			"payload": map[string]any{
-				"taskId":         t.ID,
-				"releaseId":      rel.ID,
-				"packageName":    rel.PackageName,
-				"versionCode":    rel.VersionCode,
-				"versionName":    rel.VersionName,
-				"sha256":         rel.Sha256,
-				"fileSize":       rel.FileSize,
-				"downloadUrl":    dlPath,
-				"isAgentUpgrade": t.IsAgentUpgrade,
-				"installMode":    t.InstallMode,
-				"allowMetered":   t.AllowMetered,
-				"approved":       t.InstallApproved,
-			},
+			"payload":     s.buildInstallApkPayload(&rel, t, baseURL),
 		})
 		_ = s.db.Model(&model.OtaTask{}).Where("id = ?", t.ID).Updates(map[string]any{
 			"status":        1,

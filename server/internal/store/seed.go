@@ -152,6 +152,9 @@ func DefaultRemoteConfigs() []model.AgentRemoteConfig {
 		{GroupID: 0, CfgKey: "keepalive.silentAudio", Value: "false", ValueType: "bool", Description: "是否启用极小缓冲静音保活兜底（仅对激进杀后台 ROM 开启）"},
 		{GroupID: 0, CfgKey: "accessibility.maxFps", Value: "5", ValueType: "int", Description: "无障碍远控截屏默认最高帧率（1~15）"},
 		{GroupID: 0, CfgKey: "accessibility.webpQuality", Value: "65", ValueType: "int", Description: "无障碍远控 WebP 截屏压缩质量（20~95）"},
+		{GroupID: 0, CfgKey: "notification.titleTemplate", Value: "PhoneManager · {mode}", ValueType: "string", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{mode}/{status}/{network}/{publicIp}/{version}）"},
+		{GroupID: 0, CfgKey: "notification.bodyTemplate", Value: "{status} · {network}", ValueType: "string", Description: "Agent 下拉通知栏第二行状态文案模板（空字段自动折叠分隔符）"},
+		{GroupID: 0, CfgKey: "notification.channelName", Value: "PhoneManager 企业托管服务", ValueType: "string", Description: "Android 系统通知渠道显示名称（支持热更新）"},
 	}
 }
 

@@ -21,6 +21,7 @@ export function generateEnterpriseQr(payload: {
   enrollmentToken?: string;
   tokenId?: number;
   releaseId?: number;
+  downloadSource?: 'auto' | 'cloud' | 'local';
   downloadUrl?: string;
   signatureChecksum?: string;
   wifiSsid?: string;

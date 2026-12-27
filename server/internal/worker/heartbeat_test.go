@@ -71,7 +71,7 @@ func TestHeartbeatProcessorTrafficDedupAndAppDiff(t *testing.T) {
 	st.DB.Create(&grp)
 	st.DB.Create(&model.AgentRemoteConfig{GroupID: grp.ID, CfgKey: "logs.level", Value: "debug", ValueType: "string"})
 
-	dev := model.Device{DeviceUUID: "u-hb-1", Name: "HB-Phone", GroupID: grp.ID, Status: 1}
+	dev := model.Device{DeviceUUID: "u-hb-1", Name: "HB-Phone", McmsAssetCode: "MCMS-008", GroupID: grp.ID, Status: 1}
 	st.DB.Create(&dev)
 
 	cfgCache := worker.NewRemoteConfigCache(st.DB)
@@ -88,7 +88,7 @@ func TestHeartbeatProcessorTrafficDedupAndAppDiff(t *testing.T) {
 		AppListHash:           "hash-v1",
 	})
 
-	// First delivery applies traffic delta and returns group-overridden remote config
+	// First delivery applies traffic delta and returns group-overridden remote config + live device metadata
 	ack1, err := proc.ProcessHeartbeat(sess, hbRaw)
 	if err != nil {
 		t.Fatalf("first ProcessHeartbeat failed: %v", err)
@@ -98,6 +98,45 @@ func TestHeartbeatProcessorTrafficDedupAndAppDiff(t *testing.T) {
 	}
 	if ack1.RemoteConfig.Values["logs.level"] != "debug" {
 		t.Fatalf("expected group override logs.level=debug, got %q", ack1.RemoteConfig.Values["logs.level"])
+	}
+	if ack1.DeviceName != "HB-Phone" || ack1.AssetCode != "MCMS-008" || ack1.GroupName != "G1" {
+		t.Fatalf("expected heartbeat_ack device metadata synced, got name=%q asset=%q group=%q", ack1.DeviceName, ack1.AssetCode, ack1.GroupName)
+	}
+
+	// Updating explicit AssetCode and Name on Device reflects on next heartbeat_ack immediately
+	st.DB.Model(&model.Device{}).Where("id = ?", dev.ID).Updates(map[string]any{
+		"name":       "客服01号",
+		"asset_code": "PM-ASSET-01",
+	})
+	ackMeta, err := proc.ProcessHeartbeat(sess, hbRaw)
+	if err != nil {
+		t.Fatalf("meta-updated ProcessHeartbeat failed: %v", err)
+	}
+	if ackMeta.DeviceName != "客服01号" || ackMeta.AssetCode != "PM-ASSET-01" || ackMeta.GroupName != "G1" {
+		t.Fatalf("expected updated deviceName/assetCode in heartbeat_ack, got %+v", ackMeta)
+	}
+
+	// Clearing assetCode and removing device from group MUST still emit explicit "" keys in JSON (no omitempty)
+	st.DB.Model(&model.Device{}).Where("id = ?", dev.ID).Updates(map[string]any{
+		"asset_code":      "",
+		"mcms_asset_code": "",
+		"group_id":        0,
+	})
+	ackCleared, err := proc.ProcessHeartbeat(sess, hbRaw)
+	if err != nil {
+		t.Fatalf("cleared-meta ProcessHeartbeat failed: %v", err)
+	}
+	ackJSON, _ := json.Marshal(ackCleared)
+	var ackMap map[string]any
+	_ = json.Unmarshal(ackJSON, &ackMap)
+	if v, ok := ackMap["assetCode"]; !ok || v != "" {
+		t.Fatalf("expected explicit empty assetCode in heartbeat_ack JSON, got %s", string(ackJSON))
+	}
+	if v, ok := ackMap["groupName"]; !ok || v != "" {
+		t.Fatalf("expected explicit empty groupName in heartbeat_ack JSON, got %s", string(ackJSON))
+	}
+	if v, ok := ackMap["deviceName"]; !ok || v != "客服01号" {
+		t.Fatalf("expected explicit deviceName in heartbeat_ack JSON, got %s", string(ackJSON))
 	}
 
 	// Duplicate delivery of seq=101 MUST NOT double-count traffic

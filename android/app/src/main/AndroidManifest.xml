@@ -118,6 +118,11 @@
             </intent-filter>
         </receiver>
 
+        <!-- Explicit PackageInstaller Session Result Receiver (Android 14/15 targetSdk=35 compliant) -->
+        <receiver
+            android:name=".core.OtaInstallResultReceiver"
+            android:exported="false" />
+
         <!-- USB WebADB Provisioning Query Provider -->
         <provider
             android:name=".core.ProvisioningProvider"

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,13 +28,14 @@ type githubAssetResp struct {
 }
 
 type githubReleaseResp struct {
-	TagName    string            `json:"tag_name"`
-	Name       string            `json:"name"`
-	Body       string            `json:"body"`
-	Draft      bool              `json:"draft"`
-	Prerelease bool              `json:"prerelease"`
-	HTMLURL    string            `json:"html_url"`
-	Assets     []githubAssetResp `json:"assets"`
+	TagName     string            `json:"tag_name"`
+	Name        string            `json:"name"`
+	Body        string            `json:"body"`
+	Draft       bool              `json:"draft"`
+	Prerelease  bool              `json:"prerelease"`
+	PublishedAt string            `json:"published_at"`
+	HTMLURL     string            `json:"html_url"`
+	Assets      []githubAssetResp `json:"assets"`
 }
 
 // GitHubSyncOptions configures manual or automated GitHub Release synchronization.
@@ -59,6 +61,46 @@ type GitHubSyncResult struct {
 	Activated         []uint              `json:"activated,omitempty"`
 	AutoUpgradeTasks  int                 `json:"autoUpgradeTasks,omitempty"`
 	Skipped           []string            `json:"skipped"`
+}
+
+// GitHubReleaseAssetItem describes one APK asset inside a GitHub Release candidate.
+type GitHubReleaseAssetItem struct {
+	Name               string `json:"name"`
+	Size               int64  `json:"size"`
+	BrowserDownloadURL string `json:"browserDownloadUrl"`
+	Imported           bool   `json:"imported"`
+	ImportedReleaseID  uint   `json:"importedReleaseId,omitempty"`
+}
+
+// GitHubReleaseCandidate represents a browsable GitHub Release for on-demand historical selection & import.
+type GitHubReleaseCandidate struct {
+	TagName            string                   `json:"tagName"`
+	Name               string                   `json:"name"`
+	Body               string                   `json:"body"`
+	Prerelease         bool                     `json:"prerelease"`
+	PublishedAt        string                   `json:"publishedAt"`
+	HTMLURL            string                   `json:"htmlUrl"`
+	Assets             []GitHubReleaseAssetItem `json:"assets"`
+	ApkCount           int                      `json:"apkCount"`
+	AnyImported        bool                     `json:"anyImported"`
+	Imported           bool                     `json:"imported"`
+	ImportedCount      int                      `json:"importedCount"`
+	ImportedReleaseIDs []uint                   `json:"importedReleaseIds,omitempty"`
+	SuggestedChannel   string                   `json:"suggestedChannel"`
+}
+
+// GitHubImportTagOptions configures pulling a specific historical/latest GitHub Release by tag.
+type GitHubImportTagOptions struct {
+	Repo         string
+	Token        string
+	APIBase      string
+	TagName      string
+	AssetName    string // optional: import only a specific .apk asset by name
+	Channel      string // "" => infer from prerelease (beta/stable)
+	AutoActivate bool
+	AutoUpgrade  bool
+	BaseURL      string
+	Operator     string
 }
 
 // ExtractSignatureChecksum extracts Android Enterprise QR SIGNATURE_CHECKSUM from android-signature-info.txt text.
@@ -109,9 +151,221 @@ func (s *Service) SyncFromGitHubAuto(ctx context.Context, operator, baseURL stri
 	})
 }
 
-// SyncFromGitHubWithOptions fetches latest GitHub release(s), extracts SIGNATURE_CHECKSUM from
-// android-signature-info.txt, imports & verifies APK assets, optionally auto-activates newer versions,
-// triggers fleet auto-upgrade, and handles 0-release repositories gracefully without crashing.
+// ListGitHubReleases lists recent published GitHub Releases (up to 30) and annotates which APK assets
+// are already imported into the local release library.
+func (s *Service) ListGitHubReleases(ctx context.Context, repo, token, apiBase string, perPage int) ([]GitHubReleaseCandidate, error) {
+	autoCfg := s.getAutomationConfigRaw()
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		repo = autoCfg.GitHubRepo
+	}
+	if repo == "" {
+		repo = DefaultGitHubRepo
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		token = autoCfg.GitHubToken
+	}
+	apiBase = strings.TrimRight(strings.TrimSpace(apiBase), "/")
+	if apiBase == "" {
+		apiBase = autoCfg.GitHubAPIBase
+	}
+	if apiBase == "" {
+		apiBase = DefaultGitHubAPIBase
+	}
+	if perPage <= 0 {
+		perPage = 20
+	}
+	if perPage > 30 {
+		perPage = 30
+	}
+
+	reqURL := fmt.Sprintf("%s/repos/%s/releases?per_page=%d", apiBase, repo, perPage)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "PhoneManager-Server/2.2")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("查询 GitHub Releases 列表失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return []GitHubReleaseCandidate{}, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("GitHub API 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var rawReleases []githubReleaseResp
+	if err := json.NewDecoder(resp.Body).Decode(&rawReleases); err != nil {
+		return nil, fmt.Errorf("解析 GitHub Releases 响应失败: %w", err)
+	}
+
+	// Index existing GitHub releases in DB by (source_url + file_name) for fast imported annotation
+	var existing []model.ApkRelease
+	s.db.Where("source = ?", "github").Order("id DESC").Find(&existing)
+	importedByURLFile := make(map[string]uint, len(existing))
+	importedByTagFile := make(map[string]uint, len(existing))
+	for _, r := range existing {
+		k1 := strings.ToLower(strings.TrimRight(r.SourceURL, "/")) + "|" + strings.ToLower(r.FileName)
+		if _, exists := importedByURLFile[k1]; !exists {
+			importedByURLFile[k1] = r.ID
+		}
+		if idx := strings.LastIndex(r.SourceURL, "/tag/"); idx >= 0 {
+			tag := strings.TrimRight(r.SourceURL[idx+5:], "/")
+			k2 := strings.ToLower(tag) + "|" + strings.ToLower(r.FileName)
+			if _, exists := importedByTagFile[k2]; !exists {
+				importedByTagFile[k2] = r.ID
+			}
+		}
+	}
+
+	out := make([]GitHubReleaseCandidate, 0, len(rawReleases))
+	for _, r := range rawReleases {
+		if r.Draft {
+			continue
+		}
+		suggestedCh := "stable"
+		if r.Prerelease {
+			suggestedCh = "beta"
+		}
+		cand := GitHubReleaseCandidate{
+			TagName:          r.TagName,
+			Name:             defaultIfEmpty(r.Name, r.TagName),
+			Body:             r.Body,
+			Prerelease:       r.Prerelease,
+			PublishedAt:      r.PublishedAt,
+			HTMLURL:          r.HTMLURL,
+			Assets:           []GitHubReleaseAssetItem{},
+			SuggestedChannel: suggestedCh,
+		}
+		for _, a := range r.Assets {
+			if !strings.HasSuffix(strings.ToLower(a.Name), ".apk") {
+				continue
+			}
+			item := GitHubReleaseAssetItem{
+				Name:               a.Name,
+				Size:               a.Size,
+				BrowserDownloadURL: a.BrowserDownloadURL,
+			}
+			k1 := strings.ToLower(strings.TrimRight(r.HTMLURL, "/")) + "|" + strings.ToLower(a.Name)
+			k2 := strings.ToLower(r.TagName) + "|" + strings.ToLower(a.Name)
+			if rid, ok := importedByURLFile[k1]; ok {
+				item.Imported = true
+				item.ImportedReleaseID = rid
+				cand.AnyImported = true
+				cand.Imported = true
+				cand.ImportedCount++
+				cand.ImportedReleaseIDs = append(cand.ImportedReleaseIDs, rid)
+			} else if rid, ok := importedByTagFile[k2]; ok {
+				item.Imported = true
+				item.ImportedReleaseID = rid
+				cand.AnyImported = true
+				cand.Imported = true
+				cand.ImportedCount++
+				cand.ImportedReleaseIDs = append(cand.ImportedReleaseIDs, rid)
+			}
+			cand.Assets = append(cand.Assets, item)
+		}
+		cand.ApkCount = len(cand.Assets)
+		out = append(out, cand)
+	}
+	return out, nil
+}
+
+// ImportGitHubReleaseByTag fetches a specific GitHub Release by tagName, downloads its APK asset(s),
+// re-signs Agent APKs with the managed enterprise keystore, and optionally syncs to cloud & activates.
+func (s *Service) ImportGitHubReleaseByTag(ctx context.Context, opts GitHubImportTagOptions) (*GitHubSyncResult, error) {
+	tagName := strings.TrimSpace(opts.TagName)
+	if tagName == "" {
+		return nil, errors.New("请指定要拉取的 GitHub Release Tag")
+	}
+	autoCfg := s.getAutomationConfigRaw()
+	repo := strings.TrimSpace(opts.Repo)
+	if repo == "" {
+		repo = autoCfg.GitHubRepo
+	}
+	if repo == "" {
+		repo = DefaultGitHubRepo
+	}
+	token := strings.TrimSpace(opts.Token)
+	if token == "" {
+		token = autoCfg.GitHubToken
+	}
+	apiBase := strings.TrimRight(strings.TrimSpace(opts.APIBase), "/")
+	if apiBase == "" {
+		apiBase = autoCfg.GitHubAPIBase
+	}
+	if apiBase == "" {
+		apiBase = DefaultGitHubAPIBase
+	}
+	operator := defaultIfEmpty(opts.Operator, "admin")
+
+	client := &http.Client{Timeout: 60 * time.Second}
+	tagURL := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBase, repo, url.PathEscape(tagName))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tagURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "PhoneManager-Server/2.2")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("查询 GitHub Release (%s) 失败: %w", tagName, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("未在仓库 %s 中找到 Tag 为 %s 的 Release", repo, tagName)
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("GitHub API 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var ghRel githubReleaseResp
+	if err := json.NewDecoder(resp.Body).Decode(&ghRel); err != nil {
+		return nil, fmt.Errorf("解析 GitHub Release JSON 失败: %w", err)
+	}
+	if targetAsset := strings.TrimSpace(opts.AssetName); targetAsset != "" {
+		filtered := make([]githubAssetResp, 0, 1)
+		for _, a := range ghRel.Assets {
+			if strings.EqualFold(a.Name, targetAsset) || strings.HasSuffix(strings.ToLower(a.Name), ".txt") {
+				filtered = append(filtered, a)
+			}
+		}
+		ghRel.Assets = filtered
+	}
+
+	return s.importGitHubReleases(ctx, client, []githubReleaseResp{ghRel}, GitHubSyncOptions{
+		Repo:         repo,
+		Token:        token,
+		APIBase:      apiBase,
+		Channel:      strings.TrimSpace(opts.Channel),
+		AutoActivate: opts.AutoActivate,
+		AutoUpgrade:  opts.AutoUpgrade,
+		BaseURL:      opts.BaseURL,
+		Operator:     operator,
+	}, false)
+}
+
+// SyncFromGitHubWithOptions fetches latest GitHub release(s), deduplicates via sha256 OR upstream_sha256,
+// automatically re-signs Agent APKs with the managed enterprise keystore, optionally pushes to OSS/R2,
+// auto-activates newer versions, and triggers fleet auto-upgrade.
 func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSyncOptions) (*GitHubSyncResult, error) {
 	repo := strings.TrimSpace(opts.Repo)
 	if repo == "" {
@@ -126,6 +380,10 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 	if operator == "" {
 		operator = "auto-ota"
 	}
+	opts.Repo = repo
+	opts.APIBase = apiBase
+	opts.Token = token
+	opts.Operator = operator
 
 	client := &http.Client{Timeout: 60 * time.Second}
 	releases, noRelease, err := fetchCandidateReleases(ctx, client, apiBase, repo, token, opts.IncludePrerelease)
@@ -143,6 +401,16 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 		}, nil
 	}
 
+	return s.importGitHubReleases(ctx, client, releases, opts, true)
+}
+
+func (s *Service) importGitHubReleases(
+	ctx context.Context,
+	client *http.Client,
+	releases []githubReleaseResp,
+	opts GitHubSyncOptions,
+	updateSyncStatus bool,
+) (*GitHubSyncResult, error) {
 	res := &GitHubSyncResult{
 		Status:   "ok",
 		TagName:  releases[0].TagName,
@@ -160,13 +428,9 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 			}
 		}
 
-		// 1. Discover SIGNATURE_CHECKSUM from android-signature-info.txt asset (or release notes fallback)
-		sigChecksum := fetchReleaseSignatureChecksum(ctx, client, ghRel, token)
-		if sigChecksum != "" && res.SignatureChecksum == "" {
-			res.SignatureChecksum = sigChecksum
-		}
+		// Fallback upstream SIGNATURE_CHECKSUM (used for non-Agent APKs or if checksum info is needed)
+		upstreamSigChecksum := fetchReleaseSignatureChecksum(ctx, client, ghRel, opts.Token)
 
-		// 2. Process .apk assets
 		for _, asset := range ghRel.Assets {
 			if !strings.HasSuffix(strings.ToLower(asset.Name), ".apk") {
 				continue
@@ -174,7 +438,7 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 			totalApksSeen++
 
 			dlURL := asset.BrowserDownloadURL
-			if token != "" && asset.URL != "" {
+			if opts.Token != "" && asset.URL != "" {
 				dlURL = asset.URL
 			}
 			dlReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
@@ -182,9 +446,9 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 				res.Skipped = append(res.Skipped, fmt.Sprintf("%s: %v", asset.Name, reqErr))
 				continue
 			}
-			dlReq.Header.Set("User-Agent", "PhoneManager-Server/2.1")
-			if token != "" {
-				dlReq.Header.Set("Authorization", "Bearer "+token)
+			dlReq.Header.Set("User-Agent", "PhoneManager-Server/2.2")
+			if opts.Token != "" {
+				dlReq.Header.Set("Authorization", "Bearer "+opts.Token)
 				dlReq.Header.Set("Accept", "application/octet-stream")
 			}
 
@@ -221,15 +485,12 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 				res.Skipped = append(res.Skipped, fmt.Sprintf("%s: parse apk failed: %v", asset.Name, parseErr))
 				continue
 			}
+			upstreamSha := meta.Sha256
 
-			// Idempotency check by SHA256
+			// Idempotency check across BOTH sha256 and upstream_sha256 (immune to post-download re-signing)
 			var existing model.ApkRelease
-			if err := s.db.Where("sha256 = ?", meta.Sha256).First(&existing).Error; err == nil {
+			if err := s.db.Where("sha256 = ? OR upstream_sha256 = ?", upstreamSha, upstreamSha).First(&existing).Error; err == nil {
 				_ = os.Remove(tmpPath)
-				if sigChecksum != "" && existing.SignatureChecksum == "" {
-					existing.SignatureChecksum = sigChecksum
-					_ = s.db.Model(&existing).Update("signature_checksum", sigChecksum).Error
-				}
 				if opts.AutoActivate && existing.IsAgentPackage && s.shouldAutoActivate(&existing) {
 					if act, actErr := s.ActivateRelease(existing.ID); actErr == nil {
 						res.Activated = append(res.Activated, act.ID)
@@ -246,9 +507,43 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 				continue
 			}
 
-			finalName := fmt.Sprintf("%s-v%s-%d-%s.apk", meta.PackageName, meta.VersionName, meta.VersionCode, meta.Sha256[:8])
+			isAgent := meta.PackageName == AgentPackageName
+			finalSha := meta.Sha256
+			finalSize := meta.FileSize
+			finalSigChecksum := upstreamSigChecksum
+			signedByServer := false
+
+			// Automatically unify signature for Agent APKs using the managed enterprise keystore
+			if isAgent {
+				mat, _, ksErr := s.LoadEnterpriseSigningMaterial()
+				if ksErr != nil {
+					_ = os.Remove(tmpPath)
+					res.Skipped = append(res.Skipped, fmt.Sprintf("%s: enterprise keystore error: %v", asset.Name, ksErr))
+					continue
+				}
+				newSha, newSize, newChk, signErr := ResignAPKFile(tmpPath, tmpPath, mat)
+				if signErr != nil {
+					_ = os.Remove(tmpPath)
+					res.Skipped = append(res.Skipped, fmt.Sprintf("%s: enterprise resign failed: %v", asset.Name, signErr))
+					continue
+				}
+				finalSha = newSha
+				finalSize = newSize
+				finalSigChecksum = newChk
+				signedByServer = true
+			} else if finalSigChecksum == "" {
+				if extracted, eErr := ExtractAPKSigningCertChecksum(tmpPath); eErr == nil && extracted != "" {
+					finalSigChecksum = extracted
+				}
+			}
+
+			if finalSigChecksum != "" && res.SignatureChecksum == "" {
+				res.SignatureChecksum = finalSigChecksum
+			}
+
+			finalName := fmt.Sprintf("%s-v%s-%d-%s.apk", meta.PackageName, meta.VersionName, meta.VersionCode, finalSha[:8])
 			finalPath := filepath.Join(s.apkDir, sanitizeFileName(finalName))
-			if err := os.Rename(tmpPath, finalPath); err != nil {
+			if err := atomicReplaceFile(tmpPath, finalPath); err != nil {
 				finalPath = tmpPath
 			}
 
@@ -260,21 +555,37 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 				Abi:               meta.Abi,
 				FileName:          asset.Name,
 				FilePath:          finalPath,
-				FileSize:          meta.FileSize,
-				Sha256:            meta.Sha256,
+				FileSize:          finalSize,
+				Sha256:            finalSha,
+				UpstreamSha256:    upstreamSha,
 				MinSdk:            meta.MinSdk,
-				SignatureChecksum: sigChecksum,
+				SignatureChecksum: finalSigChecksum,
+				SignedByServer:    signedByServer,
+				CloudSyncStatus:   "local",
 				ReleaseNotes:      ghRel.Body,
 				Source:            "github",
 				SourceURL:         ghRel.HTMLURL,
 				IsActive:          false,
-				IsAgentPackage:    meta.PackageName == AgentPackageName,
-				CreatedBy:         operator,
+				IsAgentPackage:    isAgent,
+				CreatedBy:         opts.Operator,
 			}
 			if err := s.db.Create(rel).Error; err != nil {
 				_ = os.Remove(finalPath)
 				res.Skipped = append(res.Skipped, fmt.Sprintf("%s: db error: %v", asset.Name, err))
 				continue
+			}
+			if !isAgent {
+				_ = s.db.Model(rel).Update("is_agent_package", false).Error
+				rel.IsAgentPackage = false
+			}
+
+			// Upload re-signed APK to OSS/R2 BEFORE activating & pushing OTA so phones immediately hit CDN/cloud URL
+			if s.shouldAutoUploadCloud() {
+				if synced, syncErr := s.SyncReleaseToCloud(ctx, rel.ID); syncErr == nil && synced != nil {
+					rel = synced
+				} else {
+					_ = s.db.First(rel, rel.ID)
+				}
 			}
 
 			if opts.AutoActivate && rel.IsAgentPackage && s.shouldAutoActivate(rel) {
@@ -288,6 +599,7 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 				}
 			}
 
+			s.EnrichRelease(rel, opts.BaseURL)
 			res.Imported = append(res.Imported, rel)
 		}
 	}
@@ -296,13 +608,17 @@ func (s *Service) SyncFromGitHubWithOptions(ctx context.Context, opts GitHubSync
 		msg := fmt.Sprintf("Release (%s) 中暂无 .apk 附件", res.TagName)
 		res.Status = "no_release"
 		res.Message = msg
-		s.updateLastSyncStatus(res.TagName, "no_release", msg)
+		if updateSyncStatus {
+			s.updateLastSyncStatus(res.TagName, "no_release", msg)
+		}
 		return res, nil
 	}
 
-	summary := fmt.Sprintf("同步完成 (%s): 新增 %d 个包, 跳过 %d 个", res.TagName, len(res.Imported), len(res.Skipped))
+	summary := fmt.Sprintf("同步完成 (%s): 新增 %d 个包（已自动企业重签名）, 跳过 %d 个", res.TagName, len(res.Imported), len(res.Skipped))
 	res.Message = summary
-	s.updateLastSyncStatus(res.TagName, "ok", summary)
+	if updateSyncStatus {
+		s.updateLastSyncStatus(res.TagName, "ok", summary)
+	}
 	return res, nil
 }
 
@@ -327,7 +643,7 @@ func fetchCandidateReleases(ctx context.Context, client *http.Client, apiBase, r
 			return nil, err
 		}
 		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "PhoneManager-Server/2.1")
+		req.Header.Set("User-Agent", "PhoneManager-Server/2.2")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
@@ -416,7 +732,7 @@ func fetchReleaseSignatureChecksum(ctx context.Context, client *http.Client, rel
 		if err != nil {
 			continue
 		}
-		req.Header.Set("User-Agent", "PhoneManager-Server/2.1")
+		req.Header.Set("User-Agent", "PhoneManager-Server/2.2")
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 			req.Header.Set("Accept", "application/octet-stream")
