@@ -1,5 +1,6 @@
 import {
   AppstoreOutlined,
+  CopyOutlined,
   DatabaseOutlined,
   DeleteOutlined,
   FileTextOutlined,
@@ -9,6 +10,7 @@ import {
   ReloadOutlined,
   SafetyCertificateOutlined,
   SyncOutlined,
+  ThunderboltOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components';
@@ -62,6 +64,7 @@ import {
   updateDevice,
   updateEnterprisePolicy,
 } from '@/services/device';
+import { getProxyOverview, testDeviceProxy } from '@/services/proxy';
 import {
   copyText,
   formatBytes,
@@ -121,6 +124,10 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
 
   const [purgeConfirm, setPurgeConfirm] = useState('');
   const [newSecret, setNewSecret] = useState<string>('');
+  const [proxyHost, setProxyHost] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1',
+  );
+  const [testingProxy, setTestingProxy] = useState(false);
 
   const handleTabChange = (next: string) => {
     if (activeTab === undefined) {
@@ -191,7 +198,33 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
     loadDetail();
     loadCharts();
     loadApps();
-  }, [deviceId, refreshKey, loadDetail, loadCharts, loadApps]);
+    if (access.canViewProxy) {
+      getProxyOverview({ silent: true })
+        .then((ov) => {
+          if (ov?.publicHost) setProxyHost(ov.publicHost);
+        })
+        .catch(() => {});
+    }
+  }, [deviceId, refreshKey, loadDetail, loadCharts, loadApps, access.canViewProxy]);
+
+  const handleQuickTestProxy = async () => {
+    if (!device?.id) return;
+    setTestingProxy(true);
+    try {
+      const res = await testDeviceProxy(device.id);
+      if (res.success) {
+        const ispPart = res.isp ? ` · ${res.isp}` : '';
+        const latPart = res.latencyMs != null ? ` · ${res.latencyMs}ms` : '';
+        message.success(`4G 出口实测通过：${res.exitIp || '-'}${ispPart}${latPart}`);
+        loadDetail();
+        onUpdated?.();
+      } else {
+        message.error(`4G 出口实测失败：${res.error || '设备离线或移动数据未就绪'}`);
+      }
+    } finally {
+      setTestingProxy(false);
+    }
+  };
 
   useEffect(() => {
     if (currentTab !== 'logs') return;
@@ -405,9 +438,44 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                         {formatBytes(trafficResp?.summary?.proxyBytes ?? 0)}（系统开销:{' '}
                         {formatBytes(trafficResp?.summary?.systemBytes ?? 0)}）
                       </Descriptions.Item>
-                      <Descriptions.Item label="专属 SOCKS5 端口">
+                      <Descriptions.Item label="专属 4G 代理端口">
                         {device?.proxyPort ? (
-                          <Tag color={device.proxyPortEnabled ? 'green' : 'default'}>:{device.proxyPort}</Tag>
+                          <Space size={4} wrap>
+                            <Tag
+                              color={device.proxyPortEnabled ? 'green' : 'default'}
+                              className="pm-mono"
+                              style={{ marginInlineEnd: 0 }}
+                            >
+                              :{device.proxyPort}
+                            </Tag>
+                            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                              SOCKS5/HTTP
+                            </Tag>
+                            <Button
+                              type="link"
+                              size="small"
+                              style={{ padding: '0 4px' }}
+                              icon={<CopyOutlined />}
+                              onClick={() =>
+                                copyText(
+                                  `${proxyHost}:${device.proxyPort}`,
+                                  `已复制专属代理地址 ${proxyHost}:${device.proxyPort}`,
+                                )
+                              }
+                            >
+                              复制
+                            </Button>
+                            <Button
+                              type="link"
+                              size="small"
+                              style={{ padding: '0 4px' }}
+                              loading={testingProxy}
+                              icon={<ThunderboltOutlined />}
+                              onClick={handleQuickTestProxy}
+                            >
+                              快速实测
+                            </Button>
+                          </Space>
                         ) : (
                           '未分配'
                         )}

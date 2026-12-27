@@ -297,6 +297,10 @@ func (s *Server) handleAgentEnroll(c *gin.Context) {
 	_ = s.db.Model(&model.EnrollmentToken{}).Where("id = ?", tok.ID).
 		Update("used_count", gorm.Expr("used_count + 1")).Error
 
+	if s.portMgr != nil && target != nil && target.ID > 0 {
+		s.portMgr.EnsureDevicePortIfAuto(target.ID)
+	}
+
 	groupName := ""
 	if target.GroupID > 0 {
 		var grp model.DeviceGroup

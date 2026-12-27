@@ -1,6 +1,7 @@
 import {
   AppstoreOutlined,
   BellOutlined,
+  CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
   EditOutlined,
@@ -10,6 +11,7 @@ import {
   MergeCellsOutlined,
   SafetyCertificateOutlined,
   SwapOutlined,
+  ThunderboltOutlined,
   UsbOutlined,
 } from '@ant-design/icons';
 import {
@@ -51,8 +53,8 @@ import {
   updateDevice,
 } from '@/services/device';
 import { listDeviceGroups } from '@/services/deviceGroup';
-import { assignProxyPorts } from '@/services/proxy';
-import { formatRelativeTime, MCMS_STATUS_MAP } from '@/utils/format';
+import { assignProxyPorts, getProxyOverview, testDeviceProxy } from '@/services/proxy';
+import { copyText, formatRelativeTime, MCMS_STATUS_MAP } from '@/utils/format';
 
 const DeviceListPage: React.FC = () => {
   const access = useAccess();
@@ -76,16 +78,41 @@ const DeviceListPage: React.FC = () => {
 
   const [batchGroupOpen, setBatchGroupOpen] = useState(false);
   const [targetGroupId, setTargetGroupId] = useState<number | undefined>();
+  const [proxyHost, setProxyHost] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1',
+  );
+  const [testingProxyId, setTestingProxyId] = useState<number | null>(null);
 
   const loadMeta = async () => {
     try {
-      const [gList, dupList] = await Promise.all([
+      const [gList, dupList, ov] = await Promise.all([
         listDeviceGroups().catch(() => []),
         listDuplicateDevices().catch(() => []),
+        access.canViewProxy ? getProxyOverview({ silent: true }).catch(() => null) : Promise.resolve(null),
       ]);
       setGroups(Array.isArray(gList) ? gList : []);
       setDuplicates(Array.isArray(dupList) ? dupList : []);
+      if (ov?.publicHost) {
+        setProxyHost(ov.publicHost);
+      }
     } catch {}
+  };
+
+  const handleQuickTestProxy = async (record: API.Device) => {
+    setTestingProxyId(record.id);
+    try {
+      const res = await testDeviceProxy(record.id);
+      if (res.success) {
+        const ispPart = res.isp ? ` · ${res.isp}` : '';
+        const latPart = res.latencyMs != null ? ` · ${res.latencyMs}ms` : '';
+        message.success(`4G 出口实测通过：${res.exitIp || '-'}${ispPart}${latPart}`);
+        actionRef.current?.reload();
+      } else {
+        message.error(`4G 出口实测失败：${res.error || '设备离线或移动数据未就绪'}`);
+      }
+    } finally {
+      setTestingProxyId(null);
+    }
   };
 
   useEffect(() => {
@@ -239,11 +266,11 @@ const DeviceListPage: React.FC = () => {
     {
       title: '网络与 4G 代理',
       dataIndex: 'publicIp',
-      width: 195,
+      width: 225,
       search: false,
       render: (_, r) => (
         <div style={{ fontSize: 12 }}>
-          <Space size={4}>
+          <Space size={4} wrap>
             {r.cellularReady ? (
               <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
                 4G就绪
@@ -252,9 +279,39 @@ const DeviceListPage: React.FC = () => {
               <Tag style={{ marginInlineEnd: 0 }}>无蜂窝</Tag>
             )}
             {r.proxyPort ? (
-              <Tag color={r.proxyPortEnabled ? 'green' : 'default'} style={{ marginInlineEnd: 0 }}>
-                :{r.proxyPort}
-              </Tag>
+              <Space size={2}>
+                <Tag
+                  color={r.proxyPortEnabled ? 'green' : 'default'}
+                  className="pm-mono"
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  :{r.proxyPort}
+                </Tag>
+                <Tooltip title={`一键复制代理地址 (${proxyHost}:${r.proxyPort})`}>
+                  <Button
+                    type="text"
+                    size="small"
+                    style={{ padding: '0 4px', height: 20 }}
+                    icon={<CopyOutlined style={{ fontSize: 12, color: '#1677ff' }} />}
+                    onClick={() =>
+                      copyText(
+                        `${proxyHost}:${r.proxyPort}`,
+                        `已复制代理地址 ${proxyHost}:${r.proxyPort}`,
+                      )
+                    }
+                  />
+                </Tooltip>
+                <Tooltip title="⚡ 快速实测 4G 出口">
+                  <Button
+                    type="text"
+                    size="small"
+                    style={{ padding: '0 4px', height: 20 }}
+                    loading={testingProxyId === r.id}
+                    icon={<ThunderboltOutlined style={{ fontSize: 12, color: '#16a34a' }} />}
+                    onClick={() => handleQuickTestProxy(r)}
+                  />
+                </Tooltip>
+              </Space>
             ) : null}
           </Space>
           <div style={{ color: '#475569', marginTop: 2 }} className="pm-mono">

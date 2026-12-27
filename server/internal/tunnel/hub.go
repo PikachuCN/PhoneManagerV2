@@ -78,15 +78,23 @@ func (h *Hub) ServeConn(conn net.Conn, deviceID uint, deviceUUID string) error {
 func (h *Hub) register(s *AgentSession) {
 	h.mu.Lock()
 	old := h.byUUID[s.DeviceUUID]
-	h.byUUID[s.DeviceUUID] = s
+	var oldByID *AgentSession
 	if s.DeviceID > 0 {
+		oldByID = h.byID[s.DeviceID]
+		if oldByID != nil && oldByID.DeviceUUID != s.DeviceUUID {
+			delete(h.byUUID, oldByID.DeviceUUID)
+		}
 		h.byID[s.DeviceID] = s
 	}
+	h.byUUID[s.DeviceUUID] = s
 	h.mu.Unlock()
 
 	// Evict previous half-open session for the same device without racing against unregister.
 	if old != nil && old.SessionID != s.SessionID {
 		go old.Close()
+	}
+	if oldByID != nil && oldByID != old && oldByID.SessionID != s.SessionID {
+		go oldByID.Close()
 	}
 	if h.OnConnect != nil {
 		h.OnConnect(s)
@@ -183,13 +191,29 @@ func (h *Hub) OnlineDeviceIDs() []uint {
 	return ids
 }
 
-// DialDeviceProxy opens a 4G/5G PROXY_TCP stream to the target device.
+// DialDeviceProxy opens a 4G/5G PROXY_TCP stream to the target device by UUID.
 func (h *Hub) DialDeviceProxy(ctx context.Context, deviceUUID string, netPolicy byte, host string, port uint16) (net.Conn, error) {
 	sess, ok := h.GetByUUID(deviceUUID)
 	if !ok {
 		return nil, errors.New("device tunnel offline")
 	}
 	return sess.DialProxyTCP(ctx, netPolicy, host, port)
+}
+
+// DialDeviceIDProxy opens a 4G/5G PROXY_TCP stream looking up the active Smux session primarily by deviceID
+// and falling back to fallbackUUID (preventing stale cached UUID failures after factory-reset device merges).
+func (h *Hub) DialDeviceIDProxy(ctx context.Context, deviceID uint, fallbackUUID string, netPolicy byte, host string, port uint16) (net.Conn, error) {
+	if deviceID > 0 {
+		if sess, ok := h.GetByDeviceID(deviceID); ok {
+			return sess.DialProxyTCP(ctx, netPolicy, host, port)
+		}
+	}
+	if strings.TrimSpace(fallbackUUID) != "" {
+		if sess, ok := h.GetByUUID(fallbackUUID); ok {
+			return sess.DialProxyTCP(ctx, netPolicy, host, port)
+		}
+	}
+	return nil, errors.New("device tunnel offline")
 }
 
 // DialDeviceLocalADB opens a LOCAL_ADB stream to 127.0.0.1:<port> on the target device.

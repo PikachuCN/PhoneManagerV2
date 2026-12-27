@@ -11,6 +11,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/auth"
 	"github.com/phonemanager/phonemanager-server/internal/mcms"
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/socks5"
 )
 
 // ======================== MCMS V5 Integration ========================
@@ -307,6 +308,11 @@ func (s *Server) handleOpenApiProxies(c *gin.Context) {
 		pMap[p.DeviceID] = p
 	}
 
+	globalPolicy := socks5.DefaultDedicatedProxyPolicy()
+	if s.portMgr != nil {
+		globalPolicy = s.portMgr.GetPolicy()
+	}
+
 	effectiveSocksHost := s.effectiveSocks5Host(c)
 	out := make([]map[string]any, 0, len(devices))
 	for _, d := range devices {
@@ -328,8 +334,11 @@ func (s *Server) handleOpenApiProxies(c *gin.Context) {
 			"routeSuffix":      fmt.Sprintf("__dev-%d", d.ID),
 		}
 		if p, ok := pMap[d.ID]; ok {
+			resolved := socks5.ResolvePortAuth(p, globalPolicy)
 			item["dedicatedPort"] = p.Port
-			item["dedicatedAuthRequired"] = p.AuthRequired
+			item["dedicatedAuthRequired"] = resolved.EffectiveAuthMode != socks5.AuthModeNoAuth
+			item["dedicatedAuthMode"] = resolved.EffectiveAuthMode
+			item["protocols"] = []string{"socks5", "http"}
 			item["lastLatencyMs"] = p.LastLatencyMs
 		}
 		out = append(out, item)

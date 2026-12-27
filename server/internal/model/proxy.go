@@ -30,6 +30,7 @@ type DeviceProxyPort struct {
 	Port             int        `gorm:"uniqueIndex;not null" json:"port"`
 	Enabled          bool       `gorm:"default:true;index" json:"enabled"`
 	AuthRequired     bool       `gorm:"default:true" json:"authRequired"`
+	AuthMode         string     `gorm:"size:32;default:'inherit'" json:"authMode"` // inherit | lan_no_auth | unified_auth | custom_auth | no_auth | random_per_port
 	Username         string     `gorm:"size:64" json:"username"`
 	Password         string     `gorm:"size:128" json:"password"`
 	IPWhitelist      string     `gorm:"type:text" json:"ipWhitelist"`
@@ -40,29 +41,44 @@ type DeviceProxyPort struct {
 	LastExitLocation string     `gorm:"size:255" json:"lastExitLocation"`
 	LastExitIsp      string     `gorm:"size:128" json:"lastExitIsp"`
 	LastLatencyMs    int64      `json:"lastLatencyMs"`
+	LastTestStatus   string     `gorm:"size:32" json:"lastTestStatus"`
+	LastTestError    string     `gorm:"size:255" json:"lastTestError"`
 	LastTestedAt     *time.Time `json:"lastTestedAt"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	UpdatedAt        time.Time  `json:"updatedAt"`
 
 	// Live / Computed fields
-	DeviceName    string `gorm:"-" json:"deviceName,omitempty"`
-	DeviceUUID    string `gorm:"-" json:"deviceUuid,omitempty"`
-	AssetCode     string `gorm:"-" json:"assetCode,omitempty"`
-	GroupID       uint   `gorm:"-" json:"groupId,omitempty"`
-	GroupName     string `gorm:"-" json:"groupName,omitempty"`
-	IsOnline      bool   `gorm:"-" json:"isOnline"`
-	CellularReady bool   `gorm:"-" json:"cellularReady"`
-	Listening     bool   `gorm:"-" json:"listening"`
-	ActiveConns   int64  `gorm:"-" json:"activeConns"`
+	HasPort                bool     `gorm:"-" json:"hasPort"`
+	EffectiveAuthMode      string   `gorm:"-" json:"effectiveAuthMode,omitempty"`
+	EffectiveUsername      string   `gorm:"-" json:"effectiveUsername,omitempty"`
+	EffectivePassword      string   `gorm:"-" json:"effectivePassword,omitempty"`
+	EffectiveIPWhitelist   string   `gorm:"-" json:"effectiveIpWhitelist,omitempty"`
+	Protocols              []string `gorm:"-" json:"protocols,omitempty"`
+	DeviceName             string   `gorm:"-" json:"deviceName,omitempty"`
+	DeviceUUID             string   `gorm:"-" json:"deviceUuid,omitempty"`
+	AssetCode              string   `gorm:"-" json:"assetCode,omitempty"`
+	GroupID                uint     `gorm:"-" json:"groupId,omitempty"`
+	GroupName              string   `gorm:"-" json:"groupName,omitempty"`
+	IsOnline               bool     `gorm:"-" json:"isOnline"`
+	CellularReady          bool     `gorm:"-" json:"cellularReady"`
+	Carrier                string   `gorm:"-" json:"carrier,omitempty"`
+	SimOperator            string   `gorm:"-" json:"simOperator,omitempty"`
+	NetworkType            string   `gorm:"-" json:"networkType,omitempty"`
+	DevicePublicIP         string   `gorm:"-" json:"devicePublicIp,omitempty"`
+	DevicePublicIPLocation string   `gorm:"-" json:"devicePublicIpLocation,omitempty"`
+	DevicePublicIPIsp      string   `gorm:"-" json:"devicePublicIpIsp,omitempty"`
+	Listening              bool     `gorm:"-" json:"listening"`
+	ActiveConns            int64    `gorm:"-" json:"activeConns"`
 }
 
-// ProxyAccessLog audits SOCKS5 connection relays.
+// ProxyAccessLog audits SOCKS5 and HTTP/HTTPS proxy connection relays.
 type ProxyAccessLog struct {
 	ID         int64     `gorm:"primaryKey;autoIncrement" json:"id"`
 	AccountID  uint      `gorm:"index" json:"accountId"`
 	Username   string    `gorm:"size:64" json:"username"`
 	DeviceID   uint      `gorm:"index" json:"deviceId"`
 	Port       int       `json:"port"`
+	Protocol   string    `gorm:"size:16;default:'socks5';index" json:"protocol"` // socks5 | http | https_connect
 	ClientIP   string    `gorm:"size:64" json:"clientIp"`
 	TargetHost string    `gorm:"size:255" json:"targetHost"`
 	TargetPort int       `json:"targetPort"`
@@ -72,4 +88,8 @@ type ProxyAccessLog struct {
 	RxBytes    int64     `json:"rxBytes"`
 	DurationMs int64     `json:"durationMs"`
 	CreatedAt  time.Time `gorm:"index" json:"createdAt"`
+
+	// Computed fields populated on read
+	DeviceName string `gorm:"-" json:"deviceName,omitempty"`
+	AssetCode  string `gorm:"-" json:"assetCode,omitempty"`
 }

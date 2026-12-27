@@ -263,22 +263,30 @@ func (s *Server) Router() *gin.Engine {
 			toks.POST("/enterprise-qr", s.RequirePerm("device:usb:provision"), s.handleEnterpriseQR)
 		}
 
-		// Dual-Mode 4G SOCKS5 Proxy
+		// Dual-Mode 4G SOCKS5 & HTTP/HTTPS Proxy
 		proxy := authed.Group("/proxy")
 		{
-			proxy.GET("/overview", s.RequirePerm("proxy:view"), s.handleProxyOverview)
-			proxy.GET("/accounts", s.RequirePerm("proxy:view"), s.handleListProxyAccounts)
-			proxy.GET("/accounts/:id", s.RequirePerm("proxy:view"), s.handleGetProxyAccount)
+			proxy.GET("/overview", s.RequirePerm("proxy:view", "proxy:manage"), s.handleProxyOverview)
+			proxy.GET("/policy", s.RequirePerm("proxy:view", "proxy:manage"), s.handleGetProxyPolicy)
+			proxy.PUT("/policy", s.RequirePerm("proxy:manage"), s.handleUpdateProxyPolicy)
+
+			proxy.GET("/accounts", s.RequirePerm("proxy:view", "proxy:manage"), s.handleListProxyAccounts)
+			proxy.GET("/accounts/:id", s.RequirePerm("proxy:view", "proxy:manage"), s.handleGetProxyAccount)
 			proxy.POST("/accounts", s.RequirePerm("proxy:manage"), s.handleCreateProxyAccount)
 			proxy.PUT("/accounts/:id", s.RequirePerm("proxy:manage"), s.handleUpdateProxyAccount)
 			proxy.DELETE("/accounts/:id", s.RequirePerm("proxy:manage"), s.handleDeleteProxyAccount)
 
-			proxy.GET("/ports", s.RequirePerm("proxy:view"), s.handleListProxyPorts)
+			proxy.GET("/ports", s.RequirePerm("proxy:view", "proxy:manage"), s.handleListProxyPorts)
 			proxy.POST("/ports/assign", s.RequirePerm("proxy:manage"), s.handleAssignProxyPorts)
 			proxy.PUT("/ports/:deviceId", s.RequirePerm("proxy:manage"), s.handleUpdateProxyPort)
 			proxy.DELETE("/ports/:deviceId", s.RequirePerm("proxy:manage"), s.handleDeleteProxyPort)
 			proxy.POST("/ports/:deviceId/toggle", s.RequirePerm("proxy:manage"), s.handleToggleProxyPort)
-			proxy.POST("/test/:deviceId", s.RequirePerm("proxy:manage"), s.handleTestDeviceProxy)
+
+			proxy.POST("/test/:deviceId", s.RequirePerm("proxy:view", "proxy:manage", "device:list"), s.handleTestDeviceProxy)
+			proxy.POST("/test-batch", s.RequirePerm("proxy:view", "proxy:manage"), s.handleTestBatchProxy)
+
+			proxy.GET("/logs", s.RequirePerm("proxy:view", "proxy:manage"), s.handleListProxyLogs)
+			proxy.DELETE("/logs", s.RequirePerm("proxy:manage"), s.handleClearProxyLogs)
 		}
 
 		// OTA & Releases

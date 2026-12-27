@@ -42,7 +42,11 @@ func (s *Server) enrichDevices(devices []model.Device) {
 
 	for i := range devices {
 		d := &devices[i]
-		if sess, ok := s.hub.GetByUUID(d.DeviceUUID); ok {
+		if sess, ok := s.hub.GetByDeviceID(d.ID); ok {
+			d.IsOnline = true
+			t := sess.ConnectedAt
+			d.TunnelConnectedAt = &t
+		} else if sess, ok := s.hub.GetByUUID(d.DeviceUUID); ok {
 			d.IsOnline = true
 			t := sess.ConnectedAt
 			d.TunnelConnectedAt = &t
@@ -307,6 +311,9 @@ func (s *Server) handleReactivateDevice(c *gin.Context) {
 	}).Error; err != nil {
 		ServerError(c, "恢复设备失败")
 		return
+	}
+	if s.portMgr != nil {
+		s.portMgr.EnsureDevicePortIfAuto(dev.ID)
 	}
 	OKMsg(c, "设备已恢复激活", nil)
 }

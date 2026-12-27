@@ -1,11 +1,13 @@
 package tunnel
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 )
 
@@ -71,22 +73,77 @@ func ParseNetPolicy(policy string) byte {
 	}
 }
 
+// StreamReplyError preserves the raw 1-byte Agent reply code alongside its descriptive error text.
+type StreamReplyError struct {
+	Code byte
+	Msg  string
+}
+
+func (e *StreamReplyError) Error() string {
+	return e.Msg
+}
+
 // ReplyError converts a non-zero Agent reply byte into a descriptive error.
 func ReplyError(code byte) error {
 	switch code {
 	case ReplyOK:
 		return nil
 	case ReplyErrNoCell:
-		return errors.New("agent cellular network unavailable (cellular_strict)")
+		return &StreamReplyError{Code: code, Msg: "agent cellular network unavailable (cellular_strict)"}
 	case ReplyErrDNS:
-		return errors.New("agent cellular DNS resolution failed")
+		return &StreamReplyError{Code: code, Msg: "agent cellular DNS resolution failed"}
 	case ReplyErrConnect:
-		return errors.New("agent target TCP connect failed")
+		return &StreamReplyError{Code: code, Msg: "agent target TCP connect failed"}
 	case ReplyErrInvalid:
-		return errors.New("agent rejected invalid stream header")
+		return &StreamReplyError{Code: code, Msg: "agent rejected invalid stream header"}
 	default:
-		return fmt.Errorf("agent stream open failed (code=0x%02x)", code)
+		return &StreamReplyError{Code: code, Msg: fmt.Sprintf("agent stream open failed (code=0x%02x)", code)}
 	}
+}
+
+// FriendlyReplyError translates a low-level tunnel or Agent reply error into a stable error code
+// and a clear Chinese diagnostic message for UI troubleshooting.
+func FriendlyReplyError(err error) (code string, zhMsg string) {
+	if err == nil {
+		return "", ""
+	}
+
+	var sre *StreamReplyError
+	if errors.As(err, &sre) {
+		switch sre.Code {
+		case ReplyErrNoCell:
+			return "no_cellular", "手机移动数据未就绪或无 4G/5G 蜂窝网络（0x02），请检查 SIM 卡状态、移动数据开关及话费情况"
+		case ReplyErrDNS:
+			return "cellular_dns_failed", "手机 4G/5G 蜂窝网络 DNS 解析失败（0x03），请检查目标域名拼写或运营商网络状态"
+		case ReplyErrConnect:
+			return "target_connect_failed", "手机 4G/5G 连接目标站点失败或超时（0x04），目标端口不可达或被远端拒绝"
+		case ReplyErrInvalid:
+			return "invalid_stream_header", "手机客户端拒绝了无效的代理流请求头（0x05）"
+		default:
+			return "agent_stream_error", fmt.Sprintf("手机端打开代理流失败（0x%02x）", sre.Code)
+		}
+	}
+
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "cellular network unavailable") || strings.Contains(lower, "no_cellular") || strings.Contains(lower, "0x02"):
+		return "no_cellular", "手机移动数据未就绪或无 4G/5G 蜂窝网络（0x02），请检查 SIM 卡状态、移动数据开关及话费情况"
+	case strings.Contains(lower, "cellular dns resolution failed") || strings.Contains(lower, "cellular_dns_failed") || strings.Contains(lower, "0x03"):
+		return "cellular_dns_failed", "手机 4G/5G 蜂窝网络 DNS 解析失败（0x03），请检查目标域名拼写或运营商网络状态"
+	case strings.Contains(lower, "target tcp connect failed") || strings.Contains(lower, "target_connect_failed") || strings.Contains(lower, "0x04"):
+		return "target_connect_failed", "手机 4G/5G 连接目标站点失败或超时（0x04），目标端口不可达或被远端拒绝"
+	case strings.Contains(lower, "tunnel offline") || strings.Contains(lower, "session closed") || strings.Contains(lower, "open smux proxy stream"):
+		return "tunnel_offline", "设备反向隧道未在线或连接已断开，请确认手机客户端处于在线状态"
+	}
+
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) ||
+		strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") {
+		return "timeout", "经手机 4G/5G 请求超时，请检查手机蜂窝信号强度或目标站点可达性"
+	}
+
+	return "proxy_error", msg
 }
 
 // WriteControlFrame writes a [uint32 BE length][UTF-8 JSON] frame to w.

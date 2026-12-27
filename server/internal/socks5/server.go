@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,6 +72,19 @@ func (s *Server) Addr() string {
 	return s.boundAddr
 }
 
+func (s *Server) boundPort() int {
+	addr := s.Addr()
+	if addr == "" {
+		return 0
+	}
+	if _, pStr, err := net.SplitHostPort(addr); err == nil {
+		if p, pErr := strconv.Atoi(pStr); pErr == nil {
+			return p
+		}
+	}
+	return 0
+}
+
 // Close shuts down the unified SOCKS5 listener.
 func (s *Server) Close() error {
 	s.closed.Store(true)
@@ -115,13 +129,27 @@ func (s *Server) acceptLoop(ln net.Listener) {
 	}
 }
 
-func (s *Server) handleUnifiedConn(conn net.Conn) {
-	defer conn.Close()
+func (s *Server) handleUnifiedConn(rawConn net.Conn) {
+	defer rawConn.Close()
 	start := time.Now()
-	clientIP := extractRemoteIP(conn.RemoteAddr())
+	clientIP := extractRemoteIP(rawConn.RemoteAddr())
+	pc := newPeekConn(rawConn)
 
-	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-	methods, err := readMethods(conn)
+	_ = pc.SetDeadline(time.Now().Add(15 * time.Second))
+	firstByte, err := pc.PeekFirstByte()
+	if err != nil {
+		return
+	}
+	if isASCIIAlpha(firstByte) {
+		s.handleUnifiedHTTPConn(pc, clientIP, start)
+		return
+	}
+	if firstByte != Version5 {
+		return
+	}
+
+	boundPort := s.boundPort()
+	methods, err := readMethods(pc)
 	if err != nil {
 		return
 	}
@@ -130,42 +158,44 @@ func (s *Server) handleUnifiedConn(conn net.Conn) {
 	var dir RouteDirective
 
 	if hasMethod(methods, AuthUserPass) {
-		if _, err := conn.Write([]byte{Version5, AuthUserPass}); err != nil {
+		if _, err := pc.Write([]byte{Version5, AuthUserPass}); err != nil {
 			return
 		}
-		rawUser, password, err := readUserPassAuth(conn)
+		rawUser, password, err := readUserPassAuth(pc)
 		if err != nil {
 			return
 		}
 		dir = ParseUsernameRoute(rawUser)
 		acc, err = s.authenticateAccount(dir.BaseUser, password, clientIP)
 		if err != nil {
-			_ = writeUserPassReply(conn, 0x01)
-			s.recordAccessLog(0, dir.BaseUser, 0, 0, clientIP, "", 0, "auth_failed", err.Error(), 0, 0, start)
+			_ = writeUserPassReply(pc, 0x01)
+			s.recordAccessLogWithProto(0, dir.BaseUser, 0, boundPort, "socks5", clientIP, "", 0, "auth_failed", err.Error(), 0, 0, start)
 			return
 		}
-		if err := writeUserPassReply(conn, 0x00); err != nil {
+		if err := writeUserPassReply(pc, 0x00); err != nil {
 			return
 		}
 	} else if hasMethod(methods, AuthNone) {
 		// Support IP-whitelist passwordless authentication when an enabled account explicitly whitelists clientIP
 		acc, err = s.authenticateByIPWhitelist(clientIP)
 		if err != nil {
-			_, _ = conn.Write([]byte{Version5, AuthNoAccept})
+			_, _ = pc.Write([]byte{Version5, AuthNoAccept})
+			s.recordAccessLogWithProto(0, "", 0, boundPort, "socks5", clientIP, "", 0, "auth_failed", err.Error(), 0, 0, start)
 			return
 		}
-		if _, err := conn.Write([]byte{Version5, AuthNone}); err != nil {
+		if _, err := pc.Write([]byte{Version5, AuthNone}); err != nil {
 			return
 		}
 		dir = RouteDirective{BaseUser: acc.Username}
 	} else {
-		_, _ = conn.Write([]byte{Version5, AuthNoAccept})
+		_, _ = pc.Write([]byte{Version5, AuthNoAccept})
+		s.recordAccessLogWithProto(0, "", 0, boundPort, "socks5", clientIP, "", 0, "auth_failed", "no acceptable auth method", 0, 0, start)
 		return
 	}
 
-	req, repCode, err := readConnectRequest(conn)
+	req, repCode, err := readConnectRequest(pc)
 	if err != nil {
-		_ = writeReply(conn, repCode)
+		_ = writeReply(pc, repCode)
 		return
 	}
 
@@ -173,43 +203,43 @@ func (s *Server) handleUnifiedConn(conn net.Conn) {
 	curConns := s.incAccountConn(acc.ID, 1)
 	defer s.incAccountConn(acc.ID, -1)
 	if acc.MaxConcurrency > 0 && int(curConns) > acc.MaxConcurrency {
-		_ = writeReply(conn, RepConnectionNotAllow)
-		s.recordAccessLog(acc.ID, acc.Username, 0, 0, clientIP, req.Host, int(req.Port), "rejected", "max concurrency exceeded", 0, 0, start)
+		_ = writeReply(pc, RepConnectionNotAllow)
+		s.recordAccessLogWithProto(acc.ID, acc.Username, 0, boundPort, "socks5", clientIP, req.Host, int(req.Port), "rejected", "max concurrency exceeded", 0, 0, start)
 		return
 	}
 
 	dev, err := s.router.SelectDevice(acc, dir)
 	if err != nil {
-		_ = writeReply(conn, RepHostUnreachable)
-		s.recordAccessLog(acc.ID, acc.Username, 0, 0, clientIP, req.Host, int(req.Port), "dial_failed", err.Error(), 0, 0, start)
+		_ = writeReply(pc, RepHostUnreachable)
+		s.recordAccessLogWithProto(acc.ID, acc.Username, 0, boundPort, "socks5", clientIP, req.Host, int(req.Port), "dial_failed", err.Error(), 0, 0, start)
 		return
 	}
 
 	dialCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	netPolicy := tunnel.ParseNetPolicy(acc.NetworkPolicy)
-	remoteStream, err := s.hub.DialDeviceProxy(dialCtx, dev.DeviceUUID, netPolicy, req.Host, req.Port)
+	remoteStream, err := s.hub.DialDeviceIDProxy(dialCtx, dev.ID, dev.DeviceUUID, netPolicy, req.Host, req.Port)
 	cancel()
 	if err != nil {
-		_ = writeReply(conn, RepHostUnreachable)
-		s.recordAccessLog(acc.ID, acc.Username, dev.ID, 0, clientIP, req.Host, int(req.Port), "dial_failed", err.Error(), 0, 0, start)
+		_ = writeReply(pc, socks5ReplyForTunnelErr(err))
+		s.recordAccessLogWithProto(acc.ID, acc.Username, dev.ID, boundPort, "socks5", clientIP, req.Host, int(req.Port), "dial_failed", err.Error(), 0, 0, start)
 		return
 	}
 	defer remoteStream.Close()
 
-	if err := writeReply(conn, RepSuccess); err != nil {
+	if err := writeReply(pc, RepSuccess); err != nil {
 		return
 	}
-	_ = conn.SetDeadline(time.Time{})
+	_ = pc.SetDeadline(time.Time{})
 
 	s.activeConns.Add(1)
-	tx, rx := relayBidirectional(conn, remoteStream)
+	tx, rx := relayBidirectional(pc, remoteStream)
 	s.activeConns.Add(-1)
 
 	s.totalTx.Add(tx)
 	s.totalRx.Add(rx)
 
 	s.updateTrafficCounters(acc.ID, dev.ID, 0, tx, rx)
-	s.recordAccessLog(acc.ID, acc.Username, dev.ID, 0, clientIP, req.Host, int(req.Port), "ok", "", tx, rx, start)
+	s.recordAccessLogWithProto(acc.ID, acc.Username, dev.ID, boundPort, "socks5", clientIP, req.Host, int(req.Port), "ok", "", tx, rx, start)
 }
 
 func (s *Server) authenticateAccount(username, password, clientIP string) (*model.ProxyAccount, error) {
@@ -312,11 +342,22 @@ func (s *Server) updateTrafficCounters(accountID, deviceID uint, portID uint, tx
 }
 
 func (s *Server) recordAccessLog(accountID uint, username string, deviceID uint, port int, clientIP, targetHost string, targetPort int, status, errMsg string, tx, rx int64, start time.Time) {
+	s.recordAccessLogWithProto(accountID, username, deviceID, port, "socks5", clientIP, targetHost, targetPort, status, errMsg, tx, rx, start)
+}
+
+func (s *Server) recordAccessLogWithProto(accountID uint, username string, deviceID uint, port int, protocol, clientIP, targetHost string, targetPort int, status, errMsg string, tx, rx int64, start time.Time) {
+	if protocol == "" {
+		protocol = "socks5"
+	}
+	if len(errMsg) > 250 {
+		errMsg = errMsg[:250]
+	}
 	_ = s.db.Create(&model.ProxyAccessLog{
 		AccountID:  accountID,
 		Username:   username,
 		DeviceID:   deviceID,
 		Port:       port,
+		Protocol:   protocol,
 		ClientIP:   clientIP,
 		TargetHost: targetHost,
 		TargetPort: targetPort,

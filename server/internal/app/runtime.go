@@ -358,6 +358,9 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	hub.OnConnect = func(sess *tunnel.AgentSession) {
 		now := time.Now().UTC()
 		_ = st.DB.Model(&model.Device{}).Where("id = ?", sess.DeviceID).Update("last_online_at", now).Error
+		if sess.DeviceID > 0 && portMgr != nil {
+			portMgr.EnsureDevicePortIfAuto(sess.DeviceID)
+		}
 		log.Printf("[tunnel] device connected: id=%d uuid=%s remote=%s", sess.DeviceID, sess.DeviceUUID, sess.RemoteAddr)
 	}
 	hub.OnDisconnect = func(sess *tunnel.AgentSession) {

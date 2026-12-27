@@ -1,16 +1,16 @@
 # PhoneManager v2 通信协议与安全架构规范（PM-Tunnel v2）
 
-本文档定义了 **PhoneManager v2** 服务端（Go）与原生 Android Agent（Kotlin）以及 Web 管理后台之间的完整通信协议，包含设备首次接入认证（一机一密）、自研多路复用反向隧道（Smux v2）、双模 4G/5G SOCKS5 代理路由、远程 WebADB 桥接、按需无障碍远程桌面协议及 Android Enterprise 零接触开箱配机规范。
+本文档定义了 **PhoneManager v2** 服务端（Go）与原生 Android Agent（Kotlin）以及 Web 管理后台之间的完整通信协议，包含设备首次接入认证（一机一密）、自研多路复用反向隧道（Smux v2）、双模 4G/5G 代理网关（同端口 SOCKS5 + HTTP/HTTPS 双协议）、远程 WebADB 桥接、按需无障碍远程桌面协议及 Android Enterprise 零接触开箱配机规范。
 
 ---
 
 ## 1. 总体通信拓扑
 
 ```text
-管理员浏览器 ──(HTTPS/WSS)──► Go 一体化服务端 (:5000) ◄══(WSS /api/v1/agent/tunnel + Smux v2)══► Android Agent
-业务代理端   ──(SOCKS5)─────► Go SOCKS5 引擎 (:1080 / :10000-19999)                                 ├── Stream 0x01 PROXY_TCP ──► 4G/5G Cellular SocketChannel
-外部系统/MCMS ──(OpenAPI)───► Go /api/open/v1/*                                                     ├── Stream 0x02 LOCAL_ADB ──► 127.0.0.1:5555 (adbd)
-                                                                                                     └── Stream 0x03 CONTROL   ──► 心跳 / 指令 / 日志 / 无障碍远控
+管理员浏览器 ──(HTTPS/WSS)────► Go 一体化服务端 (:5000) ◄══(WSS /api/v1/agent/tunnel + Smux v2)══► Android Agent
+业务代理端   ──(SOCKS5/HTTP)──► Go 代理网关 (:10000-19999 专属端口池 / :1080 统一路由)             ├── Stream 0x01 PROXY_TCP ──► 4G/5G Cellular SocketChannel
+外部系统/MCMS ──(OpenAPI)─────► Go /api/open/v1/*                                                  ├── Stream 0x02 LOCAL_ADB ──► 127.0.0.1:5555 (adbd)
+                                                                                                   └── Stream 0x03 CONTROL   ──► 心跳 / 指令 / 日志 / 无障碍远控
 ```
 
 ---
@@ -121,7 +121,7 @@ Agent 调用注册接口换取持久化一机一密凭据：
 
 每条新建 Smux 流的**第 1 个字节**标识流业务类型：
 
-### 4.1 `0x01` — `PROXY_TCP`（4G/5G SOCKS5 代理转发流，Server -> Agent）
+### 4.1 `0x01` — `PROXY_TCP`（4G/5G 代理转发流，Server -> Agent）
 
 1. **建流请求头（Server -> Agent）**：
    ```text
@@ -130,6 +130,7 @@ Agent 调用注册接口换取持久化一机一密凭据：
    +------+-----------+---------+------------------+---------------+
      1B       1B          1B        hostLen bytes         2B
    ```
+   - `host`：客户端请求的目标 IP 或**原始域名字符串**（无论上游是 SOCKS5 还是 HTTP/HTTPS 代理，Go 服务端均不在本地解析域名，原样透传至手机端在蜂窝网卡上完成 DNS 解析）。
    - `netPolicy` 出网策略字节：
      - `0x00`：`cellular_strict`（**默认强制蜂窝** —— 仅使用 `TRANSPORT_CELLULAR` 网卡解析 DNS 并 `bindSocket`，若无 4G/5G 信号立即返回 `0x02` 拒绝，绝不回退办公 WiFi）
      - `0x01`：`cellular_preferred`（优先蜂窝网卡，蜂窝不可用时回退系统默认网络）
@@ -196,28 +197,86 @@ Agent 建立 Smux 会话后立即主动打开 `sid = 3` 奇数流，首字节写
 
 ---
 
-## 5. 双模 4G/5G SOCKS5 代理路由规范（RFC 1928 / 1929）
+## 5. 双模 4G/5G 代理网关规范（同端口 SOCKS5 + HTTP/HTTPS 双协议）
 
-### 5.1 模式一：统一智能路由端口（默认 `:1080`）
+Go 服务端内置双模 4G/5G 代理网关，同时提供最直观常用的 **「一机一固定专属端口池（`10000-19999`）」** 与面向单端口防火墙/动态爬虫场景的 **「统一单端口智能路由（`:1080`）」**。两种模式均原生支持 **同端口自适应双协议（Mixed-Port：SOCKS5 + HTTP/HTTPS）**。
 
-支持标准用户名/密码鉴权（RFC 1929）及按账号配置的来源 IP 白名单。通过在 `Username` 尾部附加路由指令动态选择出口手机：
+### 5.1 主模式：一机一固定专属端口池（默认 `10000-19999`）与 `lan_no_auth` 智能鉴权
+
+1. **规律化自动端口分配与持久化生命周期**：
+   - **触发时机**：服务端启动存量自检（`SyncAllFromDB`）、新机首次注册（`POST /api/v1/agent/enroll`）、手机 Smux 隧道重连上线（`hub.OnConnect`）以及停用设备重新启用时，当全局策略 `autoAssignOnConnect = true`（默认开启）时自动确保每台在役手机拥有固定专属端口。
+   - **规律编号规则**：首次分配优先取 `PortPoolMin + DeviceID`（默认 `10000 + DeviceID`，例如设备 `#1` → `:10001`、设备 `#2` → `:10002`）；若超出 `[PortPoolMin, PortPoolMax]` 或端口已被其他设备/宿主机进程占用，则自动顺延选取池内最小空闲可用端口。
+   - **重连永久保持不变**：端口绑定持久化于 `device_proxy_ports` 表，手机网络闪断重连、重启或恢复出厂重新配机合并后，专属端口号与管理员启停状态均保持不变；隧道转发层通过 `DialDeviceIDProxy` 优先按 `deviceId` 动态寻址当前活跃 Smux 会话（回退 `deviceUuid`），彻底消除设备合并更新 UUID 后的缓存失联问题。
+
+2. **全局默认接入策略（`proxy.dedicated_policy`，默认 `lan_no_auth`）**：
+   专属端口默认 `authMode = "inherit"`（实时跟随全局策略，修改全局策略无需重启端口监听器即时生效；单端口也可单独覆盖）：
+
+   | 鉴权策略码 | 策略名称 | 鉴权判定行为 |
+   | :--- | :--- | :--- |
+   | `lan_no_auth` *(默认)* | **内网/白名单免密 + 公网统一账密** | 来源 IP 属于本机回环（`127.0.0.0/8`、`::1`）、RFC 1918 私网局域网（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）、IPv6 私网/链路本地（`fc00::/7`、`fe80::/10`）或命中合并 IP/CIDR 白名单时，**直接允许 `IP:端口` 免密直连**（同时兼容携带正确账密连接）；公网非白名单来源**强制校验全局统一账密**（默认账号 `pmproxy` + 自动生成的 8 位高可读密码），严防公网扫描盗刷 |
+   | `unified_auth` | **全局统一账密** | 无论内网或公网来源（在通过可选 IP 白名单前提下），均强制校验全局统一账号与密码 |
+   | `no_auth` | **完全免密直连** | 不校验账号密码（强烈建议配合防火墙或 IP/CIDR 白名单限制可信来源） |
+   | `random_per_port` / `custom_auth` | **一机一独立密码** | 每个专属端口分配独立随机凭据或管理员自定义独立账密 |
+
+   > **双栈与 CGNAT 安全边界**：内网判定基于 `netip.ParseAddr` + `.Unmap()` 自动解包 IPv4-mapped IPv6 地址（如 `::ffff:192.168.1.50`），并**显式排除运营商级 NAT 地址段 `100.64.0.0/10`（RFC 6598 CGNAT）**，防止共享公网出口环境下将外部 CGNAT 来源误判为可信局域网。
+
+### 5.2 同端口自适应双协议规范（Mixed-Port：SOCKS5 + HTTP/HTTPS）
+
+所有专属端口（`:10000-19999`）与统一路由端口（`:1080`）均在 TCP `Accept` 后通过 `peekConn`（`bufio.Reader.Peek(1)` 零拷贝首字节嗅探）自动识别客户端代理协议：
+
+```text
+客户端 TCP 连接 ──► Peek(1) 首字节嗅探
+                    ├── 首字节 == 0x05 ──────────────────────► SOCKS5 协议栈 (RFC 1928 / RFC 1929)
+                    └── 首字节为 ASCII 方法字母 (C/G/P/H...) ──► HTTP/HTTPS 代理协议栈 (RFC 7231 / Basic Auth)
+                                                                 ├── CONNECT host:port ──► HTTPS / TCP 全双工隧道
+                                                                 └── GET/POST http://... ─► 标准 HTTP 代理转发
+```
+
+| 特性维度 | SOCKS5 协议分支（首字节 `0x05`） | HTTP / HTTPS 代理分支（首字节 ASCII 方法） |
+| :--- | :--- | :--- |
+| **标准依据** | RFC 1928（SOCKS Protocol V5）、RFC 1929（Username/Password Auth） | RFC 7231 / RFC 9110（HTTP `CONNECT` 隧道与正向 HTTP 代理） |
+| **鉴权交互** | 免密条件命中时协商 `0x00`（No Auth），若客户端主动提供 `0x02` 亦兼容校验；需鉴权时协商 `0x02` 校验账密，未授权返回 `0xFF`（`No Acceptable Methods`）或 `0x01 0x01` | 解析 `Proxy-Authorization: Basic <base64>`；需鉴权但缺失或账密错误时返回标准 `HTTP/1.1 407 Proxy Authentication Required` 及 `Proxy-Authenticate: Basic realm="PhoneManager 4G Proxy"` |
+| **建连与转发** | 支持 `CMD=0x01 CONNECT`（`ATYP` 支持 `0x03` 域名、`0x01` IPv4、`0x04` IPv6），远端建流成功后回写 `0x05 0x00 ...` 进入全双工转发 | `CONNECT host:port` 远端建流成功后回写 `HTTP/1.1 200 Connection Established\r\n\r\n` 进入全双工透传；普通 `GET/POST http://host/path` 自动剥离 `Proxy-Authorization`、`Proxy-Connection` 等 Hop-by-Hop 头（防凭据泄露给目标站）并改写请求行转发 |
+| **零 DNS 泄漏** | `socks5h://` 携带原始域名经 Smux `0x01 PROXY_TCP` 直传手机端由 4G/5G 蜂窝专属 DNS 解析 | `CONNECT` 与 `http://` 请求中的目标域名**绝不在 Go 服务端本地解析**，100% 原样经 Smux `0x01 PROXY_TCP` 直传手机端由 4G/5G 蜂窝专属 DNS 解析 |
+| **访问审计日志** | 记录 `ProxyAccessLog`（`protocol = "socks5"`） | 记录 `ProxyAccessLog`（`CONNECT` 记为 `"https_connect"`，普通请求记为 `"http"`） |
+
+专属端口调用示例：
+```bash
+# 本机或同局域网免密直连（同一个 :10001 端口同时支持 SOCKS5 与 HTTP/HTTPS 代理）
+curl -x "socks5h://192.168.1.100:10001" https://4.ipw.cn
+curl -x "http://192.168.1.100:10001" https://4.ipw.cn
+
+# 公网访问（lan_no_auth 默认自动强制校验全局统一账密）
+curl -x "socks5h://pmproxy:<统一密码>@proxy.example.com:10001" https://4.ipw.cn
+curl -x "http://pmproxy:<统一密码>@proxy.example.com:10001" https://4.ipw.cn
+```
+
+### 5.3 四步全链路真端口闭环诊断契约
+
+管理端点 `POST /api/v1/proxy/test/:deviceId`（及并发批量测速 `POST /api/v1/proxy/test-batch`）采用**真实回环端口拨测**替代仅测内部隧道，顺序执行四步诊断并产出 `steps` 明细：
+
+1. **`local_port`（本地专属端口监听与鉴权握手）**：通过 `127.0.0.1:<port>` 携带该端口当前生效凭据执行真实 `SOCKS5` 或 `HTTP CONNECT` 握手，验证端口监听器、协议嗅探与鉴权链路完好；
+2. **`tunnel`（PM-Tunnel 反向隧道会话与建流）**：验证目标设备 Smux v2 会话在线并打开 `0x01 PROXY_TCP` 流；
+3. **`cellular_exit`（手机 4G/5G 蜂窝出网与公网 IP 竞速）**：经手机 `TRANSPORT_CELLULAR` 网卡并发探测出口公网 IP、运营商与归属地；若失败则将底层应答码精准翻译为结构化诊断原因（`0x02` 手机移动数据未就绪/无蜂窝网络、`0x03` 4G 蜂窝 DNS 解析失败、`0x04` 目标 TCP 连接超时）；
+4. **`target_url`（服务端 IP 防泄漏比对与自定义目标 URL 校验）**：对比服务端自身公网 IP 缓存计算 `ipIsolated`（确认未泄漏服务器/办公网 IP），并在传入 `targetUrl`（内置私网/回环 SSRF 拦截）时经代理实测目标站点 HTTP 状态码、响应字节与端到端延迟。
+
+### 5.4 高级模式：统一单端口智能路由（默认 `:1080`）
+
+适用于云防火墙仅开放单个代理端口，或分布式爬虫需按用户名后缀动态切换出口手机的高级场景。同样支持 **同端口 SOCKS5 + HTTP/HTTPS 双协议**，强制校验「代理访问账号」账密与账号级 IP 白名单，通过在 `Username` 尾部附加双下划线路由指令动态选择出口手机：
 
 | 用户名格式 | 路由语义 | 适用场景 |
 | :--- | :--- | :--- |
 | `<user>` | 在该账号授权分组内、在线且 4G 就绪的手机池中轮询挑选 | 常规分布式采集与动态出口池 |
 | `<user>__dev-<target>` | 精准锁定指定设备（`<target>` 支持设备 ID、UUID 或 MCMS 资产编号 `SJ-xxxx`） | 绑定固定账号/直播间专用手机 |
 | `<user>__grp-<group>` | 在指定设备分组（分组 ID 或分组编码）内动态挑选 | 按业务线/地区机房池分流 |
-| `<user>__grp-<group>__sid-<sessionId>` | 在指定分组内基于 `sessionId` 一致性哈希保持粘性会话（TTL 内固定同一台手机） | 电商/社媒指纹浏览器固定会话 |
+| `<user>__grp-<group>__sid-<sessionId>` | 在指定分组内基于 `sessionId` 一致性哈希保持粘性会话（TTL 内固定同一台手机，可追加 `__ttl-3600`） | 电商/社媒指纹浏览器固定会话 |
 
-示例：
+示例（SOCKS5 与 HTTP 代理均可携带相同路由用户名连接 `:1080`）：
 ```bash
 curl -x "socks5h://bizuser__dev-SJ-2026-0001:secret123@proxy.example.com:1080" https://4.ipw.cn
+curl -x "http://bizuser__dev-SJ-2026-0001:secret123@proxy.example.com:1080" https://4.ipw.cn
 ```
-> 提示：务必使用 `socks5h://`（远端域名解析），确保域名由 Go 服务端传给手机端并通过 4G/5G 蜂窝专属 DNS 解析，防止本地 DNS 泄漏。
-
-### 5.2 模式二：单机专属独立端口池（默认 `10000-19999`）
-
-管理员可在后台为任意手机分配专属端口（例如 `:10008`），支持独立配置账密或放行可信内网 IP 白名单免密访问。Go 服务端在进程内动态管理监听器并实时统计上下行代理流量。
+> 提示：使用 SOCKS5 协议时请优先选用 `socks5h://`（远端域名解析），与 HTTP 代理一样确保目标域名原样传至手机端通过 4G/5G 蜂窝专属 DNS 解析，防止客户端本地 DNS 泄漏。
 
 ---
 

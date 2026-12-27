@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strings"
+
+	"github.com/phonemanager/phonemanager-server/internal/tunnel"
 )
 
 const (
@@ -149,15 +152,49 @@ func writeReply(w io.Writer, rep byte) error {
 	return err
 }
 
+// socks5ReplyForTunnelErr maps an Agent StreamReplyError into the most accurate RFC 1928 reply byte.
+func socks5ReplyForTunnelErr(err error) byte {
+	var sre *tunnel.StreamReplyError
+	if errors.As(err, &sre) {
+		switch sre.Code {
+		case tunnel.ReplyErrNoCell:
+			return RepNetworkUnreachable
+		case tunnel.ReplyErrDNS:
+			return RepHostUnreachable
+		case tunnel.ReplyErrConnect:
+			return RepConnectionRefused
+		}
+	}
+	return RepHostUnreachable
+}
+
 // MatchIPWhitelist checks whether clientIP matches any comma/newline/semicolon-separated IP or CIDR entry.
+// Dual-stack IPv4-mapped IPv6 addresses (e.g. ::ffff:192.168.x.x) are normalized to IPv4 so they
+// match standard IPv4 CIDR and IP whitelist entries accurately.
 // If whitelist is empty, returns true when emptyMeansAllow is true.
 func MatchIPWhitelist(clientIP, whitelist string, emptyMeansAllow bool) bool {
 	trimmed := strings.TrimSpace(whitelist)
 	if trimmed == "" {
 		return emptyMeansAllow
 	}
-	ip := net.ParseIP(strings.TrimSpace(clientIP))
-	if ip == nil {
+
+	cleaned := cleanClientAddrString(clientIP)
+	if cleaned == "" {
+		return false
+	}
+
+	var addr netip.Addr
+	if parsed, err := netip.ParseAddr(cleaned); err == nil {
+		addr = parsed.Unmap()
+	}
+	ip := net.ParseIP(cleaned)
+	if ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			ip = ip4
+		}
+	} else if addr.IsValid() {
+		ip = net.IP(addr.AsSlice())
+	} else {
 		return false
 	}
 
@@ -172,12 +209,37 @@ func MatchIPWhitelist(clientIP, whitelist string, emptyMeansAllow bool) bool {
 			return true
 		}
 		if strings.Contains(entry, "/") {
-			if _, ipNet, err := net.ParseCIDR(entry); err == nil && ipNet.Contains(ip) {
-				return true
+			if pfx, err := netip.ParsePrefix(entry); err == nil && addr.IsValid() {
+				if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+					pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+				}
+				if pfx.Contains(addr) {
+					return true
+				}
+			}
+			if _, ipNet, err := net.ParseCIDR(entry); err == nil {
+				if ip4 := ipNet.IP.To4(); ip4 != nil && len(ipNet.Mask) == net.IPv6len {
+					ipNet.IP = ip4
+					ipNet.Mask = ipNet.Mask[12:]
+				}
+				if ipNet.Contains(ip) {
+					return true
+				}
 			}
 		} else {
-			if target := net.ParseIP(entry); target != nil && target.Equal(ip) {
-				return true
+			cleanEntry := cleanClientAddrString(entry)
+			if tAddr, err := netip.ParseAddr(cleanEntry); err == nil && addr.IsValid() {
+				if tAddr.Unmap() == addr {
+					return true
+				}
+			}
+			if target := net.ParseIP(cleanEntry); target != nil {
+				if t4 := target.To4(); t4 != nil {
+					target = t4
+				}
+				if target.Equal(ip) {
+					return true
+				}
 			}
 		}
 	}
@@ -190,7 +252,7 @@ func extractRemoteIP(addr net.Addr) string {
 	}
 	host, _, err := net.SplitHostPort(addr.String())
 	if err != nil {
-		return addr.String()
+		return strings.Trim(addr.String(), "[]")
 	}
-	return host
+	return strings.Trim(host, "[]")
 }
