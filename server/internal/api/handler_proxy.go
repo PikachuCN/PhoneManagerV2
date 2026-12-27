@@ -44,7 +44,7 @@ func (s *Server) handleProxyOverview(c *gin.Context) {
 	OK(c, gin.H{
 		"enabled":              s.cfg.Socks5.Enabled,
 		"unifiedAddr":          s.cfg.Socks5.UnifiedAddr,
-		"publicHost":           s.cfg.Socks5.PublicHost,
+		"publicHost":           s.effectiveSocks5Host(c),
 		"portPoolMin":          s.cfg.Socks5.PortPoolMin,
 		"portPoolMax":          s.cfg.Socks5.PortPoolMax,
 		"onlineDevices":        onlineCount,

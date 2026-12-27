@@ -307,6 +307,7 @@ func (s *Server) handleOpenApiProxies(c *gin.Context) {
 		pMap[p.DeviceID] = p
 	}
 
+	effectiveSocksHost := s.effectiveSocks5Host(c)
 	out := make([]map[string]any, 0, len(devices))
 	for _, d := range devices {
 		item := map[string]any{
@@ -322,7 +323,7 @@ func (s *Server) handleOpenApiProxies(c *gin.Context) {
 			"publicIp":         d.PublicIP,
 			"publicIpLocation": d.PublicIPLocation,
 			"publicIpIsp":      d.PublicIPIsp,
-			"unifiedHost":      s.cfg.Socks5.PublicHost,
+			"unifiedHost":      effectiveSocksHost,
 			"unifiedAddr":      s.cfg.Socks5.UnifiedAddr,
 			"routeSuffix":      fmt.Sprintf("__dev-%d", d.ID),
 		}

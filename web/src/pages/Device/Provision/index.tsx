@@ -7,14 +7,17 @@ import {
   DesktopOutlined,
   DisconnectOutlined,
   FolderOpenOutlined,
+  GlobalOutlined,
   KeyOutlined,
   PlusOutlined,
   QrcodeOutlined,
   RocketOutlined,
   SafetyCertificateOutlined,
+  SafetyOutlined,
   ToolOutlined,
   UploadOutlined,
   UsbOutlined,
+  WarningOutlined,
 } from '@ant-design/icons';
 import {
   ModalForm,
@@ -27,7 +30,7 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { useSearchParams } from '@umijs/max';
+import { history, useSearchParams } from '@umijs/max';
 import {
   Alert,
   Badge,
@@ -52,7 +55,11 @@ import {
   message,
 } from 'antd';
 import { QRCodeSVG } from 'qrcode.react';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import PhoneProbeModal, {
+  isLoopbackHostname,
+  isLoopbackUrl,
+} from '@/components/Network/PhoneProbeModal';
 import ApkInstallView from '@/components/WebAdb/ApkInstallView';
 import DeviceInfoView from '@/components/WebAdb/DeviceInfoView';
 import FileManagerView from '@/components/WebAdb/FileManagerView';
@@ -70,6 +77,7 @@ import {
   updateEnrollmentToken,
 } from '@/services/enrollment';
 import { listApkReleases } from '@/services/ota';
+import { getNetworkSummary } from '@/services/system';
 import { copyText, formatTime } from '@/utils/format';
 import { runUsbProvisionWorkflow, type ProvisionStepLog } from '@/utils/webadb/provisioner';
 
@@ -80,6 +88,11 @@ function resolveInitialTab(raw: string | null): ProvisionTabKey {
     return raw;
   }
   return 'usb-provision';
+}
+
+function getBrowserNonLoopbackOrigin(): string {
+  if (typeof window === 'undefined') return '';
+  return isLoopbackHostname(window.location.hostname) ? '' : window.location.origin;
 }
 
 const ProvisionPage: React.FC = () => {
@@ -93,11 +106,12 @@ const ProvisionPage: React.FC = () => {
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
   const [tokens, setTokens] = useState<API.EnrollmentToken[]>([]);
   const [releases, setReleases] = useState<API.ApkRelease[]>([]);
+  const [netSummary, setNetSummary] = useState<API.NetworkSummary | null>(null);
+  const [probeModalOpen, setProbeModalOpen] = useState(false);
+  const [probeTargetUrl, setProbeTargetUrl] = useState<string | undefined>(undefined);
 
-  // USB 配机配置
-  const [serverUrl, setServerUrl] = useState(
-    typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:5000',
-  );
+  // USB 配机配置（严禁默认带入 localhost / 127.0.0.1）
+  const [serverUrl, setServerUrl] = useState<string>(() => getBrowserNonLoopbackOrigin());
   const [selectedToken, setSelectedToken] = useState('');
   const [usbGroupId, setUsbGroupId] = useState<number | undefined>();
   const [usbDeviceName, setUsbDeviceName] = useState('');
@@ -112,17 +126,65 @@ const ProvisionPage: React.FC = () => {
 
   // 企业二维码生成器状态
   const [qrForm] = Form.useForm();
+  const qrServerUrl = Form.useWatch('serverUrl', qrForm) as string | undefined;
   const [qrLoading, setQrLoading] = useState(false);
   const [qrResult, setQrResult] = useState<API.EnterpriseQrResult | null>(null);
 
   // 注册口令弹窗
   const [tokenModalOpen, setTokenModalOpen] = useState(false);
 
+  const accessibleUrlList = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    const push = (u?: string) => {
+      const s = (u || '').trim().replace(/\/+$/, '');
+      if (!s || isLoopbackUrl(s) || seen.has(s)) return;
+      seen.add(s);
+      out.push(s);
+    };
+    push(netSummary?.recommendedUrl);
+    (netSummary?.accessibleUrls || []).forEach(push);
+    return out;
+  }, [netSummary]);
+
+  const preferredServerUrl = useMemo(() => {
+    const browserOnLoopback =
+      typeof window !== 'undefined' && isLoopbackHostname(window.location.hostname);
+    const recUrl =
+      netSummary?.recommendedUrl && !isLoopbackUrl(netSummary.recommendedUrl)
+        ? netSummary.recommendedUrl
+        : '';
+    if (browserOnLoopback) {
+      return recUrl;
+    }
+    return getBrowserNonLoopbackOrigin() || recUrl;
+  }, [netSummary?.recommendedUrl]);
+
+  const searchString = searchParams.toString();
+  const localWebAdbUrl = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    const base = (
+      netSummary?.localDebugUrl ||
+      (netSummary?.listen?.port && (netSummary.listen.bindsAll || netSummary.listen.isLoopback)
+        ? `http://localhost:${netSummary.listen.port}`
+        : `http://localhost:${window.location.port || '5000'}`)
+    ).replace(/\/+$/, '');
+    const query = searchString ? `?${searchString}` : '';
+    return `${base}${window.location.pathname}${query}${window.location.hash}`;
+  }, [
+    netSummary?.localDebugUrl,
+    netSummary?.listen?.port,
+    netSummary?.listen?.bindsAll,
+    netSummary?.listen?.isLoopback,
+    searchString,
+  ]);
+
   const loadMeta = async () => {
-    const [gList, tList, rList] = await Promise.all([
+    const [gList, tList, rList, nSummary] = await Promise.all([
       listDeviceGroups().catch(() => []),
       listEnrollmentTokens().catch(() => []),
       listApkReleases().catch(() => []),
+      getNetworkSummary(true).catch(() => null),
     ]);
     const gArr = Array.isArray(gList) ? gList : [];
     const tArr = Array.isArray(tList) ? tList : [];
@@ -130,14 +192,38 @@ const ProvisionPage: React.FC = () => {
     setGroups(gArr);
     setTokens(tArr);
     setReleases(rArr);
+    if (nSummary) {
+      setNetSummary(nSummary);
+    }
+
+    const browserOnLoopback =
+      typeof window !== 'undefined' && isLoopbackHostname(window.location.hostname);
+    const recUrl =
+      nSummary?.recommendedUrl && !isLoopbackUrl(nSummary.recommendedUrl)
+        ? nSummary.recommendedUrl
+        : '';
+    const defaultUrl = browserOnLoopback ? recUrl : getBrowserNonLoopbackOrigin() || recUrl;
+
+    if (defaultUrl) {
+      setServerUrl((prev) => (!prev.trim() || isLoopbackUrl(prev) ? defaultUrl : prev));
+      const existingQrUrl = qrForm.getFieldValue('serverUrl');
+      if (!existingQrUrl || isLoopbackUrl(existingQrUrl)) {
+        qrForm.setFieldValue('serverUrl', defaultUrl);
+      }
+    }
+
     if (!selectedToken && tArr.length > 0) {
       const active = tArr.find((t) => t.enabled) || tArr[0];
       setSelectedToken(active.token);
-      qrForm.setFieldsValue({
-        serverUrl: window.location.origin,
+      const nextFields: Record<string, any> = {
         enrollmentToken: active.token,
         wifiSecurityType: 'WPA',
-      });
+      };
+      const existingQrUrl = qrForm.getFieldValue('serverUrl');
+      if (defaultUrl && (!existingQrUrl || isLoopbackUrl(existingQrUrl))) {
+        nextFields.serverUrl = defaultUrl;
+      }
+      qrForm.setFieldsValue(nextFields);
     }
   };
 
@@ -145,6 +231,16 @@ const ProvisionPage: React.FC = () => {
     loadMeta();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 切换到企业二维码 Tab 时，若表单地址为空或为回环地址则自动回填推荐可达地址
+  useEffect(() => {
+    if (activeTab === 'qr' && preferredServerUrl) {
+      const current = qrForm.getFieldValue('serverUrl');
+      if (!current || isLoopbackUrl(current)) {
+        qrForm.setFieldValue('serverUrl', preferredServerUrl);
+      }
+    }
+  }, [activeTab, preferredServerUrl, qrForm]);
 
   const handleTabChange = (key: string) => {
     const next = resolveInitialTab(key);
@@ -228,13 +324,16 @@ const ProvisionPage: React.FC = () => {
   };
 
   const tokenColumns: ProColumns<API.EnrollmentToken>[] = [
-    { title: '名称', dataIndex: 'name', width: 170 },
+    { title: '名称', dataIndex: 'name', width: 160, ellipsis: true },
     {
       title: '注册口令 (Token)',
       dataIndex: 'token',
+      width: 260,
       render: (_, r) => (
-        <Space size={4}>
-          <Typography.Text code>{r.token}</Typography.Text>
+        <Space size={4} style={{ whiteSpace: 'nowrap' }}>
+          <Typography.Text code className="pm-nowrap-code">
+            {r.token}
+          </Typography.Text>
           <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => copyText(r.token)} />
         </Space>
       ),
@@ -242,35 +341,37 @@ const ProvisionPage: React.FC = () => {
     {
       title: '默认分组',
       dataIndex: 'groupName',
-      width: 130,
+      width: 120,
       render: (_, r) => (r.groupName ? <Tag color="blue">{r.groupName}</Tag> : '不指定'),
     },
     {
       title: '已用 / 限额',
-      width: 120,
+      width: 110,
       render: (_, r) => `${r.usedCount} / ${r.maxUses > 0 ? r.maxUses : '不限'}`,
     },
     {
       title: '状态',
       dataIndex: 'enabled',
-      width: 90,
+      width: 85,
       render: (_, r) => (r.enabled ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
     },
     {
       title: '过期时间',
       dataIndex: 'expiresAt',
-      width: 170,
+      width: 165,
       render: (_, r) => (r.expiresAt ? formatTime(r.expiresAt) : '永久有效'),
     },
     {
       title: '备注',
       dataIndex: 'remark',
+      width: 180,
       ellipsis: true,
     },
     {
       title: '操作',
       valueType: 'option',
-      width: 140,
+      width: 156,
+      fixed: 'right',
       render: (_, r) => [
         <Button
           key="toggle"
@@ -303,13 +404,210 @@ const ProvisionPage: React.FC = () => {
     },
   ];
 
+  const openPhoneProbe = (candidateUrl?: string) => {
+    const clean =
+      candidateUrl && !isLoopbackUrl(candidateUrl)
+        ? candidateUrl.trim()
+        : netSummary?.recommendedUrl;
+    setProbeTargetUrl(clean || undefined);
+    setProbeModalOpen(true);
+  };
+
+  // USB 一键配机 & 零接触企业二维码共用的紧凑网络可达性快捷条
+  const renderNetworkReachabilityBar = (mode: 'usb' | 'qr') => {
+    const currentUrl = mode === 'usb' ? serverUrl : qrServerUrl || '';
+    const applyUrl = (url: string) => {
+      if (mode === 'usb') {
+        setServerUrl(url);
+      } else {
+        qrForm.setFieldValue('serverUrl', url);
+      }
+    };
+    const fwStatus = netSummary?.firewall?.overallStatus;
+    const loopbackEntered = isLoopbackUrl(currentUrl);
+
+    return (
+      <div
+        style={{
+          background: '#f8fafc',
+          border: '1px solid #e2e8f0',
+          borderRadius: 10,
+          padding: '10px 14px',
+          marginBottom: 16,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <Space wrap size={8}>
+            <GlobalOutlined style={{ color: '#1677ff' }} />
+            <Typography.Text strong style={{ fontSize: 13 }}>
+              网络可达性快捷条
+            </Typography.Text>
+
+            {accessibleUrlList.length > 0 ? (
+              <Select
+                size="small"
+                style={{ minWidth: 220, maxWidth: '100%' }}
+                placeholder="快选服务端推荐接入地址"
+                value={accessibleUrlList.includes(currentUrl.trim()) ? currentUrl.trim() : undefined}
+                onChange={applyUrl}
+                options={accessibleUrlList.map((u) => ({
+                  value: u,
+                  label: (
+                    <Space size={6}>
+                      <span className="pm-mono">{u}</span>
+                      {u === netSummary?.recommendedUrl && <Tag color="gold">★ 推荐</Tag>}
+                    </Space>
+                  ),
+                }))}
+              />
+            ) : (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {netSummary ? '未检测到非回环局域网地址' : '正在检测服务端可达地址...'}
+              </Typography.Text>
+            )}
+
+            {fwStatus === 'ok' && (
+              <Tag color="success" icon={<SafetyOutlined />} style={{ marginInlineEnd: 0 }}>
+                防火墙已放行
+              </Tag>
+            )}
+            {fwStatus === 'blocked' && (
+              <Space size={4}>
+                <Tag color="error" icon={<WarningOutlined />} style={{ marginInlineEnd: 0 }}>
+                  防火墙拦截入站
+                </Tag>
+                <Button
+                  type="link"
+                  size="small"
+                  danger
+                  style={{ padding: 0, height: 'auto' }}
+                  onClick={() => history.push('/system/server')}
+                >
+                  前往放行 →
+                </Button>
+              </Space>
+            )}
+            {fwStatus === 'warning' && (
+              <Space size={4}>
+                <Tag color="warning" icon={<WarningOutlined />} style={{ marginInlineEnd: 0 }}>
+                  防火墙存在风险
+                </Tag>
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: 0, height: 'auto' }}
+                  onClick={() => history.push('/system/server')}
+                >
+                  前往排查 →
+                </Button>
+              </Space>
+            )}
+            {fwStatus === 'unknown' && (
+              <Space size={4}>
+                <Tag icon={<SafetyOutlined />} style={{ marginInlineEnd: 0 }}>
+                  防火墙状态未知
+                </Tag>
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ padding: 0, height: 'auto' }}
+                  onClick={() => history.push('/system/server')}
+                >
+                  诊断中心 →
+                </Button>
+              </Space>
+            )}
+          </Space>
+
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            icon={<QrcodeOutlined />}
+            onClick={() => openPhoneProbe(currentUrl)}
+          >
+            手机扫码先测连通性
+          </Button>
+        </div>
+
+        {loopbackEntered && (
+          <Alert
+            type="error"
+            showIcon
+            banner
+            style={{ marginTop: 10, borderRadius: 6 }}
+            message={
+              <Space wrap size={8}>
+                <span>
+                  此处「服务端接入地址」是下发给手机 Agent 连接的，手机无法通过 localhost 访问电脑；你可以保持电脑浏览器停留在 localhost 使用 WebADB，但此处请填写真实局域网 / 公网地址！
+                </span>
+                {netSummary?.recommendedUrl && !isLoopbackUrl(netSummary.recommendedUrl) && (
+                  <Button
+                    type="link"
+                    size="small"
+                    danger
+                    style={{ padding: 0, height: 'auto', fontWeight: 600 }}
+                    onClick={() => applyUrl(netSummary.recommendedUrl)}
+                  >
+                    一键改用推荐地址 ({netSummary.recommendedUrl})
+                  </Button>
+                )}
+              </Space>
+            }
+          />
+        )}
+      </div>
+    );
+  };
+
   // 前两个 USB Tab 共用的连接状态卡片（切换 Tab 不断连）
   const renderSharedUsbConnectionCard = (scene: 'provision' | 'tools') => (
     <ProCard bordered style={{ marginBottom: 16 }}>
-      {!webAdb.supported || !webAdb.secure ? (
+      {!webAdb.secure ? (
         <Result
           status="warning"
-          title={!webAdb.supported ? '浏览器不支持 WebUSB' : '需要 HTTPS 或 localhost 环境'}
+          title="需要 HTTPS 或 localhost 环境以启用 USB WebADB"
+          subTitle={
+            <span>
+              浏览器 WebUSB 安全策略仅允许在 <b>HTTPS</b> 或本机{' '}
+              <Typography.Text code>localhost</Typography.Text> 下调用 USB 接口。若您在服务端本机操作配机，请点击下方按钮改用{' '}
+              <Typography.Text code>localhost</Typography.Text> 打开（下发给手机的接入地址仍会自动填充局域网 / 公网地址，互不冲突）；若在其它电脑访问，请为后台配置 HTTPS。
+            </span>
+          }
+          extra={
+            localWebAdbUrl ? (
+              <Space wrap>
+                <Button
+                  type="primary"
+                  icon={<UsbOutlined />}
+                  onClick={() => {
+                    window.location.href = localWebAdbUrl;
+                  }}
+                >
+                  本机改用 localhost 打开以启用 WebADB
+                </Button>
+                <Button
+                  icon={<CopyOutlined />}
+                  onClick={() => copyText(localWebAdbUrl, '已复制 localhost 地址')}
+                >
+                  复制 localhost 地址
+                </Button>
+              </Space>
+            ) : null
+          }
+        />
+      ) : !webAdb.supported ? (
+        <Result
+          status="warning"
+          title="浏览器不支持 WebUSB"
           subTitle="请使用 Chrome / Edge 浏览器通过 HTTPS 或 localhost 打开管理后台以启用 USB WebADB 配机与调试。"
         />
       ) : !webAdb.connected ? (
@@ -396,6 +694,7 @@ const ProvisionPage: React.FC = () => {
             children: (
               <div>
                 {renderSharedUsbConnectionCard('provision')}
+                {renderNetworkReachabilityBar('usb')}
 
                 {webAdb.connected && webAdb.adb && (
                   <Row gutter={[20, 20]}>
@@ -412,18 +711,26 @@ const ProvisionPage: React.FC = () => {
                         <Form layout="vertical" size="middle">
                           <Row gutter={16}>
                             <Col xs={24} md={12}>
-                              <Form.Item label="服务端接入地址 (Agent 连接此地址)">
+                              <Form.Item
+                                label="服务端接入地址 (Agent 连接此地址)"
+                                validateStatus={isLoopbackUrl(serverUrl) ? 'error' : undefined}
+                                help={
+                                  isLoopbackUrl(serverUrl)
+                                    ? '手机 Agent 无法通过 localhost 连接电脑；浏览器可保持在 localhost 使用 WebADB，但此处请填写真实局域网 / 公网地址'
+                                    : undefined
+                                }
+                              >
                                 <Input
                                   value={serverUrl}
                                   onChange={(e) => setServerUrl(e.target.value)}
-                                  placeholder="https://pm.yourcompany.com"
+                                  placeholder="http://192.168.x.x:5000 或 https://pm.yourcompany.com"
                                 />
                               </Form.Item>
                             </Col>
                             <Col xs={24} md={12}>
                               <Form.Item
                                 label={
-                                  <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                                  <Space wrap size={4} style={{ width: '100%', justifyContent: 'space-between' }}>
                                     <span>首次注册口令 (Enrollment Token)</span>
                                     <Button
                                       type="link"
@@ -768,13 +1075,15 @@ const ProvisionPage: React.FC = () => {
                   </ProCard>
                 </Col>
 
+                <Col span={24}>{renderNetworkReachabilityBar('qr')}</Col>
+
                 <Col xs={24} xl={14}>
                   <ProCard title="Android Enterprise 零接触配机参数" bordered>
                     <Form
                       form={qrForm}
                       layout="vertical"
                       initialValues={{
-                        serverUrl: typeof window !== 'undefined' ? window.location.origin : '',
+                        ...(preferredServerUrl ? { serverUrl: preferredServerUrl } : {}),
                         wifiSecurityType: 'WPA',
                       }}
                       onFinish={handleGenerateQr}
@@ -785,15 +1094,21 @@ const ProvisionPage: React.FC = () => {
                             name="serverUrl"
                             label="服务端公网 / 局域网地址"
                             rules={[{ required: true, message: '请输入服务端地址' }]}
+                            validateStatus={isLoopbackUrl(qrServerUrl) ? 'error' : undefined}
+                            help={
+                              isLoopbackUrl(qrServerUrl)
+                                ? '禁止填写 localhost / 127.0.0.1，新机扫码后将无法下载 Agent 或注册上线'
+                                : undefined
+                            }
                           >
-                            <Input placeholder="https://pm.company.com" />
+                            <Input placeholder="http://192.168.x.x:5000 或 https://pm.company.com" />
                           </Form.Item>
                         </Col>
                         <Col xs={24} md={12}>
                           <Form.Item
                             name="enrollmentToken"
                             label={
-                              <Space style={{ width: '100%', justifyContent: 'space-between' }}>
+                              <Space wrap size={4} style={{ width: '100%', justifyContent: 'space-between' }}>
                                 <span>绑定注册口令</span>
                                 <Button
                                   type="link"
@@ -909,6 +1224,7 @@ const ProvisionPage: React.FC = () => {
                         <div
                           style={{
                             display: 'inline-block',
+                            maxWidth: '100%',
                             padding: 20,
                             background: '#fff',
                             border: '1px solid #e2e8f0',
@@ -916,7 +1232,12 @@ const ProvisionPage: React.FC = () => {
                             boxShadow: '0 6px 20px rgba(15, 23, 42, 0.06)',
                           }}
                         >
-                          <QRCodeSVG value={qrResult.qrJson} size={252} level="M" />
+                          <QRCodeSVG
+                            value={qrResult.qrJson}
+                            size={252}
+                            level="M"
+                            style={{ maxWidth: '100%', height: 'auto', display: 'block' }}
+                          />
                         </div>
                         <div style={{ marginTop: 14 }}>
                           <Alert
@@ -984,6 +1305,7 @@ const ProvisionPage: React.FC = () => {
                 actionRef={tokenActionRef}
                 rowKey="id"
                 search={false}
+                scroll={{ x: 1240 }}
                 toolBarRender={() => [
                   <Button
                     key="new"
@@ -1012,7 +1334,7 @@ const ProvisionPage: React.FC = () => {
         title="新建首次接入注册口令"
         open={tokenModalOpen}
         onOpenChange={setTokenModalOpen}
-        width={520}
+        width="min(520px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         initialValues={{ maxUses: 100, enabled: true }}
         onFinish={async (values) => {
@@ -1047,6 +1369,14 @@ const ProvisionPage: React.FC = () => {
         <ProFormSwitch name="enabled" label="立即启用" />
         <ProFormText name="remark" label="备注" />
       </ModalForm>
+
+      <PhoneProbeModal
+        open={probeModalOpen}
+        onClose={() => setProbeModalOpen(false)}
+        accessibleUrls={netSummary?.accessibleUrls || []}
+        defaultUrl={probeTargetUrl || netSummary?.recommendedUrl}
+        firewallStatus={netSummary?.firewall?.overallStatus}
+      />
     </PageContainer>
   );
 };

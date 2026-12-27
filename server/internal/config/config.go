@@ -105,7 +105,7 @@ func Default() *Config {
 		Socks5: Socks5Config{
 			Enabled:          true,
 			UnifiedAddr:      ":1080",
-			PublicHost:       "127.0.0.1",
+			PublicHost:       "",
 			PortPoolMin:      10000,
 			PortPoolMax:      19999,
 			StickyTTLSeconds: 1800,
@@ -147,6 +147,11 @@ func Load(configPath string) (*Config, error) {
 	}
 
 	applyEnvOverrides(cfg)
+
+	cfg.Server.HttpAddr = normalizeListenAddr(cfg.Server.HttpAddr, ":5000")
+	cfg.Server.ExternalURL = strings.TrimRight(strings.TrimSpace(cfg.Server.ExternalURL), "/")
+	cfg.Socks5.UnifiedAddr = normalizeListenAddr(cfg.Socks5.UnifiedAddr, ":1080")
+	cfg.Socks5.PublicHost = strings.TrimSpace(cfg.Socks5.PublicHost)
 
 	// Normalize data directories
 	if cfg.Server.DataDir == "" {
@@ -276,6 +281,17 @@ func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("PM_AMAP_KEY"); v != "" {
 		cfg.AMap.Key = v
 	}
+}
+
+func normalizeListenAddr(raw, fallback string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return fallback
+	}
+	if port, err := strconv.Atoi(s); err == nil && port > 0 && port <= 65535 {
+		return ":" + strconv.Itoa(port)
+	}
+	return s
 }
 
 func envInt(key string) int {

@@ -8,6 +8,33 @@ export function getServerInfo() {
   return apiGet<API.ServerInfo>('/api/v1/system/server-info');
 }
 
+export function getNetworkSummary(silent = false) {
+  return apiGet<API.NetworkSummary>('/api/v1/system/network-summary', undefined, { silent });
+}
+
+export function runNetworkDiagnostics(targetUrl?: string) {
+  const payload = targetUrl?.trim() ? { targetUrl: targetUrl.trim() } : {};
+  return apiPost<API.FullDiagnosticReport>('/api/v1/system/network-diagnostics', payload);
+}
+
+export function applyFirewallAllow(ports?: number[]) {
+  const payload = ports && ports.length > 0 ? { ports } : {};
+  return apiPost<API.FirewallAllowResult>('/api/v1/system/firewall/allow', payload);
+}
+
+export function createPhoneProbe(targetUrl?: string) {
+  const payload = targetUrl?.trim() ? { targetUrl: targetUrl.trim() } : {};
+  return apiPost<API.PhoneProbeSession>('/api/v1/system/phone-probe', payload);
+}
+
+export function getPhoneProbeStatus(probeId: string, silent = true) {
+  return apiGet<API.PhoneProbeSession>(
+    `/api/v1/system/phone-probe/${encodeURIComponent(probeId)}`,
+    undefined,
+    { silent },
+  );
+}
+
 export function getGeoStatus() {
   return apiGet<API.GeoDBStatus>('/api/v1/system/geo-status');
 }

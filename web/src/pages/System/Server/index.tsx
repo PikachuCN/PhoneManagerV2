@@ -25,6 +25,7 @@ import {
   message,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
+import NetworkDiagnosticsPanel from '@/components/Network/NetworkDiagnosticsPanel';
 import {
   downloadGeoDb,
   getGeoStatus,
@@ -42,6 +43,7 @@ const ServerStatusPage: React.FC = () => {
   const [geo, setGeo] = useState<API.GeoDBStatus | null>(null);
   const [downloadingTarget, setDownloadingTarget] = useState<string>('');
   const [uploadingKind, setUploadingKind] = useState<string>('');
+  const [netRefreshKey, setNetRefreshKey] = useState(0);
 
   const load = async () => {
     setLoading(true);
@@ -129,10 +131,18 @@ const ServerStatusPage: React.FC = () => {
 
   return (
     <PageContainer
-      title="Go 服务端运行态与离线 IP 库监控"
-      subTitle="实时查看单二进制服务端内存占用、协程数量、Smux 反向隧道及 OwnCore 离线 GeoIP / 纯真 QQWry 归属地引擎"
+      title="Go 服务端运行态、网络诊断与离线 IP 库监控"
+      subTitle="实时查看服务端内存、协程与 Smux 反向隧道，一站式排查全网卡监听、防火墙放行、全链路网络连通及离线 GeoIP 数据库"
       extra={[
-        <Button key="refresh" icon={<ReloadOutlined />} loading={loading} onClick={load}>
+        <Button
+          key="refresh"
+          icon={<ReloadOutlined />}
+          loading={loading}
+          onClick={() => {
+            load();
+            setNetRefreshKey((k) => k + 1);
+          }}
+        >
           刷新状态
         </Button>,
       ]}
@@ -190,6 +200,9 @@ const ServerStatusPage: React.FC = () => {
           </ProCard>
         </Col>
       </Row>
+
+      {/* 全网卡监听、防火墙检查与全链路网络诊断面板 */}
+      <NetworkDiagnosticsPanel refreshKey={netRefreshKey} />
 
       {/* OwnCore 离线 GeoIP / ASN / 纯真 QQWry 数据库热加载管理卡片 */}
       <ProCard

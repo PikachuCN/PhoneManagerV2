@@ -12,6 +12,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/auth"
 	"github.com/phonemanager/phonemanager-server/internal/config"
 	"github.com/phonemanager/phonemanager-server/internal/mcms"
+	"github.com/phonemanager/phonemanager-server/internal/netdiag"
 	"github.com/phonemanager/phonemanager-server/internal/netiputil"
 	"github.com/phonemanager/phonemanager-server/internal/ota"
 	"github.com/phonemanager/phonemanager-server/internal/remote"
@@ -44,29 +45,33 @@ type Server struct {
 	cfgCache  *worker.RemoteConfigCache
 	hbProc    *worker.HeartbeatProcessor
 	alertEval *worker.AlertEvaluator
-	geo       *netiputil.GeoResolver
-	snapshots *remote.SnapshotStore
+	geo           *netiputil.GeoResolver
+	snapshots     *remote.SnapshotStore
+	phoneProbes   *netdiag.PhoneProbeStore
+	boundHTTPAddr string
 }
 
 // Dependencies bundles constructed services injected into the HTTP API layer.
 type Dependencies struct {
-	Cfg       *config.Config
-	BuildInfo config.BuildInfo
-	Store     *store.Store
-	JWT       *auth.JWTManager
-	Passkeys  *auth.PasskeyService
-	Hub       *tunnel.Hub
-	SocksSrv  *socks5.Server
-	PortMgr   *socks5.PortManager
-	WebAdbGW  *remote.WebAdbGateway
-	AccHub    *remote.AccessibilityHub
-	OtaSvc    *ota.Service
-	McmsSvc   *mcms.SyncService
-	CfgCache  *worker.RemoteConfigCache
-	HbProc    *worker.HeartbeatProcessor
-	AlertEval *worker.AlertEvaluator
-	Geo       *netiputil.GeoResolver
-	Snapshots *remote.SnapshotStore
+	Cfg           *config.Config
+	BuildInfo     config.BuildInfo
+	Store         *store.Store
+	JWT           *auth.JWTManager
+	Passkeys      *auth.PasskeyService
+	Hub           *tunnel.Hub
+	SocksSrv      *socks5.Server
+	PortMgr       *socks5.PortManager
+	WebAdbGW      *remote.WebAdbGateway
+	AccHub        *remote.AccessibilityHub
+	OtaSvc        *ota.Service
+	McmsSvc       *mcms.SyncService
+	CfgCache      *worker.RemoteConfigCache
+	HbProc        *worker.HeartbeatProcessor
+	AlertEval     *worker.AlertEvaluator
+	Geo           *netiputil.GeoResolver
+	Snapshots     *remote.SnapshotStore
+	PhoneProbes   *netdiag.PhoneProbeStore
+	BoundHTTPAddr string
 }
 
 func NewServer(deps Dependencies) *Server {
@@ -92,26 +97,33 @@ func NewServer(deps Dependencies) *Server {
 		deps.PortMgr.SetGeoResolver(geo)
 	}
 
+	probes := deps.PhoneProbes
+	if probes == nil {
+		probes = netdiag.NewPhoneProbeStore()
+	}
+
 	return &Server{
-		cfg:       deps.Cfg,
-		buildInfo: deps.BuildInfo,
-		startedAt: time.Now().UTC(),
-		store:     deps.Store,
-		db:        deps.Store.DB,
-		jwt:       deps.JWT,
-		passkeys:  deps.Passkeys,
-		hub:       deps.Hub,
-		socksSrv:  deps.SocksSrv,
-		portMgr:   deps.PortMgr,
-		webAdbGW:  deps.WebAdbGW,
-		accHub:    deps.AccHub,
-		otaSvc:    deps.OtaSvc,
-		mcmsSvc:   deps.McmsSvc,
-		cfgCache:  deps.CfgCache,
-		hbProc:    deps.HbProc,
-		alertEval: deps.AlertEval,
-		geo:       geo,
-		snapshots: snaps,
+		cfg:           deps.Cfg,
+		buildInfo:     deps.BuildInfo,
+		startedAt:     time.Now().UTC(),
+		store:         deps.Store,
+		db:            deps.Store.DB,
+		jwt:           deps.JWT,
+		passkeys:      deps.Passkeys,
+		hub:           deps.Hub,
+		socksSrv:      deps.SocksSrv,
+		portMgr:       deps.PortMgr,
+		webAdbGW:      deps.WebAdbGW,
+		accHub:        deps.AccHub,
+		otaSvc:        deps.OtaSvc,
+		mcmsSvc:       deps.McmsSvc,
+		cfgCache:      deps.CfgCache,
+		hbProc:        deps.HbProc,
+		alertEval:     deps.AlertEval,
+		geo:           geo,
+		snapshots:     snaps,
+		phoneProbes:   probes,
+		boundHTTPAddr: deps.BoundHTTPAddr,
 	}
 }
 
@@ -138,6 +150,8 @@ func (s *Server) Router() *gin.Engine {
 
 	// ---- Public Endpoints ----
 	v1.GET("/system/version", s.handleSystemVersion)
+	v1.GET("/system/ping", s.handleSystemPing)
+	v1.GET("/system/ws-probe", s.handleSystemWSProbe)
 	v1.GET("/auth/bootstrap-status", s.handleBootstrapStatus)
 	v1.POST("/auth/login", s.handleLogin)
 	v1.POST("/auth/passkeys/login/begin", s.handlePasskeyLoginBegin)
@@ -181,6 +195,11 @@ func (s *Server) Router() *gin.Engine {
 		// Dashboard & System Info
 		authed.GET("/dashboard/overview", s.handleDashboardOverview)
 		authed.GET("/system/server-info", s.RequirePerm("server:view"), s.handleServerInfo)
+		authed.GET("/system/network-summary", s.RequirePerm("server:view", "device:usb:provision"), s.handleNetworkSummary)
+		authed.POST("/system/network-diagnostics", s.RequirePerm("server:view", "device:usb:provision"), s.handleNetworkDiagnostics)
+		authed.POST("/system/firewall/allow", s.RequirePerm("config:manage"), s.handleFirewallAllow)
+		authed.POST("/system/phone-probe", s.RequirePerm("server:view", "device:usb:provision"), s.handleCreatePhoneProbe)
+		authed.GET("/system/phone-probe/:probeId", s.RequirePerm("server:view", "device:usb:provision"), s.handleGetPhoneProbe)
 		authed.GET("/system/geo-status", s.RequirePerm("server:view", "config:manage"), s.handleGeoStatus)
 		authed.POST("/system/geo-download", s.RequirePerm("config:manage"), s.handleGeoDownload)
 		authed.POST("/system/geo-upload", s.RequirePerm("config:manage"), s.handleGeoUpload)
@@ -392,6 +411,9 @@ func (s *Server) Router() *gin.Engine {
 		// Audit Logs
 		authed.GET("/audit-logs", s.RequirePerm("audit:view"), s.handleListAuditLogs)
 	}
+
+	// ---- Standalone Mobile Network Self-Check Page (before SPA fallback) ----
+	r.GET("/net-check", s.handleNetCheckPage)
 
 	// ---- Embedded Ant Design Pro V6 SPA Fallback ----
 	s.registerSPA(r)

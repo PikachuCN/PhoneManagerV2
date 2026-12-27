@@ -4,11 +4,16 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.admin.DevicePolicyManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -19,11 +24,19 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import com.mcms.phonemanager.agent.R
 import com.mcms.phonemanager.agent.core.AgentConfig
 import com.mcms.phonemanager.agent.core.CoreManageService
 import com.mcms.phonemanager.agent.core.DeviceInfoCollector
+import com.mcms.phonemanager.agent.core.NetworkDiagnostics
 import com.mcms.phonemanager.agent.core.OemKeepAliveHelper
 import com.mcms.phonemanager.agent.core.RingLogBuffer
 import com.mcms.phonemanager.agent.enterprise.EnterpriseAdminReceiver
@@ -52,7 +65,13 @@ class MainActivity : Activity() {
     private lateinit var etServerUrl: EditText
     private lateinit var etEnrollToken: EditText
     private lateinit var btnConnect: Button
+    private lateinit var btnNetworkDiag: Button
     private lateinit var tvEnrollError: TextView
+
+    private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var diagJob: Job? = null
+    private var activeDiagDialog: AlertDialog? = null
+    private var onDiagPausedByStop: (() -> Unit)? = null
 
     private lateinit var rowKeepAlive: LinearLayout
     private lateinit var tvKeepAliveBadge: TextView
@@ -101,8 +120,27 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        val wasRunning = diagJob?.isActive == true
+        cancelNetworkDiagnostics()
+        if (wasRunning) {
+            onDiagPausedByStop?.invoke()
+        }
         CoreManageService.removeUiListener(stateListener)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        onDiagPausedByStop = null
+        cancelNetworkDiagnostics()
+        activeDiagDialog?.dismiss()
+        activeDiagDialog = null
+        activityScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun cancelNetworkDiagnostics() {
+        diagJob?.cancel()
+        diagJob = null
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
@@ -227,6 +265,7 @@ class MainActivity : Activity() {
         etServerUrl = findViewById(R.id.et_server_url)
         etEnrollToken = findViewById(R.id.et_enroll_token)
         btnConnect = findViewById(R.id.btn_connect)
+        btnNetworkDiag = findViewById(R.id.btn_network_diag)
         tvEnrollError = findViewById(R.id.tv_enroll_error)
 
         rowKeepAlive = findViewById(R.id.row_keepalive)
@@ -300,6 +339,12 @@ class MainActivity : Activity() {
                     renderSnapshot(CoreManageService.buildSnapshot(this))
                 }, 1500L)
             }
+        }
+
+        btnNetworkDiag.setOnClickListener {
+            val targetUrl = etServerUrl.text?.toString()?.trim().orEmpty()
+                .ifBlank { AgentConfig.getServerUrl(this) }
+            showNetworkDiagnosticsDialog(targetUrl)
         }
 
         rowKeepAlive.setOnClickListener {
@@ -473,9 +518,12 @@ class MainActivity : Activity() {
         var parentDialog: AlertDialog? = null
 
         val btnSwitchServer = Button(this).apply {
-            text = "切换服务器(保留原地址兜底)"
+            text = "切换服务器"
             textSize = 12f
             isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             setOnClickListener {
                 parentDialog?.dismiss()
                 showSwitchServerWithFallbackDialog()
@@ -486,11 +534,34 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
 
+        val btnOpsNetworkDiag = Button(this).apply {
+            text = "网络诊断"
+            textSize = 12f
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setOnClickListener {
+                parentDialog?.dismiss()
+                val targetUrl = snap.serverUrl.ifBlank { AgentConfig.getServerUrl(this@MainActivity) }
+                showNetworkDiagnosticsDialog(targetUrl)
+            }
+        }
+        actionBar.addView(
+            btnOpsNetworkDiag,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+        )
+
         if (snap.canFallbackServer) {
             val btnFallbackNow = Button(this).apply {
-                text = "一键回退原服务器"
+                text = "回退原服务器"
                 textSize = 12f
                 isAllCaps = false
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(8), dp(6), dp(8), dp(6))
                 setOnClickListener {
                     if (AgentConfig.fallbackToLastConnectedServer(this@MainActivity)) {
                         CoreManageService.requestReconnect(this@MainActivity)
@@ -501,7 +572,7 @@ class MainActivity : Activity() {
                 }
             }
             val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(8)
+                marginStart = dp(6)
             }
             actionBar.addView(btnFallbackNow, lp)
         }
@@ -582,6 +653,234 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    private fun showNetworkDiagnosticsDialog(rawTargetUrl: String) {
+        cancelNetworkDiagnostics()
+        activeDiagDialog?.dismiss()
+
+        val targetUrl = rawTargetUrl.trim()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(6))
+        }
+
+        val tvHeader = TextView(this).apply {
+            text = "目标地址: ${targetUrl.ifBlank { "(未填写)" }}\n状态: 正在执行 7 步网络连通性检测..."
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#374151"))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(Color.parseColor("#F1F5F9"))
+        }
+        container.addView(
+            tvHeader,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        )
+
+        val stepsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(this).apply {
+            addView(stepsContainer)
+        }
+        container.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        var latestSteps: List<NetworkDiagnostics.StepResult> = emptyList()
+
+        fun renderSteps(steps: List<NetworkDiagnostics.StepResult>, finished: Boolean) {
+            latestSteps = steps
+            val passCount = steps.count { it.status == NetworkDiagnostics.StepStatus.PASS }
+            val warnCount = steps.count { it.status == NetworkDiagnostics.StepStatus.WARN }
+            val failCount = steps.count { it.status == NetworkDiagnostics.StepStatus.FAIL }
+            val runningStep = steps.firstOrNull { it.status == NetworkDiagnostics.StepStatus.RUNNING }
+
+            val statusLine = when {
+                !finished && runningStep != null ->
+                    "进度: 正在执行第 ${runningStep.stepIndex}/7 步 (${runningStep.title})..."
+                !finished ->
+                    "进度: 正在准备检测..."
+                failCount > 0 ->
+                    "结论: 发现 $failCount 项阻断问题 · $warnCount 项警告 · $passCount 项通过"
+                warnCount > 0 ->
+                    "结论: 核心链路已通，但存在 $warnCount 项干扰警告 · $passCount 项通过"
+                else ->
+                    "结论: 全部 $passCount 项检测通过，网络链路畅通"
+            }
+            tvHeader.text = "目标地址: ${targetUrl.ifBlank { "(未填写)" }}\n$statusLine"
+
+            stepsContainer.removeAllViews()
+            steps.forEachIndexed { idx, step ->
+                val itemBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(0, dp(8), 0, dp(8))
+                }
+
+                val titleRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val tvTitle = TextView(this).apply {
+                    text = "${step.status.icon} ${step.stepIndex}. ${step.title}"
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#111827"))
+                }
+                titleRow.addView(
+                    tvTitle,
+                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                )
+                if (step.latencyMs != null) {
+                    val tvLatency = TextView(this).apply {
+                        text = "${step.latencyMs}ms"
+                        textSize = 11f
+                        setTextColor(Color.parseColor("#6B7280"))
+                    }
+                    titleRow.addView(tvLatency)
+                }
+                itemBox.addView(titleRow)
+
+                val summaryColor = when (step.status) {
+                    NetworkDiagnostics.StepStatus.PASS -> "#15803D"
+                    NetworkDiagnostics.StepStatus.WARN -> "#B45309"
+                    NetworkDiagnostics.StepStatus.FAIL -> "#B91C1C"
+                    NetworkDiagnostics.StepStatus.RUNNING -> "#1677FF"
+                    NetworkDiagnostics.StepStatus.PENDING,
+                    NetworkDiagnostics.StepStatus.SKIP -> "#6B7280"
+                }
+                val tvSummary = TextView(this).apply {
+                    text = step.summary
+                    textSize = 12.5f
+                    setTextColor(Color.parseColor(summaryColor))
+                    setPadding(dp(20), dp(3), 0, 0)
+                }
+                itemBox.addView(tvSummary)
+
+                if (step.detail.isNotBlank()) {
+                    val tvDetail = TextView(this).apply {
+                        text = step.detail
+                        textSize = 11.5f
+                        setTextColor(Color.parseColor("#4B5563"))
+                        setPadding(dp(20), dp(2), 0, 0)
+                    }
+                    itemBox.addView(tvDetail)
+                }
+
+                if (step.suggestion.isNotBlank()) {
+                    val tvSuggestion = TextView(this).apply {
+                        text = "排查建议：${step.suggestion}"
+                        textSize = 11.5f
+                        setTextColor(Color.parseColor("#1E40AF"))
+                        setBackgroundColor(Color.parseColor("#EFF6FF"))
+                        setPadding(dp(8), dp(6), dp(8), dp(6))
+                    }
+                    itemBox.addView(
+                        tvSuggestion,
+                        LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            leftMargin = dp(20)
+                            topMargin = dp(4)
+                        }
+                    )
+                }
+
+                stepsContainer.addView(itemBox)
+
+                if (idx < steps.lastIndex) {
+                    val divider = View(this).apply {
+                        setBackgroundColor(Color.parseColor("#E5E7EB"))
+                    }
+                    stepsContainer.addView(
+                        divider,
+                        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+                    )
+                }
+            }
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("网络连通性检测")
+            .setView(container)
+            .setPositiveButton("关闭", null)
+            .setNegativeButton("重新检测", null)
+            .setNeutralButton("复制报告", null)
+            .create()
+
+        fun startRun() {
+            cancelNetworkDiagnostics()
+            val snap = CoreManageService.buildSnapshot(this)
+            val appCtx = applicationContext
+            onDiagPausedByStop = {
+                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                    tvHeader.text = "目标地址: ${targetUrl.ifBlank { "(未填写)" }}\n状态: 已切至后台暂停检测，点击「重新检测」重新扫描"
+                }
+            }
+            diagJob = activityScope.launch {
+                try {
+                    val finalSteps = NetworkDiagnostics.runDiagnostics(
+                        context = appCtx,
+                        serverUrl = targetUrl,
+                        cellularReady = snap.cellularReady
+                    ) { progressive ->
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                                renderSteps(progressive, finished = false)
+                            }
+                        }
+                    }
+                    onDiagPausedByStop = null
+                    if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                        renderSteps(finalSteps, finished = true)
+                    }
+                } catch (_: CancellationException) {
+                    // Expected on dialog dismiss or Activity onStop
+                } catch (e: Exception) {
+                    onDiagPausedByStop = null
+                    if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                        tvHeader.text = "目标地址: ${targetUrl.ifBlank { "(未填写)" }}\n检测异常: ${e.message ?: e.javaClass.simpleName}"
+                    }
+                }
+            }
+        }
+
+        dialog.setOnDismissListener {
+            onDiagPausedByStop = null
+            cancelNetworkDiagnostics()
+            if (activeDiagDialog === dialog) {
+                activeDiagDialog = null
+            }
+        }
+
+        activeDiagDialog = dialog
+        dialog.show()
+
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+            startRun()
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            val report = NetworkDiagnostics.formatPlainReport(targetUrl, latestSteps)
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("PhoneManager网络诊断报告", report))
+                Toast.makeText(this, "已复制诊断报告到剪贴板", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "剪贴板服务不可用", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        startRun()
     }
 
     private fun requestEssentialPermissionsIfNeeded() {

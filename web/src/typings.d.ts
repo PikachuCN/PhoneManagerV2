@@ -773,6 +773,166 @@ declare namespace API {
     socks5TotalRxBytes?: number;
   }
 
+  export interface NetworkListenBinding {
+    rawAddr: string;
+    boundAddr: string;
+    host: string;
+    port: number;
+    bindsAll: boolean;
+    isLoopback: boolean;
+    dualStack: boolean;
+    warning?: string;
+  }
+
+  export interface NetworkInterfaceAddress {
+    interfaceName: string;
+    ip: string;
+    cidr?: string;
+    ipVersion: 'ipv4' | 'ipv6';
+    category: 'physical_lan' | 'public' | 'vpn_tunnel' | 'virtual' | 'link_local';
+    virtualVendor?: string;
+    recommended: boolean;
+    primaryRoute?: boolean;
+    url: string;
+    mac?: string;
+  }
+
+  export interface NetworkSocks5Summary {
+    enabled: boolean;
+    unifiedAddr: string;
+    port: number;
+    effectiveHost: string;
+    portPoolMin: number;
+    portPoolMax: number;
+  }
+
+  export interface NetworkTunnelTlsSummary {
+    enabled: boolean;
+    addr?: string;
+    port?: number;
+  }
+
+  export interface FirewallPortStatus {
+    port: number;
+    protocol: string;
+    serviceName: string;
+    required: boolean;
+    status: 'allowed' | 'blocked' | 'not_allowed' | 'disabled' | 'container_host' | 'unknown';
+    reason: string;
+    matchedRules?: string[];
+  }
+
+  export interface FirewallFixCommand {
+    title: string;
+    shell: string;
+    command: string;
+    requiresAdmin: boolean;
+    note?: string;
+  }
+
+  export interface FirewallReport {
+    platform: string;
+    inContainer: boolean;
+    engine: string;
+    active: boolean;
+    overallStatus: 'ok' | 'warning' | 'blocked' | 'unknown';
+    isAdmin: boolean;
+    canAutoAllow: boolean;
+    activeProfiles?: string[];
+    publicProfileRisk: boolean;
+    exePath?: string;
+    exeBlocked: boolean;
+    ports: FirewallPortStatus[];
+    issues: string[];
+    fixCommands: FirewallFixCommand[];
+  }
+
+  export interface ProxyInterferenceReport {
+    envProxies: Record<string, string>;
+    winSystemProxyEnabled: boolean;
+    winSystemProxyServer?: string;
+    winProxyBypass?: string;
+    activeVpnInterfaces: string[];
+    hasInterference: boolean;
+    warnings: string[];
+  }
+
+  export interface NetworkSummary {
+    listen: NetworkListenBinding;
+    externalUrl?: string;
+    externalUrlIsLoopback?: boolean;
+    recommendedUrl: string;
+    recommendedHost: string;
+    localDebugUrl?: string;
+    accessibleUrls: string[];
+    addresses: NetworkInterfaceAddress[];
+    socks5: NetworkSocks5Summary;
+    tunnelTls?: NetworkTunnelTlsSummary;
+    firewall: FirewallReport;
+    proxyInterference: ProxyInterferenceReport;
+    inContainer: boolean;
+    checkedAt: string;
+    durationMs: number;
+  }
+
+  export interface DiagnosticCheckItem {
+    id: string;
+    category:
+      | 'listen'
+      | 'network'
+      | 'firewall'
+      | 'interference'
+      | 'self_probe'
+      | 'external'
+      | 'outbound'
+      | string;
+    name: string;
+    status: 'pass' | 'warn' | 'fail' | 'skip';
+    latencyMs?: number;
+    summary: string;
+    detail?: string;
+    suggestion?: string;
+  }
+
+  export interface FullDiagnosticReport {
+    summary: NetworkSummary;
+    targetUrl?: string;
+    overallStatus: 'pass' | 'warn' | 'fail';
+    passCount: number;
+    warnCount: number;
+    failCount: number;
+    checks: DiagnosticCheckItem[];
+    checkedAt: string;
+    durationMs: number;
+  }
+
+  export interface FirewallAllowResult {
+    applied: boolean;
+    needElevation: boolean;
+    message: string;
+    appliedPorts?: number[];
+    firewall: FirewallReport;
+  }
+
+  export interface PhoneProbeHit {
+    clientIp: string;
+    userAgent?: string;
+    httpOk: boolean;
+    httpLatencyMs?: number;
+    wsOk: boolean;
+    wsLatencyMs?: number;
+    lastSeenAt: string;
+  }
+
+  export interface PhoneProbeSession {
+    probeId: string;
+    targetUrl: string;
+    checkPageUrl: string;
+    createdAt: string;
+    expiresAt: string;
+    hits: PhoneProbeHit[];
+  }
+
   export interface DashboardOverview {
     totalDevices: number;
     onlineDevices: number;

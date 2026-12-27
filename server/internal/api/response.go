@@ -1,11 +1,13 @@
 package api
 
 import (
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/phonemanager/phonemanager-server/internal/netdiag"
 )
 
 // Envelope is the uniform JSON response wrapper across all PhoneManager v2 APIs.
@@ -101,16 +103,53 @@ func parseUintParam(c *gin.Context, name string) (uint, bool) {
 }
 
 func externalBaseURL(c *gin.Context, configured string) string {
-	if strings.TrimSpace(configured) != "" {
-		return strings.TrimRight(configured, "/")
+	cfgURL := strings.TrimRight(strings.TrimSpace(configured), "/")
+	if cfgURL != "" && !netdiag.IsLoopbackHost(cfgURL) {
+		return cfgURL
 	}
+
 	scheme := "http"
 	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
 		scheme = "https"
 	}
-	host := c.GetHeader("X-Forwarded-Host")
+	host := strings.TrimSpace(c.GetHeader("X-Forwarded-Host"))
 	if host == "" {
-		host = c.Request.Host
+		host = strings.TrimSpace(c.Request.Host)
+	}
+	if host != "" && !netdiag.IsLoopbackHost(host) {
+		return scheme + "://" + host
+	}
+
+	// Substitute loopback host (localhost / 127.0.0.1 / [::1]) with recommended non-loopback LAN IP
+	if lanIP := netdiag.BestNonLoopbackHost(); lanIP != "" {
+		port := extractHostPort(host)
+		if port == "" && cfgURL != "" {
+			if p := netdiag.ExtractPort(cfgURL); p > 0 {
+				port = strconv.Itoa(p)
+			}
+		}
+		if port != "" && !((scheme == "http" && port == "80") || (scheme == "https" && port == "443")) {
+			return scheme + "://" + net.JoinHostPort(lanIP, port)
+		}
+		if strings.Contains(lanIP, ":") {
+			return scheme + "://[" + lanIP + "]"
+		}
+		return scheme + "://" + lanIP
+	}
+
+	if cfgURL != "" {
+		return cfgURL
 	}
 	return scheme + "://" + host
+}
+
+func extractHostPort(host string) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	if _, p, err := net.SplitHostPort(host); err == nil {
+		return p
+	}
+	return ""
 }

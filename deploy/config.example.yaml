@@ -5,10 +5,11 @@
 # ==============================================================================
 
 server:
-  # HTTP / WebSocket / Agent 隧道主监听地址
+  # HTTP / WebSocket / Agent 隧道主监听地址（默认 ":5000" 自动双栈监听全部 IPv4/IPv6 网卡；
+  # 切勿配置为 127.0.0.1:5000，否则局域网手机无法连接；仅填端口号如 "5000" 也会自动规范化为 ":5000"）
   httpAddr: ":5000"
-  # 外部访问基地址（用于生成 APK 下载链接、Android Enterprise 配机二维码及告警链接）
-  externalUrl: "https://pm.example.com"
+  # 外部访问基地址（留空时服务端自动推荐本机局域网 IP；公网/反代部署请填写真实可访问域名或 IP，切勿填 localhost）
+  externalUrl: ""
   # 可选：原生 TCP+TLS 反向隧道监听地址（留空则仅使用 WebSocket 隧道 /api/v1/agent/tunnel）
   tunnelTlsAddr: ""
   tunnelTlsCert: ""
@@ -45,8 +46,8 @@ socks5:
   enabled: true
   # 统一智能路由 SOCKS5 入口地址（支持 <user>__dev-xxx 与 <user>__grp-xxx__sid-xxx 语法）
   unifiedAddr: ":1080"
-  # 向前端展示与复制连接串时使用的公网/内网主机地址
-  publicHost: "127.0.0.1"
+  # 向前端展示与复制连接串时使用的公网/内网主机地址（留空时自动推导本机推荐局域网 IP，避免回环地址 127.0.0.1）
+  publicHost: ""
   # 单机专属独立端口池范围（管理员在后台动态分配启停）
   portPoolMin: 10000
   portPoolMax: 19999
