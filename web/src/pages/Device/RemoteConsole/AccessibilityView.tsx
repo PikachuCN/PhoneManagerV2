@@ -486,10 +486,10 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
         />
       )}
 
-      <Row gutter={16}>
+      <Row gutter={[16, 16]}>
         {/* 左侧：实时 WebP 交互画布 */}
         <Col xs={24} lg={13}>
-          <div className="pm-remote-stage" style={{ minHeight: 560, padding: 12 }}>
+          <div className="pm-remote-stage" style={{ minHeight: 'clamp(420px, 58dvh, 560px)', padding: 12 }}>
             {!connected ? (
               <div style={{ color: '#94a3b8', textAlign: 'center', padding: 32 }}>
                 <SettingOutlined style={{ fontSize: 36, marginBottom: 12 }} />
@@ -509,7 +509,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
                 }}
                 style={{
                   maxWidth: '100%',
-                  maxHeight: 680,
+                  maxHeight: '58dvh',
                   objectFit: 'contain',
                   cursor: 'crosshair',
                   borderRadius: 6,
@@ -540,7 +540,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
               borderRadius: 10,
               padding: 12,
               background: '#ffffff',
-              height: 610,
+              height: 'clamp(460px, 64dvh, 610px)',
               display: 'flex',
               flexDirection: 'column',
             }}
@@ -550,6 +550,8 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
                 marginBottom: 10,
               }}
             >
@@ -577,8 +579,16 @@ const AccessibilityView: React.FC<Props> = ({ deviceId }) => {
                 type="info"
                 style={{ marginBottom: 10 }}
                 message={
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span className="pm-mono" style={{ fontSize: 12 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                    }}
+                  >
+                    <span className="pm-mono" style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
                       {selectedNode.viewId || selectedNode.className}
                     </span>
                     <Button size="small" type="primary" onClick={clickSelectedNode}>

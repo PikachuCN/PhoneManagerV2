@@ -43,6 +43,7 @@ web/.umi-production/
 web/src/.umi/
 web/src/.umi-production/
 web/.cache/
+web/.layout-audit-artifacts/
 web/npm-debug.log*
 web/yarn-debug.log*
 web/yarn-error.log*

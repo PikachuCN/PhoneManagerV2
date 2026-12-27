@@ -63,7 +63,7 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
       footer={null}
       centered
       destroyOnClose
-      width={fullscreen ? '100vw' : 'min(1180px, 94vw)'}
+      width={fullscreen ? '100vw' : 'min(1260px, 95vw)'}
       className={
         fullscreen
           ? 'pm-workspace-modal pm-workspace-modal-fullscreen'
@@ -77,10 +77,10 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
-            paddingRight: 28,
+            paddingRight: 32,
           }}
         >
-          <div>
+          <div style={{ minWidth: 0, flex: '1 1 280px' }}>
             <Space size={8} wrap>
               <Badge status={device?.isOnline ? 'success' : 'default'} />
               <span style={{ fontWeight: 600, fontSize: 16 }}>
@@ -99,12 +99,22 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
                 </Tag>
               )}
             </Space>
-            <div className="pm-mono" style={{ fontSize: 12, fontWeight: 400, color: '#64748b', marginTop: 2 }}>
+            <div
+              className="pm-mono"
+              style={{
+                fontSize: 12,
+                fontWeight: 400,
+                color: '#64748b',
+                marginTop: 2,
+                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
+              }}
+            >
               UUID: {device?.deviceUuid || '-'} · 最近心跳: {formatRelativeTime(device?.lastHeartbeatAt)}
             </div>
           </div>
 
-          <Space size={6} wrap>
+          <Space size={6} wrap style={{ maxWidth: '100%' }}>
             <Button
               size="small"
               icon={<ReloadOutlined />}

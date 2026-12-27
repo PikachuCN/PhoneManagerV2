@@ -252,11 +252,14 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: '版本号',
       dataIndex: 'versionName',
-      width: 150,
+      width: 155,
+      fixed: 'left',
       render: (_, r) => (
-        <Space>
+        <Space size={4} wrap>
           <b>v{r.versionName}</b>
-          <Tag className="pm-mono">({r.versionCode})</Tag>
+          <Tag className="pm-mono pm-nowrap-code" style={{ marginInlineEnd: 0 }}>
+            ({r.versionCode})
+          </Tag>
         </Space>
       ),
     },
@@ -292,7 +295,7 @@ const OtaReleasesPage: React.FC = () => {
                 源码构建
               </Tag>
               {r.sourceCommit && (
-                <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
+                <Typography.Text code className="pm-mono pm-nowrap-code" style={{ fontSize: 11 }}>
                   {r.sourceCommit.slice(0, 7)}
                 </Typography.Text>
               )}
@@ -327,15 +330,15 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: 'SHA-256',
       dataIndex: 'sha256',
-      width: 155,
+      width: 165,
       render: (_, r) => (
-        <Typography.Text copyable={{ text: r.sha256 }} code>
+        <Typography.Text copyable={{ text: r.sha256 }} code className="pm-nowrap-code">
           {(r.sha256 || '').slice(0, 12)}...
         </Typography.Text>
       ),
     },
-    { title: '更新说明', dataIndex: 'releaseNotes', ellipsis: true },
-    { title: '发布时间', dataIndex: 'createdAt', width: 160, render: (_, r) => formatTime(r.createdAt) },
+    { title: '更新说明', dataIndex: 'releaseNotes', width: 200, ellipsis: true },
+    { title: '发布时间', dataIndex: 'createdAt', width: 165, render: (_, r) => formatTime(r.createdAt) },
     {
       title: '操作',
       valueType: 'option',
@@ -414,10 +417,10 @@ const OtaReleasesPage: React.FC = () => {
 
   const taskColumns: ProColumns<API.OtaTask>[] = [
     { title: '任务 ID', dataIndex: 'id', width: 80 },
-    { title: '设备', dataIndex: 'deviceName', width: 170 },
+    { title: '设备', dataIndex: 'deviceName', width: 170, ellipsis: true },
     {
       title: '目标版本',
-      width: 140,
+      width: 150,
       render: (_, r) => (
         <Tag color="blue">
           v{r.targetVersionName || '-'} ({r.targetVersionCode || '-'})
@@ -434,7 +437,7 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: '当前阶段',
       dataIndex: 'phase',
-      width: 135,
+      width: 140,
       render: (_, r) => {
         const st = PHASE_MAP[r.phase] || { text: r.phase || '-', color: 'default' };
         return (
@@ -445,7 +448,7 @@ const OtaReleasesPage: React.FC = () => {
         );
       },
     },
-    { title: '错误信息', dataIndex: 'errorMessage', ellipsis: true },
+    { title: '错误信息', dataIndex: 'errorMessage', width: 220, ellipsis: true },
     { title: '创建时间', dataIndex: 'createdAt', width: 165, render: (_, r) => formatTime(r.createdAt) },
   ];
 
@@ -472,6 +475,7 @@ const OtaReleasesPage: React.FC = () => {
           background: 'linear-gradient(90deg, #f8fafc 0%, #eff6ff 100%)',
           borderColor: '#bfdbfe',
         }}
+        headStyle={{ flexWrap: 'wrap', gap: 8 }}
         title={
           <Space wrap size={8}>
             <GithubOutlined style={{ fontSize: 18 }} />
@@ -562,10 +566,10 @@ const OtaReleasesPage: React.FC = () => {
 
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={24} md={8}>
-          <ProCard bordered title="Stable 稳定通道生效版">
+          <ProCard bordered title="Stable 稳定通道生效版" style={{ height: '100%' }}>
             {activeStable ? (
               <div>
-                <Space>
+                <Space wrap>
                   <Typography.Title level={4} style={{ margin: 0 }}>
                     v{activeStable.versionName}
                   </Typography.Title>
@@ -582,10 +586,10 @@ const OtaReleasesPage: React.FC = () => {
           </ProCard>
         </Col>
         <Col xs={24} md={8}>
-          <ProCard bordered title="Beta 灰度通道生效版">
+          <ProCard bordered title="Beta 灰度通道生效版" style={{ height: '100%' }}>
             {activeBeta ? (
               <div>
-                <Space>
+                <Space wrap>
                   <Typography.Title level={4} style={{ margin: 0 }}>
                     v{activeBeta.versionName}
                   </Typography.Title>
@@ -601,7 +605,7 @@ const OtaReleasesPage: React.FC = () => {
           </ProCard>
         </Col>
         <Col xs={24} md={8}>
-          <ProCard bordered title="全网设备版本分布">
+          <ProCard bordered title="全网设备版本分布" style={{ height: '100%' }}>
             <Space wrap>
               {(dashboard?.versionDistribution || []).length > 0 ? (
                 dashboard!.versionDistribution.map((v) => (
@@ -628,7 +632,7 @@ const OtaReleasesPage: React.FC = () => {
                 actionRef={relActionRef}
                 rowKey="id"
                 search={false}
-                scroll={{ x: 1260 }}
+                scroll={{ x: 1520 }}
                 toolBarRender={() => [
                   access.canPushOta && (
                     <Button key="github" icon={<GithubOutlined />} onClick={() => setGithubOpen(true)}>
@@ -658,6 +662,7 @@ const OtaReleasesPage: React.FC = () => {
                 actionRef={taskActionRef}
                 rowKey="id"
                 search={false}
+                scroll={{ x: 1100 }}
                 rowSelection={{
                   selectedRowKeys: selectedTaskIds,
                   onChange: (keys) => setSelectedTaskIds(keys as number[]),
@@ -714,7 +719,7 @@ const OtaReleasesPage: React.FC = () => {
         initialValues={autoCfg}
         grid
         rowProps={{ gutter: 16 }}
-        width={680}
+        width="min(680px, 92vw)"
         drawerProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           const saved = await updateOtaAutomationConfig(values);
@@ -837,6 +842,7 @@ const OtaReleasesPage: React.FC = () => {
         onCancel={() => setUploadOpen(false)}
         onOk={handleUploadSubmit}
         confirmLoading={uploading}
+        width="min(520px, 94vw)"
         destroyOnClose
       >
         <Space direction="vertical" style={{ width: '100%', marginTop: 8 }} size={14}>
@@ -884,7 +890,7 @@ const OtaReleasesPage: React.FC = () => {
         title="从 GitHub Releases 手动拉取新版 APK"
         open={githubOpen}
         onOpenChange={setGithubOpen}
-        width={500}
+        width="min(500px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         initialValues={{ repo: autoCfg.githubRepo || 'PikachuCN/PhoneManagerV2', channel: 'stable' }}
         onFinish={async (values) => {
@@ -923,7 +929,7 @@ const OtaReleasesPage: React.FC = () => {
         title={`推送 OTA 升级 — v${pushTargetRelease?.versionName || ''}`}
         open={pushOpen}
         onCancel={() => setPushOpen(false)}
-        width={640}
+        width="min(640px, 94vw)"
         destroyOnClose
         footer={[
           <Button key="cancel" onClick={() => setPushOpen(false)}>

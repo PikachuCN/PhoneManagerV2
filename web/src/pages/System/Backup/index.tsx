@@ -18,6 +18,7 @@ import {
   Row,
   Space,
   Tag,
+  Tooltip,
   message,
 } from 'antd';
 import React, { useRef, useState } from 'react';
@@ -67,14 +68,37 @@ const BackupPage: React.FC = () => {
   };
 
   const columns: ProColumns<API.BackupItem>[] = [
-    { title: '备份文件名', dataIndex: 'fileName', render: (v) => <b className="pm-mono">{String(v)}</b> },
-    { title: '格式', dataIndex: 'format', width: 110, render: (v) => <Tag color="blue">{String(v || 'snapshot')}</Tag> },
+    {
+      title: '备份文件名',
+      dataIndex: 'fileName',
+      width: 280,
+      ellipsis: true,
+      render: (_, r) => (
+        <Tooltip title={r.fileName || ''}>
+          <b
+            className="pm-mono pm-nowrap-code"
+            style={{
+              display: 'inline-block',
+              maxWidth: '100%',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              verticalAlign: 'bottom',
+            }}
+          >
+            {r.fileName}
+          </b>
+        </Tooltip>
+      ),
+    },
+    { title: '格式', dataIndex: 'format', width: 110, render: (_, r) => <Tag color="blue">{r.format || 'snapshot'}</Tag> },
     { title: '大小', dataIndex: 'size', width: 120, render: (_, r) => formatBytes(r.size) },
     { title: '创建时间', dataIndex: 'createdAt', width: 180, render: (_, r) => formatTime(r.createdAt) },
     {
       title: '操作',
       valueType: 'option',
-      width: 170,
+      width: 176,
+      fixed: 'right',
       render: (_, r) => [
         <Button
           key="dl"
@@ -119,6 +143,7 @@ const BackupPage: React.FC = () => {
             actionRef={actionRef}
             rowKey="fileName"
             search={false}
+            scroll={{ x: 890 }}
             toolBarRender={() => [
               <Button
                 key="create"

@@ -8,7 +8,7 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { Alert, Button, Popconfirm, Select, Space, Tag, message } from 'antd';
+import { Alert, Button, Popconfirm, Select, Space, Tag, Tooltip, message } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
@@ -49,14 +49,14 @@ const RemoteConfigPage: React.FC = () => {
         const meta = catalogMap.get(r.cfgKey);
         return (
           <Space direction="vertical" size={2}>
-            <Space size={6}>
-              <b className="pm-mono">{r.cfgKey}</b>
+            <Space size={6} wrap>
+              <b className="pm-mono pm-nowrap-code">{r.cfgKey}</b>
               {meta?.wiredSince ? (
-                <Tag color="green" icon={<CheckCircleOutlined />}>
+                <Tag color="green" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
                   已接通 v{meta.wiredSince}
                 </Tag>
               ) : (
-                <Tag>自定义键</Tag>
+                <Tag style={{ marginInlineEnd: 0 }}>自定义键</Tag>
               )}
             </Space>
           </Space>
@@ -76,8 +76,19 @@ const RemoteConfigPage: React.FC = () => {
     {
       title: '配置值',
       dataIndex: 'value',
-      width: 220,
-      render: (v) => <Tag className="pm-mono">{String(v)}</Tag>,
+      width: 230,
+      render: (v) => {
+        const text = String(v ?? '');
+        return (
+          <Tooltip title={text}>
+            <span style={{ display: 'inline-block', maxWidth: 196, verticalAlign: 'middle' }}>
+              <Tag className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 196, marginInlineEnd: 0 }}>
+                {text}
+              </Tag>
+            </span>
+          </Tooltip>
+        );
+      },
     },
     {
       title: '类型',
@@ -88,6 +99,7 @@ const RemoteConfigPage: React.FC = () => {
     {
       title: '说明',
       dataIndex: 'description',
+      width: 220,
       ellipsis: true,
       render: (_, r) => r.description || catalogMap.get(r.cfgKey)?.description || '-',
     },
@@ -101,6 +113,7 @@ const RemoteConfigPage: React.FC = () => {
       title: '操作',
       valueType: 'option',
       width: 130,
+      fixed: 'right',
       render: (_, r) => [
         <Button
           key="edit"
@@ -146,6 +159,7 @@ const RemoteConfigPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         search={false}
+        scroll={{ x: 1260 }}
         params={{ groupId: scopeGroupId }}
         toolBarRender={() => [
           <Select
@@ -183,7 +197,7 @@ const RemoteConfigPage: React.FC = () => {
         open={modalOpen}
         onOpenChange={setModalOpen}
         initialValues={editing || undefined}
-        width={580}
+        width="min(580px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           const meta = catalogMap.get(values.cfgKey);

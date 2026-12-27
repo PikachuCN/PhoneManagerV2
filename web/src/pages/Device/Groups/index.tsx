@@ -45,7 +45,11 @@ const DeviceGroupsPage: React.FC = () => {
       title: '路由编码 (code)',
       dataIndex: 'code',
       width: 160,
-      render: (v) => <Tag color="blue" className="pm-mono">{String(v || '-')}</Tag>,
+      render: (_, r) => (
+        <Tag color="blue" className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 136 }}>
+          {r.code || '-'}
+        </Tag>
+      ),
     },
     {
       title: '纳管设备数',
@@ -56,7 +60,7 @@ const DeviceGroupsPage: React.FC = () => {
         </span>
       ),
     },
-    { title: '说明', dataIndex: 'description', ellipsis: true },
+    { title: '说明', dataIndex: 'description', width: 200, ellipsis: true },
     {
       title: '创建时间',
       dataIndex: 'createdAt',
@@ -66,7 +70,8 @@ const DeviceGroupsPage: React.FC = () => {
     {
       title: '操作',
       valueType: 'option',
-      width: 140,
+      width: 176,
+      fixed: 'right',
       render: (_, r) => [
         <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
           编辑
@@ -97,6 +102,7 @@ const DeviceGroupsPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         search={false}
+        scroll={{ x: 1090 }}
         toolBarRender={() => [
           <Button key="add" type="primary" icon={<PlusOutlined />} onClick={openCreate}>
             新建分组
@@ -115,7 +121,7 @@ const DeviceGroupsPage: React.FC = () => {
         open={modalOpen}
         onOpenChange={setModalOpen}
         initialValues={editing || undefined}
-        width={480}
+        width="min(480px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           if (editing) {

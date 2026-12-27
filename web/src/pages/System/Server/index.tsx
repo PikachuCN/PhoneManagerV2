@@ -15,7 +15,6 @@ import {
   Alert,
   Button,
   Col,
-  Descriptions,
   Row,
   Space,
   Statistic,
@@ -25,6 +24,7 @@ import {
   message,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
+import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
 import NetworkDiagnosticsPanel from '@/components/Network/NetworkDiagnosticsPanel';
 import {
   downloadGeoDb,
@@ -149,7 +149,7 @@ const ServerStatusPage: React.FC = () => {
     >
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={12} md={6}>
-          <ProCard bordered loading={loading}>
+          <ProCard bordered loading={loading} style={{ height: '100%' }}>
             <Statistic
               title="Go 堆内存占用 (Alloc)"
               value={info ? `${info.memAllocMB.toFixed(1)} MB` : '-'}
@@ -161,7 +161,7 @@ const ServerStatusPage: React.FC = () => {
           </ProCard>
         </Col>
         <Col xs={12} md={6}>
-          <ProCard bordered loading={loading}>
+          <ProCard bordered loading={loading} style={{ height: '100%' }}>
             <Statistic
               title="活跃 Goroutines"
               value={info?.goroutines ?? 0}
@@ -173,7 +173,7 @@ const ServerStatusPage: React.FC = () => {
           </ProCard>
         </Col>
         <Col xs={12} md={6}>
-          <ProCard bordered loading={loading}>
+          <ProCard bordered loading={loading} style={{ height: '100%' }}>
             <Statistic
               title="活跃 Smux 反向隧道"
               value={info?.onlineTunnels ?? 0}
@@ -187,12 +187,12 @@ const ServerStatusPage: React.FC = () => {
           </ProCard>
         </Col>
         <Col xs={12} md={6}>
-          <ProCard bordered loading={loading}>
+          <ProCard bordered loading={loading} style={{ height: '100%' }}>
             <Statistic
               title="服务持续运行时间"
               value={formatUptime(info?.uptimeSec)}
               prefix={<DatabaseOutlined style={{ color: '#7c3aed' }} />}
-              valueStyle={{ fontSize: 20 }}
+              valueStyle={{ fontSize: 'clamp(16px, 1.4vw, 20px)' }}
             />
             <div style={{ fontSize: 12, color: '#64748b', marginTop: 6 }}>
               数据库方言: <Tag color="blue">{info?.dbDriver || 'sqlite'}</Tag>
@@ -207,7 +207,7 @@ const ServerStatusPage: React.FC = () => {
       {/* OwnCore 离线 GeoIP / ASN / 纯真 QQWry 数据库热加载管理卡片 */}
       <ProCard
         title={
-          <Space>
+          <Space wrap>
             <GlobalOutlined style={{ color: '#1677ff' }} />
             <span>离线 IP 归属地与运营商数据库 (OwnCore GeoIP / ASN / 纯真 QQWry)</span>
           </Space>
@@ -215,6 +215,7 @@ const ServerStatusPage: React.FC = () => {
         bordered
         loading={loading}
         style={{ marginBottom: 16 }}
+        headStyle={{ flexWrap: 'wrap', gap: 8 }}
         extra={
           access.canManageConfig && (
             <Button
@@ -254,14 +255,22 @@ const ServerStatusPage: React.FC = () => {
                 }}
               >
                 <div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <Typography.Text strong>{item.title}</Typography.Text>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                    <Typography.Text strong style={{ minWidth: 0, flex: 1 }}>
+                      {item.title}
+                    </Typography.Text>
                     {item.loaded ? (
-                      <Tag color="green" icon={<CheckCircleOutlined />}>
+                      <Tag
+                        color="green"
+                        icon={<CheckCircleOutlined />}
+                        style={{ flexShrink: 0, marginInlineEnd: 0 }}
+                      >
                         已加载
                       </Tag>
                     ) : (
-                      <Tag color="default">启发式兜底</Tag>
+                      <Tag color="default" style={{ flexShrink: 0, marginInlineEnd: 0 }}>
+                        启发式兜底
+                      </Tag>
                     )}
                   </div>
                   <div className="pm-mono" style={{ fontSize: 12, color: '#475569', marginTop: 6 }}>
@@ -309,33 +318,41 @@ const ServerStatusPage: React.FC = () => {
       </ProCard>
 
       <ProCard title="服务端构建与环境明细" bordered loading={loading}>
-        <Descriptions column={{ xs: 1, sm: 2, md: 3 }} bordered size="small">
-          <Descriptions.Item label="系统版本">
+        <AdaptiveDescriptions
+          maxColumns={3}
+          twoColMinWidth={520}
+          threeColMinWidth={940}
+          bordered
+          size="small"
+        >
+          <AdaptiveDescriptions.Item label="系统版本">
             <Tag color="blue">{info?.version || '-'}</Tag>
-          </Descriptions.Item>
-          <Descriptions.Item label="Git Commit">
-            <span className="pm-mono">{info?.commit || '-'}</span>
-          </Descriptions.Item>
-          <Descriptions.Item label="编译时间">{info?.buildTime || '-'}</Descriptions.Item>
-          <Descriptions.Item label="Go Runtime">{info?.goVersion || '-'}</Descriptions.Item>
-          <Descriptions.Item label="操作系统 / 架构">
+          </AdaptiveDescriptions.Item>
+          <AdaptiveDescriptions.Item label="Git Commit">
+            <span className="pm-mono" style={{ wordBreak: 'break-all' }}>
+              {info?.commit || '-'}
+            </span>
+          </AdaptiveDescriptions.Item>
+          <AdaptiveDescriptions.Item label="编译时间">{info?.buildTime || '-'}</AdaptiveDescriptions.Item>
+          <AdaptiveDescriptions.Item label="Go Runtime">{info?.goVersion || '-'}</AdaptiveDescriptions.Item>
+          <AdaptiveDescriptions.Item label="操作系统 / 架构">
             {info ? `${info.os} / ${info.arch}` : '-'}
-          </Descriptions.Item>
-          <Descriptions.Item label="启动时间">{formatTime(info?.startedAt)}</Descriptions.Item>
-          <Descriptions.Item label="数据库驱动">
+          </AdaptiveDescriptions.Item>
+          <AdaptiveDescriptions.Item label="启动时间">{formatTime(info?.startedAt)}</AdaptiveDescriptions.Item>
+          <AdaptiveDescriptions.Item label="数据库驱动">
             <Tag color="purple">{info?.dbDriver || '-'}</Tag>
-          </Descriptions.Item>
-          <Descriptions.Item label="统一 SOCKS5 监听">
+          </AdaptiveDescriptions.Item>
+          <AdaptiveDescriptions.Item label="统一 SOCKS5 监听">
             <span className="pm-mono">{info?.socks5UnifiedAddr || ':1080'}</span>
-          </Descriptions.Item>
-          <Descriptions.Item label="SOCKS5 累计转发">
-            <Space size={6}>
+          </AdaptiveDescriptions.Item>
+          <AdaptiveDescriptions.Item label="SOCKS5 累计转发">
+            <Space size={6} wrap>
               <span>上传 {formatBytes(info?.socks5TotalTxBytes)}</span>
               <span>/</span>
               <span>下载 {formatBytes(info?.socks5TotalRxBytes)}</span>
             </Space>
-          </Descriptions.Item>
-        </Descriptions>
+          </AdaptiveDescriptions.Item>
+        </AdaptiveDescriptions>
       </ProCard>
     </PageContainer>
   );

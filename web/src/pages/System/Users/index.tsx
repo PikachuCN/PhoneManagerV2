@@ -50,6 +50,7 @@ const UsersPage: React.FC = () => {
     {
       title: '分配角色',
       dataIndex: 'roles',
+      width: 170,
       render: (_, r) => (
         <Space size={4} wrap>
           {(r.roles || []).map((role: any) => {
@@ -73,13 +74,15 @@ const UsersPage: React.FC = () => {
     {
       title: '邮箱 / 手机',
       width: 190,
+      ellipsis: true,
       render: (_, r) => [r.email, r.phone].filter(Boolean).join(' / ') || '-',
     },
     { title: '最近登录', dataIndex: 'lastLoginAt', width: 165, render: (_, r) => formatTime(r.lastLoginAt) },
     {
       title: '操作',
       valueType: 'option',
-      width: 200,
+      width: 275,
+      fixed: 'right',
       render: (_, r) => [
         <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
           编辑
@@ -121,6 +124,7 @@ const UsersPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         search={false}
+        scroll={{ x: 1260 }}
         toolBarRender={() => [
           <Button
             key="add"
@@ -150,7 +154,7 @@ const UsersPage: React.FC = () => {
         initialValues={editing || { status: 1 }}
         grid
         rowProps={{ gutter: 16 }}
-        width={640}
+        width="min(640px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           if (editing) {
@@ -205,6 +209,7 @@ const UsersPage: React.FC = () => {
       <Modal
         title={`重置密码 — ${resetTarget?.username || ''}`}
         open={!!resetTarget}
+        width="min(480px, 94vw)"
         onCancel={() => setResetTarget(null)}
         destroyOnClose
         onOk={async () => {

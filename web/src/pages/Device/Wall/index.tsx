@@ -277,7 +277,7 @@ const DeviceWallPage: React.FC = () => {
           <Input.Search
             allowClear
             placeholder="搜索名称 / 资产号 / IP / 型号"
-            style={{ width: 220 }}
+            style={{ width: 'min(200px, 100%)' }}
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
             onSearch={() => loadWall()}
@@ -338,7 +338,7 @@ const DeviceWallPage: React.FC = () => {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: `repeat(auto-fill, minmax(${minColWidth}px, 1fr))`,
+                gridTemplateColumns: `repeat(auto-fill, minmax(min(${minColWidth}px, 100%), 1fr))`,
                 gap: wallSize === 'compact' ? 14 : 20,
               }}
             >
@@ -532,13 +532,25 @@ const DeviceWallPage: React.FC = () => {
                               style={{
                                 display: 'flex',
                                 justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 6,
                                 fontSize: 10.5,
                                 color: '#cbd5e1',
                                 marginTop: 3,
                               }}
                             >
-                              <span className="pm-mono">{dev.publicIp || '待探测 IP'}</span>
-                              <span style={{ color: '#94a3b8' }}>
+                              <span
+                                className="pm-mono"
+                                style={{
+                                  minWidth: 0,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {dev.publicIp || '待探测 IP'}
+                              </span>
+                              <span style={{ color: '#94a3b8', flexShrink: 0, whiteSpace: 'nowrap' }}>
                                 {dev.snapshotAt ? formatRelativeTime(dev.snapshotAt) : '实时'}
                               </span>
                             </div>
@@ -572,6 +584,8 @@ const DeviceWallPage: React.FC = () => {
                                   fontSize: 10,
                                   padding: '1.5px 6px',
                                   borderRadius: 999,
+                                  whiteSpace: 'nowrap',
+                                  flexShrink: 0,
                                   background: dev.isOnline
                                     ? 'rgba(34, 197, 94, 0.18)'
                                     : 'rgba(148, 163, 184, 0.16)',
@@ -594,6 +608,10 @@ const DeviceWallPage: React.FC = () => {
                                     background: 'rgba(30, 58, 138, 0.55)',
                                     padding: '1px 6px',
                                     borderRadius: 4,
+                                    maxWidth: '50%',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
                                   }}
                                 >
                                   {assetLabel}
@@ -692,6 +710,7 @@ const DeviceWallPage: React.FC = () => {
                           >
                             <div
                               style={{
+                                minWidth: 0,
                                 background: 'rgba(15, 23, 42, 0.58)',
                                 border: '1px solid rgba(148, 163, 184, 0.14)',
                                 borderRadius: 8,
@@ -699,12 +718,22 @@ const DeviceWallPage: React.FC = () => {
                               }}
                             >
                               <div style={{ color: '#64748b', fontSize: 9.5 }}>SOCKS5 端口</div>
-                              <div className="pm-mono" style={{ color: '#e2e8f0', fontWeight: 600 }}>
+                              <div
+                                className="pm-mono"
+                                style={{
+                                  color: '#e2e8f0',
+                                  fontWeight: 600,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
                                 {dev.proxyPort ? `:${dev.proxyPort}` : '统一 :1080'}
                               </div>
                             </div>
                             <div
                               style={{
+                                minWidth: 0,
                                 background: 'rgba(15, 23, 42, 0.58)',
                                 border: '1px solid rgba(148, 163, 184, 0.14)',
                                 borderRadius: 8,
@@ -712,13 +741,22 @@ const DeviceWallPage: React.FC = () => {
                               }}
                             >
                               <div style={{ color: '#64748b', fontSize: 9.5 }}>电量 / 温度</div>
-                              <div style={{ color: '#e2e8f0', fontWeight: 600 }}>
+                              <div
+                                style={{
+                                  color: '#e2e8f0',
+                                  fontWeight: 600,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
                                 {dev.batteryLevel != null ? `${dev.batteryLevel}%` : '-'}
                                 {dev.batteryTemp ? ` · ${dev.batteryTemp.toFixed(0)}°C` : ''}
                               </div>
                             </div>
                             <div
                               style={{
+                                minWidth: 0,
                                 background: 'rgba(15, 23, 42, 0.58)',
                                 border: '1px solid rgba(148, 163, 184, 0.14)',
                                 borderRadius: 8,
@@ -726,7 +764,14 @@ const DeviceWallPage: React.FC = () => {
                               }}
                             >
                               <div style={{ color: '#64748b', fontSize: 9.5 }}>远控就绪</div>
-                              <div style={{ color: '#cbd5e1' }}>
+                              <div
+                                style={{
+                                  color: '#cbd5e1',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
                                 {dev.accessibilityEnabled
                                   ? '无障碍已开'
                                   : dev.adbdListening
@@ -736,6 +781,7 @@ const DeviceWallPage: React.FC = () => {
                             </div>
                             <div
                               style={{
+                                minWidth: 0,
                                 background: 'rgba(15, 23, 42, 0.58)',
                                 border: '1px solid rgba(148, 163, 184, 0.14)',
                                 borderRadius: 8,
@@ -743,7 +789,15 @@ const DeviceWallPage: React.FC = () => {
                               }}
                             >
                               <div style={{ color: '#64748b', fontSize: 9.5 }}>Agent 版本</div>
-                              <div className="pm-mono" style={{ color: '#cbd5e1' }}>
+                              <div
+                                className="pm-mono"
+                                style={{
+                                  color: '#cbd5e1',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
                                 v{dev.agentVersionName || '2.0.0'}
                               </div>
                             </div>
@@ -755,6 +809,9 @@ const DeviceWallPage: React.FC = () => {
                               fontSize: 10,
                               color: '#64748b',
                               marginTop: 4,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
                             }}
                           >
                             {dev.isOnline ? (

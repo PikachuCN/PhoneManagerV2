@@ -2,6 +2,7 @@ import { CloudUploadOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { Adb } from '@yume-chan/adb';
 import { Button, Descriptions, Space, Spin, Tag, message } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
+import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
 import { formatSizeMB } from '@/utils/format';
 import { collectDeviceInfo } from '@/utils/webadb/deviceInfoCollector';
 import type { UsbDeviceInfo } from '@/utils/webadb/parsers';
@@ -70,10 +71,14 @@ const DeviceInfoView: React.FC<Props> = ({ adb, onInfoLoaded, onSyncToServer }) 
         )}
       </Space>
 
-      <Descriptions title="PhoneManager Agent v2" column={3} bordered size="small" style={{ marginBottom: 14 }}>
+      <AdaptiveDescriptions title="PhoneManager Agent v2" maxColumns={3} bordered size="small" style={{ marginBottom: 14 }}>
         <Descriptions.Item label="设备 UUID" span={2}>
           {info.deviceUUID ? (
-            <Tag color="blue" className="pm-mono">
+            <Tag
+              color="blue"
+              className="pm-mono"
+              style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', marginInlineEnd: 0 }}
+            >
               {info.deviceUUID}
             </Tag>
           ) : (
@@ -87,9 +92,9 @@ const DeviceInfoView: React.FC<Props> = ({ adb, onInfoLoaded, onSyncToServer }) 
         <Descriptions.Item label="企业模式 (Device Owner)" span={2}>
           {info.isEnterpriseMode ? <Tag color="purple">企业专机模式</Tag> : <Tag>标准托管模式</Tag>}
         </Descriptions.Item>
-      </Descriptions>
+      </AdaptiveDescriptions>
 
-      <Descriptions title="硬件与系统" column={3} bordered size="small" style={{ marginBottom: 14 }}>
+      <AdaptiveDescriptions title="硬件与系统" maxColumns={3} bordered size="small" style={{ marginBottom: 14 }}>
         <Descriptions.Item label="品牌 / 型号">
           {[info.brand, info.model].filter(Boolean).join(' ') || '-'}
         </Descriptions.Item>
@@ -97,13 +102,25 @@ const DeviceInfoView: React.FC<Props> = ({ adb, onInfoLoaded, onSyncToServer }) 
           {info.androidVersion || '-'} (API {info.sdkVersion || '-'})
         </Descriptions.Item>
         <Descriptions.Item label="序列号 (SN)">
-          <span className="pm-mono">{info.serialNumber || '-'}</span>
+          <span className="pm-mono pm-nowrap-code">{info.serialNumber || '-'}</span>
         </Descriptions.Item>
         <Descriptions.Item label="IMEI (卡1)">
-          {info.imei ? <Tag color="blue" className="pm-mono">{info.imei}</Tag> : '-'}
+          {info.imei ? (
+            <Tag color="blue" className="pm-mono pm-nowrap-code" style={{ marginInlineEnd: 0 }}>
+              {info.imei}
+            </Tag>
+          ) : (
+            '-'
+          )}
         </Descriptions.Item>
         <Descriptions.Item label="IMEI (卡2)">
-          {info.imei2 ? <Tag color="cyan" className="pm-mono">{info.imei2}</Tag> : '-'}
+          {info.imei2 ? (
+            <Tag color="cyan" className="pm-mono pm-nowrap-code" style={{ marginInlineEnd: 0 }}>
+              {info.imei2}
+            </Tag>
+          ) : (
+            '-'
+          )}
         </Descriptions.Item>
         <Descriptions.Item label="MEID">{info.meid || '-'}</Descriptions.Item>
         <Descriptions.Item label="运营商 / SIM">
@@ -125,7 +142,7 @@ const DeviceInfoView: React.FC<Props> = ({ adb, onInfoLoaded, onSyncToServer }) 
         <Descriptions.Item label="WiFi">
           {info.wifiSSID || '-'} ({info.wifiIP || '-'})
         </Descriptions.Item>
-      </Descriptions>
+      </AdaptiveDescriptions>
     </div>
   );
 };

@@ -322,7 +322,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
         message="鼠标左键点击/拖拽 = 触控与滑动 · 鼠标右键 = 返回 · 点击画布后支持键盘直接输入"
       />
 
-      <div className="pm-remote-stage" style={{ minHeight: 520 }}>
+      <div className="pm-remote-stage" style={{ minHeight: 'clamp(360px, 50dvh, 520px)' }}>
         {!running && !starting && (
           <div style={{ color: '#94a3b8', fontSize: 14 }}>点击「启动 60fps 实时投屏」开启 H.264 画面操控</div>
         )}
@@ -342,7 +342,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
           style={{
             display: running ? 'block' : 'none',
             maxWidth: '100%',
-            maxHeight: 720,
+            maxHeight: '62dvh',
             objectFit: 'contain',
             cursor: 'crosshair',
             outline: 'none',

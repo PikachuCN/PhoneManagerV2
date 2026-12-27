@@ -158,6 +158,7 @@ const ProxyEndpointsPage: React.FC = () => {
       title: '设备',
       dataIndex: 'deviceName',
       width: 210,
+      fixed: 'left',
       render: (_, r) => (
         <div>
           <Space size={6}>
@@ -166,9 +167,15 @@ const ProxyEndpointsPage: React.FC = () => {
               {r.deviceName || `设备 #${r.deviceId}`}
             </a>
           </Space>
-          <div style={{ fontSize: 12, color: '#64748b' }}>
-            {r.assetCode && <Tag color="geekblue">{r.assetCode}</Tag>}
-            {r.cellularReady ? <Tag color="cyan">4G就绪</Tag> : <Tag>无蜂窝</Tag>}
+          <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
+            <Space size={4} wrap>
+              {r.assetCode && <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>{r.assetCode}</Tag>}
+              {r.cellularReady ? (
+                <Tag color="cyan" style={{ marginInlineEnd: 0 }}>4G就绪</Tag>
+              ) : (
+                <Tag style={{ marginInlineEnd: 0 }}>无蜂窝</Tag>
+              )}
+            </Space>
           </div>
         </div>
       ),
@@ -179,7 +186,7 @@ const ProxyEndpointsPage: React.FC = () => {
       width: 145,
       render: (_, r) => (
         <Space size={4}>
-          <Tag color={r.listening ? 'green' : 'blue'} className="pm-mono" style={{ fontSize: 13 }}>
+          <Tag color={r.listening ? 'green' : 'blue'} className="pm-mono pm-nowrap-code" style={{ fontSize: 13 }}>
             :{r.port}
           </Tag>
           <Button
@@ -213,7 +220,7 @@ const ProxyEndpointsPage: React.FC = () => {
     {
       title: '出网策略',
       dataIndex: 'networkPolicy',
-      width: 145,
+      width: 155,
       render: (_, r) => (
         <Tag color={r.networkPolicy === 'cellular_strict' ? 'purple' : 'default'}>
           {r.networkPolicy || 'cellular_strict'}
@@ -242,13 +249,15 @@ const ProxyEndpointsPage: React.FC = () => {
     },
     {
       title: '最近实测出口 IP',
-      width: 170,
+      width: 185,
       render: (_, r) => (
         <div style={{ fontSize: 12 }}>
-          <div className="pm-mono">
-            {r.lastExitIp || '-'}
-            {r.lastLatencyMs ? <Tag color="blue" style={{ marginLeft: 4 }}>{r.lastLatencyMs}ms</Tag> : null}
-          </div>
+          <Space size={4} wrap>
+            <span className="pm-mono pm-nowrap-code">{r.lastExitIp || '-'}</span>
+            {r.lastLatencyMs ? (
+              <Tag color="blue" style={{ marginInlineEnd: 0 }}>{r.lastLatencyMs}ms</Tag>
+            ) : null}
+          </Space>
           <div style={{ color: '#94a3b8' }}>
             {r.lastExitLocation || formatRelativeTime(r.lastTestedAt)}
           </div>
@@ -323,17 +332,17 @@ const ProxyEndpointsPage: React.FC = () => {
     >
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={12} md={6}>
-          <ProCard bordered>
+          <ProCard bordered style={{ height: '100%' }}>
             <Statistic
               title="统一智能路由入口"
               value={`${host}:${unifiedPort}`}
               prefix={<GlobalOutlined style={{ color: '#1677ff' }} />}
-              valueStyle={{ fontSize: 18 }}
+              valueStyle={{ fontSize: 'clamp(14px, 1.3vw, 18px)', overflowWrap: 'anywhere' }}
             />
           </ProCard>
         </Col>
         <Col xs={12} md={6}>
-          <ProCard bordered>
+          <ProCard bordered style={{ height: '100%' }}>
             <Statistic
               title="4G 蜂窝就绪 / 在线设备"
               value={overview?.cellularReadyDevices ?? 0}
@@ -343,7 +352,7 @@ const ProxyEndpointsPage: React.FC = () => {
           </ProCard>
         </Col>
         <Col xs={12} md={6}>
-          <ProCard bordered>
+          <ProCard bordered style={{ height: '100%' }}>
             <Statistic
               title="活跃专属端口 / 活跃并发"
               value={overview?.dedicatedPortsActive ?? 0}
@@ -353,7 +362,7 @@ const ProxyEndpointsPage: React.FC = () => {
           </ProCard>
         </Col>
         <Col xs={12} md={6}>
-          <ProCard bordered>
+          <ProCard bordered style={{ height: '100%' }}>
             <Statistic
               title="累计代理总流量"
               value={formatBytes((overview?.totalTxBytes || 0) + (overview?.totalRxBytes || 0))}
@@ -366,6 +375,7 @@ const ProxyEndpointsPage: React.FC = () => {
         title="统一入口智能路由连接串生成器（适配指纹浏览器 / 爬虫脚本）"
         bordered
         style={{ marginBottom: 16 }}
+        headStyle={{ flexWrap: 'wrap', gap: 8 }}
         extra={
           <Tag color="blue" icon={<CheckCircleOutlined />}>
             端口池: {overview ? `${overview.portPoolMin}-${overview.portPoolMax}` : '10000-19999'}
@@ -445,14 +455,18 @@ const ProxyEndpointsPage: React.FC = () => {
             <Space direction="vertical" size={6} style={{ width: '100%' }}>
               <Space wrap>
                 <span>SOCKS5 连接串:</span>
-                <Typography.Text code>{socksUri}</Typography.Text>
+                <Typography.Text code style={{ wordBreak: 'break-all', overflowWrap: 'anywhere' }}>
+                  {socksUri}
+                </Typography.Text>
                 <Button size="small" type="primary" icon={<CopyOutlined />} onClick={() => copyText(socksUri)}>
                   复制连接串
                 </Button>
               </Space>
               <Space wrap>
                 <span>命令行验证:</span>
-                <Typography.Text code>{curlCmd}</Typography.Text>
+                <Typography.Text code style={{ wordBreak: 'break-all', overflowWrap: 'anywhere' }}>
+                  {curlCmd}
+                </Typography.Text>
                 <Button size="small" icon={<CopyOutlined />} onClick={() => copyText(curlCmd)}>
                   复制 curl
                 </Button>
@@ -467,7 +481,7 @@ const ProxyEndpointsPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="deviceId"
         search={false}
-        scroll={{ x: 1220 }}
+        scroll={{ x: 1340 }}
         toolBarRender={() => [
           access.canManageProxy && (
             <Button key="assign" type="primary" icon={<PlusOutlined />} onClick={() => setAssignOpen(true)}>
@@ -489,7 +503,7 @@ const ProxyEndpointsPage: React.FC = () => {
         onOpenChange={setAssignOpen}
         grid
         rowProps={{ gutter: 16 }}
-        width={640}
+        width="min(640px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         initialValues={{ networkPolicy: 'cellular_strict', enabled: true, authRequired: true }}
         onFinish={async (values) => {
@@ -528,7 +542,7 @@ const ProxyEndpointsPage: React.FC = () => {
         initialValues={editingPort || undefined}
         grid
         rowProps={{ gutter: 16 }}
-        width={620}
+        width="min(620px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           if (!editingPort) return false;

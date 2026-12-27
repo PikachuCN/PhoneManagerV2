@@ -47,6 +47,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
 import {
   getDeviceAppEvents,
   getDeviceApps,
@@ -284,9 +285,15 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
             label: '档案、合规与企业策略',
             children: (
               <Row gutter={[16, 16]}>
-                <Col xs={24} lg={16}>
+                <Col xs={24} xl={16}>
                   <ProCard title="设备硬件与网络档案" bordered style={{ marginBottom: 16 }}>
-                    <Descriptions column={{ xs: 1, sm: 2, md: 3 }} size="small" bordered>
+                    <AdaptiveDescriptions
+                      maxColumns={3}
+                      twoColMinWidth={520}
+                      threeColMinWidth={960}
+                      size="small"
+                      bordered
+                    >
                       <Descriptions.Item label="市场名称 / 型号">
                         {device?.marketName || `${device?.brand || ''} ${device?.model || ''}`.trim() || '-'}
                       </Descriptions.Item>
@@ -311,8 +318,8 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                         {device?.totalStorageGb ? `${device.totalStorageGb} GB` : '-'}
                       </Descriptions.Item>
                       <Descriptions.Item label="Agent 版本 / 升级通道">
-                        <Space size={6}>
-                          <span>v{device?.agentVersionName || '-'}</span>
+                        <Space size={6} wrap>
+                          <span style={{ whiteSpace: 'nowrap' }}>v{device?.agentVersionName || '-'}</span>
                           <Select
                             size="small"
                             style={{ width: 112 }}
@@ -337,11 +344,11 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                         {device?.wifiSsid || '-'} ({device?.localIp || '-'})
                       </Descriptions.Item>
                       <Descriptions.Item label="远程 WebADB / 无障碍">
-                        <Space size={4}>
-                          <Tag color={device?.adbdListening ? 'blue' : 'default'}>
+                        <Space size={4} wrap>
+                          <Tag color={device?.adbdListening ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
                             ADB:{device?.adbdPort || 5555}
                           </Tag>
-                          <Tag color={device?.accessibilityEnabled ? 'green' : 'warning'}>
+                          <Tag color={device?.accessibilityEnabled ? 'green' : 'warning'} style={{ marginInlineEnd: 0 }}>
                             无障碍:{device?.accessibilityEnabled ? '已启用' : '未启用'}
                           </Tag>
                         </Space>
@@ -357,7 +364,7 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                             ? `${device.latitude}, ${device.longitude}`
                             : '暂无定位记录')}
                       </Descriptions.Item>
-                    </Descriptions>
+                    </AdaptiveDescriptions>
                   </ProCard>
 
                   <ProCard
@@ -368,13 +375,20 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                       </Space>
                     }
                     bordered
+                    headStyle={{ flexWrap: 'wrap', gap: 8 }}
                     extra={
                       <Button size="small" onClick={() => sendCmd('refresh_ip', '刷新公网IP')}>
                         重新探测 IP
                       </Button>
                     }
                   >
-                    <Descriptions column={{ xs: 1, sm: 2, md: 3 }} size="small" bordered>
+                    <AdaptiveDescriptions
+                      maxColumns={3}
+                      twoColMinWidth={520}
+                      threeColMinWidth={960}
+                      size="small"
+                      bordered
+                    >
                       <Descriptions.Item label="公网出口 IP">
                         <span className="pm-mono">{device?.publicIp || '-'}</span>
                       </Descriptions.Item>
@@ -398,11 +412,11 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                           '未分配'
                         )}
                       </Descriptions.Item>
-                    </Descriptions>
+                    </AdaptiveDescriptions>
                   </ProCard>
                 </Col>
 
-                <Col xs={24} lg={8}>
+                <Col xs={24} xl={8}>
                   <ProCard
                     title={
                       <Space>
@@ -457,25 +471,49 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                       />
                     </div>
                     <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                        }}
+                      >
                         <span>Root 检测</span>
-                        <Tag color={device?.rootLikely ? 'red' : 'green'}>
+                        <Tag color={device?.rootLikely ? 'red' : 'green'} style={{ marginInlineEnd: 0 }}>
                           {device?.rootLikely ? '疑似已 Root' : '未 Root'}
                         </Tag>
                       </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                        }}
+                      >
                         <span>锁屏密码保护</span>
-                        <Tag color={device?.screenLockSecure ? 'green' : 'warning'}>
+                        <Tag color={device?.screenLockSecure ? 'green' : 'warning'} style={{ marginInlineEnd: 0 }}>
                           {device?.screenLockSecure ? '已开启' : '未开启/未知'}
                         </Tag>
                       </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                        }}
+                      >
                         <span>ADB / VPN 状态</span>
-                        <Space size={4}>
-                          <Tag color={device?.adbEnabled ? 'blue' : 'default'}>
+                        <Space size={4} wrap>
+                          <Tag color={device?.adbEnabled ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
                             ADB:{device?.adbEnabled ? '开' : '关'}
                           </Tag>
-                          <Tag color={device?.vpnActive ? 'orange' : 'default'}>
+                          <Tag color={device?.vpnActive ? 'orange' : 'default'} style={{ marginInlineEnd: 0 }}>
                             VPN:{device?.vpnActive ? '开' : '关'}
                           </Tag>
                         </Space>
@@ -484,13 +522,18 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                   </ProCard>
 
                   <ProCard
-                    title="企业模式策略面板 (Device Owner)"
+                    title={
+                      <span style={{ whiteSpace: 'normal', lineHeight: 1.4 }}>
+                        企业模式策略 (Device Owner)
+                      </span>
+                    }
                     bordered
+                    headStyle={{ flexWrap: 'wrap', gap: 8 }}
                     extra={
                       device?.isEnterpriseMode ? (
-                        <Tag color="purple">已激活</Tag>
+                        <Tag color="purple" style={{ marginInlineEnd: 0 }}>已激活</Tag>
                       ) : (
-                        <Tag color="default">未激活</Tag>
+                        <Tag color="default" style={{ marginInlineEnd: 0 }}>未激活</Tag>
                       )
                     }
                   >
@@ -512,7 +555,12 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                       ].map((item) => (
                         <div
                           key={item.key}
-                          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                          }}
                         >
                           <span>{item.label}</span>
                           <Switch
@@ -642,19 +690,22 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                       loading={appsLoading}
                       dataSource={apps}
                       size="small"
+                      scroll={{ x: 620 }}
                       pagination={{ pageSize: 15 }}
                       columns={[
-                        { title: '应用名', dataIndex: 'appName', width: 160 },
+                        { title: '应用名', dataIndex: 'appName', width: 160, ellipsis: true },
                         {
                           title: '包名',
                           dataIndex: 'packageName',
+                          width: 240,
+                          ellipsis: true,
                           render: (v) => (
                             <span className="pm-mono" style={{ fontSize: 12 }}>
                               {v}
                             </span>
                           ),
                         },
-                        { title: '版本', dataIndex: 'versionName', width: 110 },
+                        { title: '版本', dataIndex: 'versionName', width: 110, ellipsis: true },
                         {
                           title: '类型',
                           dataIndex: 'isSystem',
@@ -696,7 +747,7 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                                 </Tag>
                                 <b>{ev.appName || ev.packageName}</b>
                               </Space>
-                              <div className="pm-mono" style={{ color: '#64748b' }}>
+                              <div className="pm-mono" style={{ color: '#64748b', overflowWrap: 'anywhere' }}>
                                 {ev.packageName}
                               </div>
                               <div style={{ color: '#94a3b8' }}>
@@ -727,8 +778,9 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
               <ProCard
                 title="Agent 客户端实时上报日志（当前页每 5 秒自动刷新）"
                 bordered
+                headStyle={{ flexWrap: 'wrap', gap: 8 }}
                 extra={
-                  <Space>
+                  <Space wrap>
                     <Select
                       size="small"
                       style={{ width: 115 }}
@@ -814,8 +866,10 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                         style={{ marginTop: 12 }}
                         message="新密钥（仅展示一次，请妥善保存）"
                         description={
-                          <Space>
-                            <Typography.Text code>{newSecret}</Typography.Text>
+                          <Space wrap>
+                            <Typography.Text code style={{ wordBreak: 'break-all' }}>
+                              {newSecret}
+                            </Typography.Text>
                             <Button size="small" onClick={() => copyText(newSecret)}>
                               复制
                             </Button>

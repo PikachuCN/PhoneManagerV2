@@ -16,7 +16,7 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { Badge, Button, Popconfirm, Tabs, Tag, message } from 'antd';
+import { Badge, Button, Popconfirm, Tabs, Tag, Tooltip, message } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
@@ -61,7 +61,7 @@ const AlertsPage: React.FC = () => {
 
   const ruleColumns: ProColumns<API.AlertRule>[] = [
     { title: '规则名称', dataIndex: 'name', width: 170 },
-    { title: '告警类型', dataIndex: 'ruleType', width: 165, render: (v) => <Tag color="orange">{String(v)}</Tag> },
+    { title: '告警类型', dataIndex: 'ruleType', width: 165, render: (_, r) => <Tag color="orange">{r.ruleType}</Tag> },
     {
       title: '状态',
       dataIndex: 'enabled',
@@ -74,13 +74,14 @@ const AlertsPage: React.FC = () => {
       title: '推送通道',
       dataIndex: 'channel',
       width: 105,
-      render: (v) => <Tag color="blue">{String(v)}</Tag>,
+      render: (_, r) => <Tag color="blue">{r.channel}</Tag>,
     },
-    { title: 'Webhook URL', dataIndex: 'webhookUrl', ellipsis: true },
+    { title: 'Webhook URL', dataIndex: 'webhookUrl', width: 220, ellipsis: true },
     {
       title: '操作',
       valueType: 'option',
-      width: 210,
+      width: 248,
+      fixed: 'right',
       render: (_, r) => [
         <Button
           key="test"
@@ -136,17 +137,21 @@ const AlertsPage: React.FC = () => {
         </>
       ),
     },
-    { title: '设备', dataIndex: 'deviceName', width: 150 },
-    { title: '告警内容', dataIndex: 'message' },
+    { title: '设备', dataIndex: 'deviceName', width: 150, ellipsis: true },
+    { title: '告警内容', dataIndex: 'message', width: 260, ellipsis: true },
     {
       title: '通知状态',
       dataIndex: 'notifyStatus',
-      width: 105,
+      width: 130,
       render: (_, r) =>
         r.notifyStatus === 'sent' ? (
           <Tag color="green">已推送</Tag>
         ) : r.notifyStatus === 'failed' ? (
-          <Tag color="red">{r.notifyError || '推送失败'}</Tag>
+          <Tooltip title={r.notifyError || '推送失败'}>
+            <Tag color="red" className="pm-tag-ellipsis" style={{ maxWidth: 96 }}>
+              {r.notifyError || '推送失败'}
+            </Tag>
+          </Tooltip>
         ) : (
           <Tag>{r.notifyStatus || '仅记录'}</Tag>
         ),
@@ -154,6 +159,7 @@ const AlertsPage: React.FC = () => {
     {
       title: '确认状态',
       width: 110,
+      fixed: 'right',
       render: (_, r) =>
         r.acknowledged ? (
           <Tag color="default">已确认</Tag>
@@ -187,6 +193,7 @@ const AlertsPage: React.FC = () => {
                 actionRef={ruleActionRef}
                 rowKey="id"
                 search={false}
+                scroll={{ x: 1200 }}
                 toolBarRender={() => [
                   <Button
                     key="add"
@@ -217,6 +224,7 @@ const AlertsPage: React.FC = () => {
                 actionRef={histActionRef}
                 rowKey="id"
                 search={false}
+                scroll={{ x: 1040 }}
                 request={async (params) => {
                   const res = await listAlertHistory({ page: params.current || 1, pageSize: params.pageSize || 20 });
                   const items = Array.isArray(res) ? res : res?.list || [];
@@ -238,7 +246,7 @@ const AlertsPage: React.FC = () => {
         initialValues={editing || { enabled: true, threshold: 15, cooldownMinutes: 30, channel: 'wecom', groupId: 0 }}
         grid
         rowProps={{ gutter: 16 }}
-        width={680}
+        width="min(680px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           if (editing) {

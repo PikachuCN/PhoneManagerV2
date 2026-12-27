@@ -120,19 +120,19 @@ const McmsIntegrationPage: React.FC = () => {
       title: '触发方式',
       dataIndex: 'triggerType',
       width: 105,
-      render: (v) => <Tag>{v === 'manual' ? '手动触发' : '定时同步'}</Tag>,
+      render: (_, r) => <Tag>{r.triggerType === 'manual' ? '手动触发' : '定时同步'}</Tag>,
     },
     {
       title: '状态',
       dataIndex: 'status',
       width: 90,
-      render: (v) =>
-        v === 'success' ? (
+      render: (_, r) =>
+        r.status === 'success' ? (
           <Tag color="green">成功</Tag>
-        ) : v === 'partial' ? (
+        ) : r.status === 'partial' ? (
           <Tag color="orange">部分成功</Tag>
         ) : (
-          <Tag color="red">{String(v || '失败')}</Tag>
+          <Tag color="red">{r.status || '失败'}</Tag>
         ),
     },
     { title: '远端总数', dataIndex: 'totalRemote', width: 90 },
@@ -141,7 +141,7 @@ const McmsIntegrationPage: React.FC = () => {
     { title: '回补', dataIndex: 'pushedBackCount', width: 75 },
     { title: '未匹配', dataIndex: 'unmatchedCount', width: 80 },
     { title: '耗时 (ms)', dataIndex: 'durationMs', width: 90 },
-    { title: '摘要', dataIndex: 'summary', ellipsis: true },
+    { title: '摘要', dataIndex: 'summary', width: 220, ellipsis: true },
     { title: '同步时间', dataIndex: 'createdAt', width: 165, render: (_, r) => formatTime(r.createdAt) },
   ];
 
@@ -160,8 +160,9 @@ const McmsIntegrationPage: React.FC = () => {
         bordered
         loading={loading}
         style={{ marginBottom: 16 }}
+        headStyle={{ flexWrap: 'wrap', gap: 8 }}
         extra={
-          <Space>
+          <Space wrap>
             <Button icon={<ApiOutlined />} loading={testing} onClick={handleTest}>
               测试连通性
             </Button>
@@ -180,7 +181,7 @@ const McmsIntegrationPage: React.FC = () => {
 
         <Form form={form} layout="vertical" onFinish={handleSave}>
           <Row gutter={16}>
-            <Col xs={24} md={10}>
+            <Col xs={24} md={16}>
               <Form.Item
                 name="baseUrl"
                 label="MCMS V5 服务基础地址 (Base URL)"
@@ -189,22 +190,22 @@ const McmsIntegrationPage: React.FC = () => {
                 <Input placeholder="https://mcms.yourcompany.com" />
               </Form.Item>
             </Col>
-            <Col xs={24} md={5}>
+            <Col xs={24} md={8}>
               <Form.Item name="syncIntervalMinutes" label="自动同步周期 (分钟)">
                 <InputNumber min={5} max={1440} style={{ width: '100%' }} />
               </Form.Item>
             </Col>
-            <Col xs={8} md={3}>
+            <Col xs={24} sm={8}>
               <Form.Item name="enabled" label="启用自动同步" valuePropName="checked">
                 <Switch checkedChildren="开" unCheckedChildren="关" />
               </Form.Item>
             </Col>
-            <Col xs={8} md={3}>
+            <Col xs={24} sm={8}>
               <Form.Item name="autoBindAssetCode" label="自动回填资产号" valuePropName="checked">
                 <Switch checkedChildren="开" unCheckedChildren="关" />
               </Form.Item>
             </Col>
-            <Col xs={8} md={3}>
+            <Col xs={24} sm={8}>
               <Form.Item name="pushBackHardware" label="硬件回补 MCMS" valuePropName="checked">
                 <Switch checkedChildren="开" unCheckedChildren="关" />
               </Form.Item>
@@ -244,7 +245,7 @@ const McmsIntegrationPage: React.FC = () => {
         actionRef={logActionRef}
         rowKey="id"
         search={false}
-        scroll={{ x: 1080 }}
+        scroll={{ x: 1160 }}
         request={async (params) => {
           const res = await listMcmsSyncLogs({ page: params.current || 1, pageSize: params.pageSize || 15 });
           const items = Array.isArray(res) ? res : res?.list || [];

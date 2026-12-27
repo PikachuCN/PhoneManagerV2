@@ -16,7 +16,7 @@ import {
   ProTable,
 } from '@ant-design/pro-components';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { Alert, Button, Modal, Popconfirm, Space, Tabs, Tag, Typography, message } from 'antd';
+import { Alert, Button, Modal, Popconfirm, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   createOpenApiKey,
@@ -65,10 +65,12 @@ const OpenApiPage: React.FC = () => {
     {
       title: 'AccessKey ID',
       dataIndex: 'accessKeyId',
-      width: 245,
+      width: 260,
       render: (_, r) => (
         <Space size={4}>
-          <Typography.Text code>{r.accessKeyId}</Typography.Text>
+          <Typography.Text code className="pm-nowrap-code">
+            {r.accessKeyId}
+          </Typography.Text>
           <Button type="link" size="small" icon={<CopyOutlined />} onClick={() => copyText(r.accessKeyId)} />
         </Space>
       ),
@@ -82,6 +84,7 @@ const OpenApiPage: React.FC = () => {
     {
       title: '授权范围',
       dataIndex: 'permissionList',
+      width: 240,
       render: (_, r) => (
         <Space size={4} wrap>
           {(r.permissionList || []).map((p) => (
@@ -93,12 +96,13 @@ const OpenApiPage: React.FC = () => {
       ),
     },
     { title: '调用次数', dataIndex: 'callCount', width: 90 },
-    { title: '最近来源 IP', dataIndex: 'lastUsedIp', width: 130, render: (v) => v || '-' },
+    { title: '最近来源 IP', dataIndex: 'lastUsedIp', width: 130, render: (_, r) => r.lastUsedIp || '-' },
     { title: '最近调用', dataIndex: 'lastUsedAt', width: 160, render: (_, r) => formatTime(r.lastUsedAt) },
     {
       title: '操作',
       valueType: 'option',
-      width: 205,
+      width: 275,
+      fixed: 'right',
       render: (_, r) => [
         <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
           编辑
@@ -135,9 +139,53 @@ const OpenApiPage: React.FC = () => {
 
   const logColumns: ProColumns<API.OpenApiLog>[] = [
     { title: '时间', dataIndex: 'createdAt', width: 170, render: (_, r) => formatTime(r.createdAt) },
-    { title: 'AccessKey', dataIndex: 'accessKeyId', width: 210, render: (v) => <span className="pm-mono">{String(v)}</span> },
-    { title: '方法', dataIndex: 'method', width: 80, render: (v) => <Tag color="blue">{String(v)}</Tag> },
-    { title: '接口路径', dataIndex: 'endpoint', render: (v) => <span className="pm-mono">{String(v)}</span> },
+    {
+      title: 'AccessKey',
+      dataIndex: 'accessKeyId',
+      width: 220,
+      ellipsis: true,
+      render: (_, r) => (
+        <Tooltip title={r.accessKeyId || ''}>
+          <span
+            className="pm-mono pm-nowrap-code"
+            style={{
+              display: 'inline-block',
+              maxWidth: '100%',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              verticalAlign: 'bottom',
+            }}
+          >
+            {r.accessKeyId || '-'}
+          </span>
+        </Tooltip>
+      ),
+    },
+    { title: '方法', dataIndex: 'method', width: 80, render: (_, r) => <Tag color="blue">{r.method || '-'}</Tag> },
+    {
+      title: '接口路径',
+      dataIndex: 'endpoint',
+      width: 240,
+      ellipsis: true,
+      render: (_, r) => (
+        <Tooltip title={r.endpoint || ''}>
+          <span
+            className="pm-mono"
+            style={{
+              display: 'inline-block',
+              maxWidth: '100%',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              verticalAlign: 'bottom',
+            }}
+          >
+            {r.endpoint || '-'}
+          </span>
+        </Tooltip>
+      ),
+    },
     {
       title: '状态码',
       dataIndex: 'statusCode',
@@ -164,6 +212,7 @@ const OpenApiPage: React.FC = () => {
                 actionRef={keyActionRef}
                 rowKey="id"
                 search={false}
+                scroll={{ x: 1440 }}
                 toolBarRender={() => [
                   <Button
                     key="add"
@@ -193,6 +242,7 @@ const OpenApiPage: React.FC = () => {
               <ProTable<API.OpenApiLog>
                 rowKey="id"
                 search={false}
+                scroll={{ x: 1060 }}
                 request={async (params) => {
                   const res = await listOpenApiLogs({ page: params.current || 1, pageSize: params.pageSize || 20 });
                   const items = Array.isArray(res) ? res : res?.list || [];
@@ -221,7 +271,7 @@ const OpenApiPage: React.FC = () => {
               }
             : { enabled: true, permissions: permDefs.map((p) => p.code) }
         }
-        width={600}
+        width="min(600px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           if (editing) {
@@ -258,6 +308,7 @@ const OpenApiPage: React.FC = () => {
           </Space>
         }
         open={!!revealPair}
+        width="min(560px, 94vw)"
         onOk={() => setRevealPair(null)}
         onCancel={() => setRevealPair(null)}
         cancelButtonProps={{ style: { display: 'none' } }}
@@ -273,8 +324,10 @@ const OpenApiPage: React.FC = () => {
         <Space direction="vertical" style={{ width: '100%' }} size={12}>
           <div>
             <div style={{ fontSize: 12, color: '#64748b' }}>X-Access-Key</div>
-            <Space>
-              <Typography.Text code>{revealPair?.accessKey}</Typography.Text>
+            <Space wrap>
+              <Typography.Text code style={{ wordBreak: 'break-all' }}>
+                {revealPair?.accessKey}
+              </Typography.Text>
               <Button size="small" onClick={() => revealPair?.accessKey && copyText(revealPair.accessKey)}>
                 复制
               </Button>
@@ -282,8 +335,10 @@ const OpenApiPage: React.FC = () => {
           </div>
           <div>
             <div style={{ fontSize: 12, color: '#64748b' }}>X-Secret-Key</div>
-            <Space>
-              <Typography.Text code>{revealPair?.secretKey}</Typography.Text>
+            <Space wrap>
+              <Typography.Text code style={{ wordBreak: 'break-all' }}>
+                {revealPair?.secretKey}
+              </Typography.Text>
               <Button
                 size="small"
                 type="primary"

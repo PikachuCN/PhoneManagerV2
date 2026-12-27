@@ -20,6 +20,7 @@ import {
   Popconfirm,
   Row,
   Space,
+  Typography,
   Upload,
   message,
 } from 'antd';
@@ -104,9 +105,10 @@ const WallpapersPage: React.FC = () => {
       ) : (
         <Row gutter={[16, 16]}>
           {items.map((wp) => (
-            <Col key={wp.id} xs={24} sm={12} md={8} lg={6}>
+            <Col key={wp.id} xs={24} sm={12} md={8} xl={6}>
               <Card
                 hoverable
+                style={{ height: '100%' }}
                 cover={
                   <div
                     style={{
@@ -151,11 +153,23 @@ const WallpapersPage: React.FC = () => {
                 ]}
               >
                 <Card.Meta
-                  title={wp.name}
+                  title={
+                    <Typography.Text
+                      strong
+                      ellipsis={{ tooltip: wp.name }}
+                      style={{ display: 'block', width: '100%' }}
+                    >
+                      {wp.name}
+                    </Typography.Text>
+                  }
                   description={
-                    <div style={{ fontSize: 12 }}>
+                    <Typography.Text
+                      type="secondary"
+                      ellipsis
+                      style={{ display: 'block', fontSize: 12 }}
+                    >
                       {formatBytes(wp.fileSize)} · {formatTime(wp.createdAt, 'MM-DD HH:mm')}
-                    </div>
+                    </Typography.Text>
                   }
                 />
               </Card>
@@ -170,6 +184,7 @@ const WallpapersPage: React.FC = () => {
         onCancel={() => setUploadOpen(false)}
         onOk={handleUpload}
         confirmLoading={uploading}
+        width="min(520px, 94vw)"
         destroyOnClose
       >
         <Space direction="vertical" style={{ width: '100%', marginTop: 8 }} size={12}>
@@ -200,7 +215,7 @@ const WallpapersPage: React.FC = () => {
         title={`批量下发壁纸 — ${dispatchTarget?.name || ''}`}
         open={!!dispatchTarget}
         onOpenChange={(o) => !o && setDispatchTarget(null)}
-        width={520}
+        width="min(520px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         initialValues={{ target: 'both' }}
         onFinish={async (values) => {

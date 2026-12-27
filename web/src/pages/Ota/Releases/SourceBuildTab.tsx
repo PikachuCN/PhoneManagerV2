@@ -36,7 +36,6 @@ import {
   Button,
   Checkbox,
   Col,
-  Descriptions,
   Divider,
   Drawer,
   Form,
@@ -54,6 +53,7 @@ import {
   message,
 } from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
 import {
   cancelSourceBuildTask,
   generateKeystore,
@@ -341,7 +341,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
       title: '任务 ID',
       dataIndex: 'id',
       width: 78,
-      render: (_, r) => <b className="pm-mono">#{r.id}</b>,
+      render: (_, r) => <b className="pm-mono pm-nowrap-code">#{r.id}</b>,
     },
     {
       title: '触发方式',
@@ -382,7 +382,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
               {r.branch || 'main'}
             </Tag>
             {r.commitSha && (
-              <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
+              <Typography.Text code className="pm-mono pm-nowrap-code" style={{ fontSize: 11 }}>
                 {r.commitSha.slice(0, 7)}
               </Typography.Text>
             )}
@@ -410,10 +410,14 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
       render: (_, r) =>
         r.versionName ? (
           <Space size={4} wrap>
-            <b className="pm-mono" style={{ fontSize: 12 }}>
+            <b className="pm-mono pm-nowrap-code" style={{ fontSize: 12 }}>
               v{r.versionName}
             </b>
-            {r.versionCode ? <Tag className="pm-mono">({r.versionCode})</Tag> : null}
+            {r.versionCode ? (
+              <Tag className="pm-mono pm-nowrap-code" style={{ marginInlineEnd: 0 }}>
+                ({r.versionCode})
+              </Tag>
+            ) : null}
           </Space>
         ) : (
           '-'
@@ -484,7 +488,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
     {
       title: '创建时间',
       dataIndex: 'createdAt',
-      width: 155,
+      width: 165,
       render: (_, r) => formatTime(r.createdAt),
     },
     {
@@ -541,6 +545,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
         bordered
         loading={envLoading && !envStatus}
         style={{ marginBottom: 16 }}
+        headStyle={{ flexWrap: 'wrap', gap: 8 }}
         title={
           <Space size={8} wrap>
             <SafetyCertificateOutlined style={{ color: '#1677ff', fontSize: 16 }} />
@@ -640,6 +645,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
           background: 'linear-gradient(90deg, #faf5ff 0%, #eff6ff 100%)',
           borderColor: '#d8b4fe',
         }}
+        headStyle={{ flexWrap: 'wrap', gap: 8 }}
         title={
           <Space wrap size={8}>
             <ThunderboltOutlined style={{ color: '#7c3aed', fontSize: 17 }} />
@@ -743,7 +749,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
         actionRef={tableActionRef}
         rowKey="id"
         search={false}
-        scroll={{ x: 1360 }}
+        scroll={{ x: 1560 }}
         request={async (params) => {
           const res = await listSourceBuildTasks({
             page: params.current || 1,
@@ -766,7 +772,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
         initialValues={sbCfg}
         grid
         rowProps={{ gutter: 16 }}
-        width={720}
+        width="min(720px, 92vw)"
         drawerProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           const saved = await updateSourceBuildConfig(values);
@@ -871,7 +877,9 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
             message={
               <Space wrap>
                 <span>Webhook Payload URL:</span>
-                <Typography.Text code>{webhookUrl}</Typography.Text>
+                <Typography.Text code style={{ wordBreak: 'break-all', overflowWrap: 'anywhere' }}>
+                  {webhookUrl}
+                </Typography.Text>
                 <Button
                   size="small"
                   icon={<CopyOutlined />}
@@ -912,7 +920,7 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
         open={ksModalOpen}
         onCancel={() => setKsModalOpen(false)}
         footer={null}
-        width={680}
+        width="min(680px, 94vw)"
         destroyOnClose
       >
         <Alert
@@ -927,35 +935,51 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
         />
 
         {keystore?.configured && (
-          <Descriptions bordered size="small" column={2} style={{ marginBottom: 16 }}>
-            <Descriptions.Item label="密钥别名 (Alias)">
+          <AdaptiveDescriptions
+            maxColumns={2}
+            twoColMinWidth={480}
+            size="small"
+            bordered
+            style={{ marginBottom: 16 }}
+          >
+            <AdaptiveDescriptions.Item label="密钥别名 (Alias)">
               <Typography.Text code>{keystore.alias || '-'}</Typography.Text>
-            </Descriptions.Item>
-            <Descriptions.Item label="文件体积 / 更新时间">
+            </AdaptiveDescriptions.Item>
+            <AdaptiveDescriptions.Item label="文件体积 / 更新时间">
               {formatBytes(keystore.fileSize)} · {formatTime(keystore.updatedAt)}
-            </Descriptions.Item>
+            </AdaptiveDescriptions.Item>
             {keystore.subject && (
-              <Descriptions.Item label="证书主体 (Subject)" span={2}>
-                <Typography.Text style={{ fontSize: 12 }}>{keystore.subject}</Typography.Text>
-              </Descriptions.Item>
+              <AdaptiveDescriptions.Item label="证书主体 (Subject)" span={2}>
+                <Typography.Text style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
+                  {keystore.subject}
+                </Typography.Text>
+              </AdaptiveDescriptions.Item>
             )}
-            <Descriptions.Item label="企业扫码 SIGNATURE_CHECKSUM" span={2}>
+            <AdaptiveDescriptions.Item label="企业扫码 SIGNATURE_CHECKSUM" span={2}>
               {keystore.signatureChecksum ? (
-                <Typography.Text copyable code>
+                <Typography.Text
+                  copyable
+                  code
+                  style={{ wordBreak: 'break-all', overflowWrap: 'anywhere' }}
+                >
                   {keystore.signatureChecksum}
                 </Typography.Text>
               ) : (
                 '-'
               )}
-            </Descriptions.Item>
+            </AdaptiveDescriptions.Item>
             {keystore.certSha256Hex && (
-              <Descriptions.Item label="证书 SHA-256" span={2}>
-                <Typography.Text copyable code style={{ fontSize: 11 }}>
+              <AdaptiveDescriptions.Item label="证书 SHA-256" span={2}>
+                <Typography.Text
+                  copyable
+                  code
+                  style={{ fontSize: 11, wordBreak: 'break-all', overflowWrap: 'anywhere' }}
+                >
                   {keystore.certSha256Hex}
                 </Typography.Text>
-              </Descriptions.Item>
+              </AdaptiveDescriptions.Item>
             )}
-          </Descriptions>
+          </AdaptiveDescriptions>
         )}
 
         <Tabs
@@ -1130,10 +1154,10 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
         }
         open={logTaskId !== null}
         onClose={() => setLogTaskId(null)}
-        width={840}
+        width="min(840px, 92vw)"
         destroyOnClose
         extra={
-          <Space>
+          <Space wrap>
             {logTask?.cloudRunUrl && (
               <Button size="small" icon={<LinkOutlined />} href={logTask.cloudRunUrl} target="_blank">
                 打开 GitHub Run
@@ -1156,28 +1180,35 @@ const SourceBuildTab: React.FC<Props> = ({ onReleaseCreated }) => {
         }
       >
         {logTask && (
-          <Descriptions size="small" bordered column={3} style={{ marginBottom: 12 }}>
-            <Descriptions.Item label="引擎">
+          <AdaptiveDescriptions
+            maxColumns={3}
+            twoColMinWidth={480}
+            threeColMinWidth={760}
+            size="small"
+            bordered
+            style={{ marginBottom: 12 }}
+          >
+            <AdaptiveDescriptions.Item label="引擎">
               {logTask.engine === 'github_actions' ? 'GitHub Actions 云编' : '本地 / Builder 直编'}
-            </Descriptions.Item>
-            <Descriptions.Item label="分支 / Commit">
+            </AdaptiveDescriptions.Item>
+            <AdaptiveDescriptions.Item label="分支 / Commit">
               {logTask.branch || 'main'} @{' '}
               <span className="pm-mono">{logTask.commitSha?.slice(0, 7) || '-'}</span>
-            </Descriptions.Item>
-            <Descriptions.Item label="产出版本">
+            </AdaptiveDescriptions.Item>
+            <AdaptiveDescriptions.Item label="产出版本">
               {logTask.versionName ? `v${logTask.versionName} (${logTask.versionCode})` : '-'}
-            </Descriptions.Item>
-            <Descriptions.Item label="当前阶段" span={2}>
+            </AdaptiveDescriptions.Item>
+            <AdaptiveDescriptions.Item label="当前阶段" span={2}>
               {logTask.errorMessage || logTask.stageMessage || '-'}
-            </Descriptions.Item>
-            <Descriptions.Item label="耗时">{formatDuration(logTask.durationMs)}</Descriptions.Item>
-          </Descriptions>
+            </AdaptiveDescriptions.Item>
+            <AdaptiveDescriptions.Item label="耗时">{formatDuration(logTask.durationMs)}</AdaptiveDescriptions.Item>
+          </AdaptiveDescriptions>
         )}
 
         <div
           ref={logContainerRef}
           className="pm-terminal"
-          style={{ height: 'calc(100vh - 230px)', fontSize: 12 }}
+          style={{ height: 'calc(100dvh - 240px)', fontSize: 12 }}
         >
           {logTask?.logText || (logLoading ? '正在加载编译日志...' : '等待构建进程输出日志...')}
         </div>

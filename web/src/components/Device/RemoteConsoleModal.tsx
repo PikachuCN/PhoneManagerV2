@@ -59,10 +59,10 @@ const RemoteConsoleModal: React.FC<RemoteConsoleModalProps> = ({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
-            paddingRight: 28,
+            paddingRight: 32,
           }}
         >
-          <div>
+          <div style={{ minWidth: 0, flex: '1 1 280px' }}>
             <Space size={8} wrap>
               <Badge status={device?.isOnline ? 'success' : 'error'} />
               <span style={{ fontWeight: 600, fontSize: 16 }}>
@@ -79,12 +79,12 @@ const RemoteConsoleModal: React.FC<RemoteConsoleModalProps> = ({
                 </Tag>
               )}
             </Space>
-            <div style={{ fontSize: 12, fontWeight: 400, color: '#64748b', marginTop: 2 }}>
+            <div style={{ fontSize: 12, fontWeight: 400, color: '#64748b', marginTop: 2, overflowWrap: 'break-word' }}>
               已防误触锁定遮罩 · 关闭弹窗将自动断开 WebADB / 无障碍会话释放手机截屏开销
             </div>
           </div>
 
-          <Space size={6} wrap>
+          <Space size={6} wrap style={{ maxWidth: '100%' }}>
             {onOpenDetail && deviceId != null && (
               <Button
                 size="small"

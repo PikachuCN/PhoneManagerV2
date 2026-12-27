@@ -170,16 +170,17 @@ const DeviceMapPage: React.FC = () => {
         <Col xs={24} lg={15}>
           <ProCard
             title={
-              <Space>
+              <Space size={6} style={{ minWidth: 0 }}>
                 <CompassOutlined style={{ color: '#1677ff' }} />
                 <span>设备空间分布视图（已定位 {locatedDevices.length} / {devices.length} 台）</span>
               </Space>
             }
             bordered
+            headStyle={{ flexWrap: 'wrap', gap: 8 }}
             extra={
-              <Space.Compact size="small">
+              <Space.Compact size="small" style={{ maxWidth: '100%' }}>
                 <Input
-                  style={{ width: 200 }}
+                  style={{ width: 168 }}
                   placeholder="可选：高德 Web JS Key"
                   value={amapKey}
                   onChange={(e) => setAmapKey(e.target.value)}
@@ -191,7 +192,10 @@ const DeviceMapPage: React.FC = () => {
             }
           >
             {amapLoaded ? (
-              <div ref={mapContainerRef} style={{ width: '100%', height: 540, borderRadius: 8 }} />
+              <div
+                ref={mapContainerRef}
+                style={{ width: '100%', height: 'clamp(380px, 56dvh, 540px)', borderRadius: 8 }}
+              />
             ) : (
               <div>
                 <Alert
@@ -203,7 +207,7 @@ const DeviceMapPage: React.FC = () => {
                 <div
                   style={{
                     position: 'relative',
-                    height: 480,
+                    height: 'clamp(380px, 56dvh, 540px)',
                     borderRadius: 10,
                     background: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
                     overflow: 'hidden',
@@ -299,7 +303,7 @@ const DeviceMapPage: React.FC = () => {
           <ProCard title="逆地理编码地址卡片列表" bordered>
             <List
               loading={loading}
-              style={{ maxHeight: 560, overflow: 'auto' }}
+              style={{ maxHeight: 'clamp(380px, 56dvh, 540px)', overflow: 'auto' }}
               dataSource={devices}
               locale={{ emptyText: <Empty description="暂无定位记录" /> }}
               renderItem={(d) => (
@@ -334,14 +338,14 @@ const DeviceMapPage: React.FC = () => {
                 >
                   <List.Item.Meta
                     title={
-                      <Space size={6}>
+                      <Space size={6} wrap>
                         <Badge status={d.isOnline ? 'success' : 'default'} />
                         <span>{d.name}</span>
-                        {d.groupName && <Tag color="blue">{d.groupName}</Tag>}
+                        {d.groupName && <Tag color="blue" style={{ marginInlineEnd: 0 }}>{d.groupName}</Tag>}
                       </Space>
                     }
                     description={
-                      <div style={{ fontSize: 12 }}>
+                      <div style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
                         <div>
                           <EnvironmentOutlined style={{ marginRight: 4, color: '#ef4444' }} />
                           {d.locationAddress || (d.latitude ? `${d.latitude.toFixed(5)}, ${d.longitude?.toFixed(5)}` : '未上报坐标')}

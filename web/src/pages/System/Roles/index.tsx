@@ -125,7 +125,7 @@ const RolesPage: React.FC = () => {
 
   const columns: ProColumns<API.SysRole>[] = [
     { title: '角色名称', dataIndex: 'name', width: 160 },
-    { title: '角色编码', dataIndex: 'code', width: 140, render: (v) => <Tag className="pm-mono">{String(v)}</Tag> },
+    { title: '角色编码', dataIndex: 'code', width: 140, render: (_, r) => <Tag className="pm-mono">{r.code}</Tag> },
     {
       title: '数据范围 (行级隔离)',
       dataIndex: 'dataScope',
@@ -142,11 +142,12 @@ const RolesPage: React.FC = () => {
       width: 130,
       render: (_, r) => <Tag color="blue">{(r.permissionCodes || []).length} 项权限</Tag>,
     },
-    { title: '说明', dataIndex: 'description', ellipsis: true },
+    { title: '说明', dataIndex: 'description', width: 220, ellipsis: true },
     {
       title: '操作',
       valueType: 'option',
-      width: 150,
+      width: 205,
+      fixed: 'right',
       render: (_, r) => [
         <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
           配置权限
@@ -179,6 +180,7 @@ const RolesPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         search={false}
+        scroll={{ x: 1060 }}
         toolBarRender={() => [
           <Button key="add" type="primary" icon={<PlusOutlined />} onClick={openCreate}>
             新建自定义角色
@@ -198,17 +200,17 @@ const RolesPage: React.FC = () => {
         onCancel={() => setModalOpen(false)}
         onOk={handleSave}
         confirmLoading={saving}
-        width={760}
+        width="min(760px, 94vw)"
         destroyOnClose
       >
         <Form form={form} layout="vertical" style={{ marginTop: 8 }}>
           <Row gutter={16}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="name" label="角色名称" rules={[{ required: true }]}>
                 <Input placeholder="例如：直播组运营专员" />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="code" label="角色编码" rules={[{ required: true }]}>
                 <Input placeholder="例如：live_operator" disabled={editing?.isSystem} />
               </Form.Item>
@@ -218,7 +220,7 @@ const RolesPage: React.FC = () => {
                 <Input placeholder="该角色适用的岗位职责说明" />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="dataScope" label="设备数据访问范围 (DataScope)">
                 <Radio.Group>
                   <Radio value="all">全部设备</Radio>
@@ -226,7 +228,7 @@ const RolesPage: React.FC = () => {
                 </Radio.Group>
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item noStyle shouldUpdate={(p, c) => p.dataScope !== c.dataScope}>
                 {({ getFieldValue }) =>
                   getFieldValue('dataScope') === 'custom_groups' ? (

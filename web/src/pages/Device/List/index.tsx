@@ -320,8 +320,14 @@ const DeviceListPage: React.FC = () => {
       search: false,
       render: (_, r) => (
         <Space size={4} wrap>
-          <Tag color={r.adbdListening ? 'blue' : 'default'}>ADB:{r.adbdPort || 5555}</Tag>
-          {r.accessibilityEnabled && <Tag color="green">无障碍</Tag>}
+          <Tag color={r.adbdListening ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
+            ADB:{r.adbdPort || 5555}
+          </Tag>
+          {r.accessibilityEnabled && (
+            <Tag color="green" style={{ marginInlineEnd: 0 }}>
+              无障碍
+            </Tag>
+          )}
         </Space>
       ),
     },
@@ -339,7 +345,7 @@ const DeviceListPage: React.FC = () => {
     {
       title: '操作',
       valueType: 'option',
-      width: 190,
+      width: 220,
       fixed: 'right',
       render: (_, r) => [
         <Button
@@ -435,7 +441,7 @@ const DeviceListPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         size="middle"
-        scroll={{ x: 1360 }}
+        scroll={{ x: 1490 }}
         search={{ labelWidth: 'auto', defaultCollapsed: false }}
         rowSelection={{
           selectedRowKeys,
@@ -521,7 +527,7 @@ const DeviceListPage: React.FC = () => {
         initialValues={editingDevice || undefined}
         grid
         rowProps={{ gutter: 16 }}
-        width={680}
+        width="min(680px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           if (!editingDevice) return false;
@@ -619,7 +625,7 @@ const DeviceListPage: React.FC = () => {
         open={mergeOpen}
         onCancel={() => setMergeOpen(false)}
         footer={null}
-        width={760}
+        width="min(760px, 94vw)"
         destroyOnClose
       >
         {duplicates.map((grp, idx) => (
@@ -637,11 +643,13 @@ const DeviceListPage: React.FC = () => {
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 8,
                       padding: '6px 0',
                       borderBottom: '1px dashed #e2e8f0',
                     }}
                   >
-                    <Space>
+                    <Space wrap>
                       <Badge status={dev.isOnline ? 'success' : 'default'} />
                       <b>
                         #{dev.id} {dev.name}

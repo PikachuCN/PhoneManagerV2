@@ -61,7 +61,8 @@ const ProxyAccountsPage: React.FC = () => {
       title: '账号用户名',
       dataIndex: 'username',
       width: 150,
-      render: (v) => <b className="pm-mono">{String(v)}</b>,
+      fixed: 'left',
+      render: (v) => <b className="pm-mono pm-nowrap-code">{String(v)}</b>,
     },
     {
       title: '状态',
@@ -89,13 +90,14 @@ const ProxyAccountsPage: React.FC = () => {
     {
       title: '出网策略',
       dataIndex: 'networkPolicy',
-      width: 140,
+      width: 150,
       render: (v) => <Tag color="purple">{String(v || 'cellular_strict')}</Tag>,
     },
     {
       title: 'IP 白名单',
       dataIndex: 'ipWhitelist',
       width: 150,
+      ellipsis: true,
       render: (_, r) => r.ipWhitelist || <Tag>不限制</Tag>,
     },
     {
@@ -117,12 +119,13 @@ const ProxyAccountsPage: React.FC = () => {
         </span>
       ),
     },
-    { title: '备注', dataIndex: 'remark', ellipsis: true },
-    { title: '创建时间', dataIndex: 'createdAt', width: 160, render: (_, r) => formatTime(r.createdAt) },
+    { title: '备注', dataIndex: 'remark', width: 160, ellipsis: true },
+    { title: '创建时间', dataIndex: 'createdAt', width: 165, render: (_, r) => formatTime(r.createdAt) },
     {
       title: '操作',
       valueType: 'option',
       width: 140,
+      fixed: 'right',
       render: (_, r) => [
         <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(r)}>
           编辑
@@ -153,7 +156,7 @@ const ProxyAccountsPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         search={false}
-        scroll={{ x: 1180 }}
+        scroll={{ x: 1520 }}
         toolBarRender={() => [
           <Button
             key="add"
@@ -190,7 +193,7 @@ const ProxyAccountsPage: React.FC = () => {
         }
         grid
         rowProps={{ gutter: 16 }}
-        width={680}
+        width="min(680px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           if (editing) {

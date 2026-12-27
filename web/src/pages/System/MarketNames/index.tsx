@@ -28,21 +28,23 @@ const MarketNamesPage: React.FC = () => {
       dataIndex: 'brand',
       width: 120,
       search: false,
-      render: (v) => (v ? <Tag>{String(v)}</Tag> : '-'),
+      render: (_, r) => (r.brand ? <Tag>{r.brand}</Tag> : '-'),
     },
     {
       title: '内部型号 (modelKey)',
       dataIndex: 'modelKey',
       width: 200,
+      ellipsis: true,
       search: false,
-      render: (v) => <b className="pm-mono">{String(v)}</b>,
+      render: (_, r) => <b className="pm-mono pm-nowrap-code">{r.modelKey}</b>,
     },
-    { title: '市场销售名称', dataIndex: 'marketName', search: false },
-    { title: '处理器型号 (SoC)', dataIndex: 'cpuMarketName', width: 160, search: false },
+    { title: '市场销售名称', dataIndex: 'marketName', width: 220, ellipsis: true, search: false },
+    { title: '处理器型号 (SoC)', dataIndex: 'cpuMarketName', width: 160, ellipsis: true, search: false },
     {
       title: '操作',
       valueType: 'option',
-      width: 140,
+      width: 175,
+      fixed: 'right',
       render: (_, r) => [
         <Button
           key="edit"
@@ -83,6 +85,7 @@ const MarketNamesPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         search={{ labelWidth: 'auto' }}
+        scroll={{ x: 920 }}
         toolBarRender={() => [
           <Button
             key="add"
@@ -110,7 +113,7 @@ const MarketNamesPage: React.FC = () => {
         open={modalOpen}
         onOpenChange={setModalOpen}
         initialValues={editing || undefined}
-        width={500}
+        width="min(500px, 94vw)"
         modalProps={{ destroyOnClose: true }}
         onFinish={async (values) => {
           if (editing) {

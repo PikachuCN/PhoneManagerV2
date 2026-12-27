@@ -156,7 +156,7 @@ const FileManagerView: React.FC<Props> = ({ adb }) => {
           刷新
         </Button>
         <Input
-          style={{ width: 320 }}
+          style={{ width: 'min(320px, 100%)' }}
           value={path}
           onChange={(e) => setPath(e.target.value)}
           onPressEnter={() => load(path)}
@@ -194,11 +194,13 @@ const FileManagerView: React.FC<Props> = ({ adb }) => {
         dataSource={files}
         loading={loading}
         size="small"
+        scroll={{ x: 660 }}
         pagination={{ pageSize: 20 }}
         columns={[
           {
             title: '名称',
             dataIndex: 'name',
+            ellipsis: true,
             render: (name: string, r: FileItem) =>
               r.type === 'dir' ? (
                 <a onClick={() => enterDir(name)}>
@@ -226,7 +228,8 @@ const FileManagerView: React.FC<Props> = ({ adb }) => {
           },
           {
             title: '操作',
-            width: 150,
+            width: 165,
+            fixed: 'right',
             render: (_: any, r: FileItem) => (
               <Space size="small">
                 {r.type === 'file' && (

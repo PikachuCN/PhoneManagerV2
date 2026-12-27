@@ -94,7 +94,10 @@ const DashboardPage: React.FC = () => {
     systemMB: Number(((d.systemBytes || 0) / 1024 / 1024).toFixed(2)),
   }));
 
-  const versionData = data?.versionDistribution || [];
+  const versionData = (data?.versionDistribution || []).map((item) => ({
+    ...item,
+    version: item.version || '未知',
+  }));
   const mcmsDist = data?.mcmsDistribution || [];
 
   return (
@@ -114,8 +117,8 @@ const DashboardPage: React.FC = () => {
       ]}
     >
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-        <Col xs={24} sm={12} md={8} xl={4}>
-          <ProCard className="pm-stat-card" bordered>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <ProCard className="pm-stat-card" bordered style={{ height: '100%' }}>
             <Statistic
               title="纳管总设备"
               value={total}
@@ -127,8 +130,8 @@ const DashboardPage: React.FC = () => {
             </div>
           </ProCard>
         </Col>
-        <Col xs={24} sm={12} md={8} xl={4}>
-          <ProCard className="pm-stat-card" bordered>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <ProCard className="pm-stat-card" bordered style={{ height: '100%' }}>
             <Statistic
               title="当前在线"
               value={online}
@@ -139,8 +142,8 @@ const DashboardPage: React.FC = () => {
             <Progress percent={onlineRate} size="small" showInfo={false} strokeColor="#16a34a" style={{ marginTop: 8 }} />
           </ProCard>
         </Col>
-        <Col xs={24} sm={12} md={8} xl={4}>
-          <ProCard className="pm-stat-card" bordered>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <ProCard className="pm-stat-card" bordered style={{ height: '100%' }}>
             <Statistic
               title="4G/5G 代理就绪"
               value={cellularReady}
@@ -153,8 +156,8 @@ const DashboardPage: React.FC = () => {
             </div>
           </ProCard>
         </Col>
-        <Col xs={24} sm={12} md={8} xl={4}>
-          <ProCard className="pm-stat-card" bordered>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <ProCard className="pm-stat-card" bordered style={{ height: '100%' }}>
             <Statistic
               title="企业专机 (DO)"
               value={enterprise}
@@ -167,8 +170,8 @@ const DashboardPage: React.FC = () => {
             </div>
           </ProCard>
         </Col>
-        <Col xs={24} sm={12} md={8} xl={4}>
-          <ProCard className="pm-stat-card" bordered>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <ProCard className="pm-stat-card" bordered style={{ height: '100%' }}>
             <Statistic
               title="今日代理流量"
               value={formatBytes(data?.todayProxyBytes ?? 0)}
@@ -179,11 +182,12 @@ const DashboardPage: React.FC = () => {
             </div>
           </ProCard>
         </Col>
-        <Col xs={24} sm={12} md={8} xl={4}>
+        <Col xs={24} sm={12} md={8} xxl={4}>
           <ProCard
             className="pm-stat-card"
             bordered
             hoverable
+            style={{ height: '100%' }}
             onClick={() => history.push('/system/alerts')}
           >
             <Statistic
@@ -206,6 +210,8 @@ const DashboardPage: React.FC = () => {
             subTitle="代理业务流量（4G/5G 出口）vs 系统管控开销（APK升级/日志）"
             bordered
             loading={loading}
+            style={{ height: '100%' }}
+            headStyle={{ flexWrap: 'wrap', gap: 8 }}
           >
             {trafficChartData.length > 0 ? (
               <div style={{ width: '100%', height: 300 }}>
@@ -256,6 +262,8 @@ const DashboardPage: React.FC = () => {
             title="Agent 客户端版本分布"
             bordered
             loading={loading}
+            style={{ height: '100%' }}
+            headStyle={{ flexWrap: 'wrap', gap: 8 }}
             extra={<a onClick={() => history.push('/ota/releases')}>OTA 升级管理</a>}
           >
             {versionData.length > 0 ? (
@@ -267,18 +275,19 @@ const DashboardPage: React.FC = () => {
                       dataKey="count"
                       nameKey="version"
                       cx="50%"
-                      cy="46%"
-                      innerRadius={56}
-                      outerRadius={92}
+                      cy="45%"
+                      innerRadius={46}
+                      outerRadius={74}
                       paddingAngle={3}
-                      label={(entry: any) => `${entry.version || '未知'}: ${entry.count}`}
+                      label={(entry: any) => `${entry.count ?? 0}台`}
+                      labelLine={{ strokeWidth: 1 }}
                     >
                       {versionData.map((_, idx) => (
                         <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
                       ))}
                     </Pie>
-                    <Tooltip />
-                    <Legend />
+                    <Tooltip formatter={(value: any, name: any) => [`${value} 台`, String(name || '未知')]} />
+                    <Legend wrapperStyle={{ fontSize: 12 }} />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
@@ -293,13 +302,15 @@ const DashboardPage: React.FC = () => {
         <Col xs={24} lg={10}>
           <ProCard
             title={
-              <Space>
+              <Space size={6} wrap>
                 <DatabaseOutlined style={{ color: '#1677ff' }} />
                 <span>MCMS V5 资产台账关联概览</span>
               </Space>
             }
             bordered
             loading={loading}
+            style={{ height: '100%' }}
+            headStyle={{ flexWrap: 'wrap', gap: 8 }}
             extra={<a onClick={() => history.push('/integration/mcms')}>同步设置</a>}
           >
             <Row gutter={16} style={{ marginBottom: 16 }}>
@@ -334,6 +345,8 @@ const DashboardPage: React.FC = () => {
             title="最近告警动态"
             bordered
             loading={loading}
+            style={{ height: '100%' }}
+            headStyle={{ flexWrap: 'wrap', gap: 8 }}
             extra={<a onClick={() => history.push('/system/alerts')}>查看全部</a>}
           >
             <List
@@ -342,8 +355,9 @@ const DashboardPage: React.FC = () => {
               locale={{ emptyText: '运行平稳，近期无告警记录' }}
               renderItem={(item) => (
                 <List.Item
+                  style={{ alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}
                   extra={
-                    <Space size={8}>
+                    <Space size={8} style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>
                       {item.acknowledged ? (
                         <Tag color="green" style={{ marginInlineEnd: 0 }}>
                           已确认
@@ -359,25 +373,33 @@ const DashboardPage: React.FC = () => {
                           确认
                         </Button>
                       ) : null}
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
                         {formatRelativeTime(item.createdAt)}
                       </Typography.Text>
                     </Space>
                   }
                 >
                   <List.Item.Meta
+                    style={{ minWidth: 0, flex: '1 1 240px' }}
                     title={
-                      <Space size={6}>
+                      <Space size={6} wrap>
                         <Badge status={item.level === 'critical' ? 'error' : 'warning'} />
-                        <Tag>{item.ruleType}</Tag>
+                        <Tag style={{ marginInlineEnd: 0 }}>{item.ruleType}</Tag>
                         {item.deviceName && (
-                          <a onClick={() => item.deviceId && openDetail(item.deviceId)}>
+                          <a
+                            style={{ overflowWrap: 'anywhere' }}
+                            onClick={() => item.deviceId && openDetail(item.deviceId)}
+                          >
                             {item.deviceName}
                           </a>
                         )}
                       </Space>
                     }
-                    description={item.message}
+                    description={
+                      <div style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                        {item.message}
+                      </div>
+                    }
                   />
                 </List.Item>
               )}

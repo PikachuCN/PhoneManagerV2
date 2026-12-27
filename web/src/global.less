@@ -8,9 +8,102 @@ body,
     'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
 
+body {
+  overflow-x: clip;
+}
+
 .ant-pro-layout .ant-pro-layout-content {
   padding-block: 20px;
   padding-inline: 24px;
+}
+
+/* ================= 桌面多档分辨率全局布局护栏 ================= */
+.pm-adaptive-descriptions-wrap {
+  container-type: inline-size;
+  width: 100%;
+  min-width: 0;
+}
+
+.pm-adaptive-descriptions.ant-descriptions {
+  .ant-descriptions-item-label {
+    white-space: nowrap;
+    width: 1%;
+    word-break: keep-all;
+  }
+
+  .ant-descriptions-item-container > .ant-descriptions-item-label {
+    width: auto;
+    flex-shrink: 0;
+  }
+
+  .ant-descriptions-item-content {
+    min-width: 130px;
+    overflow-wrap: anywhere;
+    word-break: normal;
+  }
+
+  .ant-descriptions-item-container > .ant-descriptions-item-content {
+    min-width: 130px;
+  }
+}
+
+@container (inline-size < 520px) {
+  .pm-adaptive-descriptions.ant-descriptions {
+    .ant-descriptions-item-label {
+      white-space: normal;
+      width: auto;
+    }
+  }
+}
+
+.pm-adaptive-descriptions-wrap[data-narrow='true'] {
+  .pm-adaptive-descriptions.ant-descriptions {
+    .ant-descriptions-item-label {
+      white-space: normal;
+      width: auto;
+    }
+  }
+}
+
+.ant-pro-card-header {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.ant-pro-card-title,
+.ant-pro-card-extra {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ant-page-header-heading,
+.ant-pro-table-list-toolbar-container {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.pm-nowrap-code,
+.pm-nowrap-code code {
+  white-space: nowrap;
+}
+
+.pm-tag-ellipsis {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+
+@media (max-width: 1366px) {
+  .ant-pro-layout .ant-pro-layout-content {
+    padding-inline: 16px;
+  }
+
+  body {
+    overflow-x: clip;
+  }
 }
 
 /* 消除侧边栏菜单点击后残留的 :focus 高亮框与伪选中视觉，确保跨菜单切换清爽干净 */
@@ -83,10 +176,12 @@ body,
 
 .pm-workspace-modal-body {
   max-height: calc(88vh - 110px);
+  max-height: calc(88dvh - 110px);
   overflow-y: auto;
   overflow-x: hidden;
   padding-right: 4px;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .pm-workspace-modal-fullscreen {
@@ -99,10 +194,12 @@ body,
 .pm-workspace-modal-fullscreen .ant-modal-content {
   border-radius: 0;
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 .pm-workspace-modal-fullscreen .pm-workspace-modal-body {
   max-height: calc(100vh - 96px);
+  max-height: calc(100dvh - 96px);
 }
 
 /* ================= 仿真手机平铺「设备墙」样式 ================= */
