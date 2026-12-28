@@ -1532,7 +1532,7 @@ const RemoteConfigPage: React.FC = () => {
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 500 }}>启用客户端管理员密码锁</div>
                     <div style={{ fontSize: 12, color: '#64748b' }}>
-                      Agent 默认以极简模式启动（隐藏业务档案、流量、硬件/IP 与健康检查）；输入管理员密码后解锁完整详情与运维诊断，离开应用或息屏 3 分钟自动回锁
+                      Agent 默认以极简模式启动（展示状态卡与业务归属档案，隐藏流量、硬件/IP、健康检查与运维诊断）；输入管理员密码后解锁完整详情与运维诊断，离开应用或息屏 3 分钟自动回锁
                     </div>
                   </div>
                   <Switch checked={opsPasswordRequired} onChange={setOpsPasswordRequired} />

@@ -829,11 +829,12 @@ class MainActivity : Activity() {
             tvActiveServerInfo.visibility = View.GONE
         }
 
-        // Minimal locked UI hides all detail cards; generic manual APK (!enrolled && !hasBootstrapConfig) shows card_enroll
+        // Minimal locked UI keeps Business Profile visible while hiding traffic/telemetry/health cards;
+        // generic manual APK (!enrolled && !hasBootstrapConfig) shows card_enroll
         if (!unlocked) {
             val showManualEnroll = !snap.enrolled && !snap.hasBootstrapConfig
             cardEnroll.visibility = if (showManualEnroll) View.VISIBLE else View.GONE
-            cardProfile.visibility = View.GONE
+            renderProfileCard(snap)
             cardTraffic.visibility = View.GONE
             cardTelemetry.visibility = View.GONE
             cardHealth.visibility = View.GONE

@@ -1395,7 +1395,7 @@ const BootstrapApkPanel: React.FC<BootstrapApkPanelProps> = ({
                   <b>自动内置当前管理员密码哈希（离线生效）</b>
                 </Checkbox>
                 <div style={{ fontSize: 12, color: '#64748b', marginTop: 4, marginLeft: 24 }}>
-                  新手机首次安装即受保护，首页默认仅展示极简状态卡；需输入管理员密码才展开完整详情与运维诊断。APK 内仅写入加盐 SHA-256 哈希，反编译也无法还原明文。
+                  新手机首次安装即受保护，首页默认展示精简状态卡与业务归属档案；需输入管理员密码才展开流量、硬件/网络、健康检查与运维诊断。APK 内仅写入加盐 SHA-256 哈希，反编译也无法还原明文。
                 </div>
 
                 <div style={{ marginTop: 12 }}>
