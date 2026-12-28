@@ -35,6 +35,67 @@ import (
 	"github.com/xtaci/smux"
 )
 
+// pickFreePortPoolRange selects a contiguous non-ephemeral TCP port pool [poolMin, poolMin+width]
+// safely below Linux (32768-60999) and Windows/macOS (49152-65535) ephemeral port ranges.
+// It verifies [base, base+checkFirstN] can all be bound via net.Listen("tcp", ":<port>") and
+// immediately releases them, advancing by step on any conflict until an all-free block is found.
+func pickFreePortPoolRange(t *testing.T, startCandidate, width, checkFirstN int) (int, int) {
+	t.Helper()
+	const (
+		minSafePort = 20000
+		maxSafePort = 31999 // strictly below Linux ephemeral range (32768-60999)
+	)
+	if width <= 0 {
+		width = 100
+	}
+	if checkFirstN <= 0 {
+		checkFirstN = 6
+	}
+	if checkFirstN > width {
+		checkFirstN = width
+	}
+	if startCandidate < minSafePort || startCandidate+width > maxSafePort {
+		startCandidate = 22100
+	}
+
+	step := width + 1
+	if step < 100 {
+		step = 100
+	}
+
+	tryRange := func(base int) bool {
+		listeners := make([]net.Listener, 0, checkFirstN+1)
+		defer func() {
+			for _, ln := range listeners {
+				_ = ln.Close()
+			}
+		}()
+		for p := base; p <= base+checkFirstN; p++ {
+			ln, err := net.Listen("tcp", fmt.Sprintf(":%d", p))
+			if err != nil {
+				return false
+			}
+			listeners = append(listeners, ln)
+		}
+		return true
+	}
+
+	for base := startCandidate; base+width <= maxSafePort; base += step {
+		if tryRange(base) {
+			return base, base + width
+		}
+	}
+	for base := minSafePort; base+width < startCandidate; base += step {
+		if tryRange(base) {
+			return base, base + width
+		}
+	}
+
+	t.Fatalf("failed to find free non-ephemeral port pool range (start=%d width=%d checkFirstN=%d)",
+		startCandidate, width, checkFirstN)
+	return 0, 0
+}
+
 // startEchoTCPServer launches a local TCP server that prefixes every message with "ECHO:".
 func startEchoTCPServer(t *testing.T) (host string, port uint16, closer func()) {
 	t.Helper()
@@ -323,12 +384,13 @@ func TestSmuxV2TunnelAndDualModeSocks5EndToEnd(t *testing.T) {
 	}
 
 	// Start Dual-Mode SOCKS5 Engine (Unified port + Dedicated port pool)
+	poolMin, poolMax := pickFreePortPoolRange(t, 22100, 100, 6)
 	s5Cfg := config.Socks5Config{
 		Enabled:          true,
 		UnifiedAddr:      "127.0.0.1:0",
 		PublicHost:       "127.0.0.1",
-		PortPoolMin:      32000,
-		PortPoolMax:      32100,
+		PortPoolMin:      poolMin,
+		PortPoolMax:      poolMax,
 		StickyTTLSeconds: 600,
 	}
 	socksSrv := socks5.NewServer(st.DB, hub, s5Cfg)
@@ -683,12 +745,13 @@ func TestAutoPortLifecycleMixedPortAndLANNoAuthSecurity(t *testing.T) {
 		t.Fatalf("timed out waiting for mock agent 1 heartbeat_ack")
 	}
 
+	poolMin, poolMax := pickFreePortPoolRange(t, 22400, 100, 6)
 	s5Cfg := config.Socks5Config{
 		Enabled:          true,
 		UnifiedAddr:      "127.0.0.1:0",
 		PublicHost:       "127.0.0.1",
-		PortPoolMin:      33100,
-		PortPoolMax:      33200,
+		PortPoolMin:      poolMin,
+		PortPoolMax:      poolMax,
 		StickyTTLSeconds: 600,
 	}
 	socksSrv := socks5.NewServer(st.DB, hub, s5Cfg)
@@ -700,7 +763,7 @@ func TestAutoPortLifecycleMixedPortAndLANNoAuthSecurity(t *testing.T) {
 	portMgr := socks5.NewPortManager(st.DB, hub, socksSrv, s5Cfg)
 	defer portMgr.CloseAll()
 
-	// 1. SyncAllFromDB auto-assigns deterministic ports (PortPoolMin + DeviceID = 33101, 33102)
+	// 1. SyncAllFromDB auto-assigns deterministic ports (PortPoolMin + DeviceID)
 	if err := portMgr.SyncAllFromDB(); err != nil {
 		t.Fatalf("SyncAllFromDB failed: %v", err)
 	}
@@ -716,12 +779,12 @@ func TestAutoPortLifecycleMixedPortAndLANNoAuthSecurity(t *testing.T) {
 	if err := st.DB.Where("device_id = ?", dev2.ID).First(&p2).Error; err != nil {
 		t.Fatalf("expected auto-assigned port for dev2: %v", err)
 	}
-	if p1.Port != 33100+int(dev1.ID) || p2.Port != 33100+int(dev2.ID) {
+	if p1.Port != poolMin+int(dev1.ID) || p2.Port != poolMin+int(dev2.ID) {
 		t.Fatalf("expected deterministic ports %d and %d, got %d and %d",
-			33100+int(dev1.ID), 33100+int(dev2.ID), p1.Port, p2.Port)
+			poolMin+int(dev1.ID), poolMin+int(dev2.ID), p1.Port, p2.Port)
 	}
 
-	// Simulate reconnect & factory-reset UUID merge on dev1 -> port MUST remain 33101 and dynamic DeviceID lookup MUST work!
+	// Simulate reconnect & factory-reset UUID merge on dev1 -> port MUST remain unchanged and dynamic DeviceID lookup MUST work!
 	closeAgent1()
 	newUUID := "phone-uuid-after-reset"
 	st.DB.Model(&model.Device{}).Where("id = ?", dev1.ID).Update("device_uuid", newUUID)
@@ -755,7 +818,7 @@ func TestAutoPortLifecycleMixedPortAndLANNoAuthSecurity(t *testing.T) {
 		t.Fatalf("expected SOCKS5 with unified auth echo, got %q", gotSocksWithAuth)
 	}
 
-	// 3. Mixed-Port Protocol 2: HTTP CONNECT tunnel on the EXACT SAME dedicated port (:33101)
+	// 3. Mixed-Port Protocol 2: HTTP CONNECT tunnel on the EXACT SAME dedicated port (p1.Port)
 	httpConnectEcho := func(proxyAddr, user, pass, payload string) (int, string) {
 		c, dErr := net.DialTimeout("tcp", proxyAddr, 5*time.Second)
 		if dErr != nil {
@@ -936,10 +999,11 @@ func TestFourStepClosedLoopDiagnosticsAndProxyManagementAPIs(t *testing.T) {
 	cfg.Database.Driver = "sqlite"
 	cfg.Database.DSN = filepath.Join(dir, "diag_api_e2e.db")
 	cfg.Auth.JWTSecret = "test-jwt-secret-0123456789abcdef0123456789abcdef"
+	poolMin, poolMax := pickFreePortPoolRange(t, 22700, 99, 6)
 	cfg.Socks5.Enabled = true
 	cfg.Socks5.UnifiedAddr = "127.0.0.1:0"
-	cfg.Socks5.PortPoolMin = 33400
-	cfg.Socks5.PortPoolMax = 33499
+	cfg.Socks5.PortPoolMin = poolMin
+	cfg.Socks5.PortPoolMax = poolMax
 
 	st, err := store.Open(cfg.Database)
 	if err != nil {
@@ -1240,7 +1304,7 @@ func TestFourStepClosedLoopDiagnosticsAndProxyManagementAPIs(t *testing.T) {
 	// 7. Proxy Logs API (GET & DELETE /api/v1/proxy/logs) with row-level DataScope check
 	st.DB.Create(&model.ProxyAccessLog{
 		DeviceID:   devOtherGroup.ID,
-		Port:       33403,
+		Port:       poolMin + int(devOtherGroup.ID),
 		Protocol:   "socks5",
 		ClientIP:   "10.0.0.9",
 		TargetHost: "secret-group-b.example.com",

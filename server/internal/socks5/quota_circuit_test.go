@@ -136,12 +136,13 @@ func TestQuotaCircuitBreakerDedicatedAndUnifiedProxy(t *testing.T) {
 	cfgCache := worker.NewRemoteConfigCache(st.DB)
 	quotaGuard := worker.NewTrafficQuotaGuard(st.DB, cfgCache)
 
+	poolMin, poolMax := pickFreePortPoolRange(t, 23000, 100, 6)
 	s5Cfg := config.Socks5Config{
 		Enabled:          true,
 		UnifiedAddr:      "127.0.0.1:0",
 		PublicHost:       "127.0.0.1",
-		PortPoolMin:      34100,
-		PortPoolMax:      34200,
+		PortPoolMin:      poolMin,
+		PortPoolMax:      poolMax,
 		StickyTTLSeconds: 600,
 	}
 	socksSrv := socks5.NewServer(st.DB, hub, s5Cfg)
