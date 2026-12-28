@@ -359,7 +359,7 @@ func (s *Server) Router() *gin.Engine {
 			devs.POST("/wall/capture", s.RequirePerm("device:list"), s.handleCaptureWallSnapshots)
 			devs.GET("/locations", s.RequirePerm("device:list"), s.handleDeviceLocations)
 			devs.GET("/duplicates", s.RequirePerm("device:list"), s.handleDeviceDuplicates)
-			devs.POST("/sync-from-usb", s.RequirePerm("device:usb:provision"), s.handleSyncFromUSB)
+			devs.POST("/sync-from-usb", s.RequirePerm("device:usb:provision", "device:webadb:remote"), s.handleSyncFromUSB)
 			devs.POST("/batch-command", s.RequirePerm("device:command", "device:edit"), s.handleBatchDeviceCommand)
 			devs.POST("/batch-update", s.RequirePerm("device:edit"), s.handleBatchUpdateDevices)
 			devs.POST("/batch-lifecycle", s.RequirePerm("device:delete"), s.handleBatchDeviceLifecycle)
@@ -388,6 +388,7 @@ func (s *Server) Router() *gin.Engine {
 
 			// Dual-channel Remote Control WebSockets
 			devs.GET("/:id/webadb/ws", s.RequirePerm("device:webadb:remote"), s.handleDeviceWebAdbWS)
+			devs.POST("/:id/webadb/audit", s.RequirePerm("device:webadb:remote"), s.handleDeviceWebAdbAudit)
 			devs.GET("/:id/accessibility/ws", s.RequirePerm("device:accessibility:control"), s.handleDeviceAccessibilityWS)
 
 			// Background Screen Recordings

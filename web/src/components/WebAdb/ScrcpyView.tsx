@@ -1,10 +1,13 @@
 import {
+  AimOutlined,
   AppstoreOutlined,
   CopyOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
   HomeOutlined,
+  InboxOutlined,
   PlayCircleOutlined,
+  PoweroffOutlined,
   RetweetOutlined,
   RollbackOutlined,
   SendOutlined,
@@ -37,6 +40,19 @@ import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { useStageFullscreen } from '@/hooks/useStageFullscreen';
 import { copyText, formatBytes } from '@/utils/format';
 import {
+  detectForegroundApp,
+  installLocalApkFile,
+  pushBytesToDevice,
+  reportAuditIfRemote,
+  shellQuote,
+  triggerDeviceAppsRefreshIfRemote,
+} from '@/utils/webadb/adbHelpers';
+import { executeCommand } from '@/utils/webadb/deviceInfoCollector';
+import {
+  getPackageProtection,
+  getPackageProtectionReason,
+} from '@/utils/webadb/packageManager';
+import {
   KeyCode,
   MotionAction,
   readClipboardViaAdb,
@@ -47,13 +63,35 @@ import FullscreenStageToolbar, {
   type FullscreenToolbarAction,
 } from './FullscreenStageToolbar';
 
-interface Props {
+export interface ScrcpyViewProps {
   adb: Adb;
   autoStart?: boolean;
   deviceName?: string;
+  deviceId?: number | string;
+  onNavigateToPackage?: (packageName: string) => void;
+  onAppsChanged?: () => void;
 }
 
-const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => {
+type ForegroundAppInfo = NonNullable<Awaited<ReturnType<typeof detectForegroundApp>>>;
+
+interface DropTransferState {
+  active: boolean;
+  fileName: string;
+  currentIndex: number;
+  totalCount: number;
+  kind: 'apk' | 'file';
+  stageText: string;
+  percent: number;
+}
+
+const ScrcpyView: React.FC<ScrcpyViewProps> = ({
+  adb,
+  autoStart = false,
+  deviceName,
+  deviceId,
+  onNavigateToPackage,
+  onAppsChanged,
+}) => {
   const { isNarrowScreen } = useResponsiveLayout();
   const stageRef = useRef<HTMLDivElement>(null);
   const stageBodyRef = useRef<HTMLDivElement>(null);
@@ -95,6 +133,28 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
   const [maxSize, setMaxSize] = useState(1080);
   const [maxFps, setMaxFps] = useState(60);
   const [bitrateMbps, setBitrateMbps] = useState(4);
+
+  // 拖拽推送 / APK 自动安装状态
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [dropTransfer, setDropTransfer] = useState<DropTransferState | null>(null);
+  const dragDepthRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  // 当前前台应用识别与快捷控制状态
+  const [fgApp, setFgApp] = useState<ForegroundAppInfo | null>(null);
+  const [detectingFg, setDetectingFg] = useState(false);
+  const [stoppingFg, setStoppingFg] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setFgApp(null);
+  }, [adb]);
 
   const stop = useCallback(async () => {
     stopRecorderRef.current();
@@ -386,6 +446,227 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
     }
   };
 
+  const handleDetectForegroundApp = async () => {
+    setDetectingFg(true);
+    try {
+      const info = await detectForegroundApp(adb);
+      if (!mountedRef.current) return;
+      if (info && info.packageName) {
+        setFgApp(info);
+      } else {
+        setFgApp(null);
+        message.info('未识别到当前前台应用（设备可能处于息屏或锁屏状态）');
+      }
+    } catch (e: any) {
+      if (!mountedRef.current) return;
+      message.error(`识别前台应用失败: ${e?.message || e}`);
+    } finally {
+      if (mountedRef.current) {
+        setDetectingFg(false);
+      }
+    }
+  };
+
+  const handleForceStopForegroundApp = async () => {
+    if (!fgApp?.packageName) return;
+    const protection = getPackageProtection(fgApp.packageName);
+    if (protection !== 'none') {
+      message.warning(
+        getPackageProtectionReason(fgApp.packageName) ||
+          '受保护：禁止强行停止受保护或核心系统应用',
+      );
+      return;
+    }
+    setStoppingFg(true);
+    try {
+      const out = await executeCommand(adb, `am force-stop ${shellQuote(fgApp.packageName)}`);
+      if (!mountedRef.current) return;
+      if (out.trim().startsWith('[Error]')) {
+        message.error(`强行停止失败: ${out.trim()}`);
+        reportAuditIfRemote(deviceId, {
+          action: 'app_force_stop',
+          target: fgApp.packageName,
+          result: 'failed',
+          detail: out.trim().slice(0, 500),
+        });
+      } else {
+        message.success(`已强行停止 ${fgApp.packageName}`);
+        reportAuditIfRemote(deviceId, {
+          action: 'app_force_stop',
+          target: fgApp.packageName,
+          result: 'success',
+          detail: '通过 Scrcpy 前台识别一键强行停止应用',
+        });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setStoppingFg(false);
+      }
+    }
+  };
+
+  const handleDroppedFiles = async (droppedFiles: File[]) => {
+    if (!droppedFiles.length) return;
+    if (dropTransfer?.active) {
+      message.warning('当前正在推送或安装文件，请等待完成后再拖入');
+      return;
+    }
+
+    const totalCount = droppedFiles.length;
+    let anyApkSuccess = false;
+
+    for (let i = 0; i < droppedFiles.length; i += 1) {
+      const file = droppedFiles[i];
+      const isApk = file.name.toLowerCase().endsWith('.apk');
+
+      if (isApk) {
+        if (mountedRef.current) {
+          setDropTransfer({
+            active: true,
+            fileName: file.name,
+            currentIndex: i + 1,
+            totalCount,
+            kind: 'apk',
+            stageText: '正在推送 APK...',
+            percent: 0,
+          });
+        }
+        try {
+          const res = await installLocalApkFile(adb, file, (stage, percent) => {
+            if (!mountedRef.current) return;
+            setDropTransfer({
+              active: true,
+              fileName: file.name,
+              currentIndex: i + 1,
+              totalCount,
+              kind: 'apk',
+              stageText: stage === 'pushing' ? '正在推送 APK...' : '正在执行 pm install -r...',
+              percent: Math.min(100, Math.max(0, Math.round(percent))),
+            });
+          });
+          if (res.success) {
+            anyApkSuccess = true;
+            message.success(`APK 安装成功: ${file.name}`);
+            reportAuditIfRemote(deviceId, {
+              action: 'apk_install',
+              target: file.name,
+              result: 'success',
+              detail: `通过 Scrcpy 拖拽自动推送并安装 APK (${formatBytes(file.size)})`,
+            });
+          } else {
+            const detail = (res.output || '安装失败').trim();
+            message.error(`APK 安装失败 (${file.name}): ${detail.slice(0, 120)}`);
+            reportAuditIfRemote(deviceId, {
+              action: 'apk_install',
+              target: file.name,
+              result: 'failed',
+              detail: detail.slice(0, 500),
+            });
+          }
+        } catch (e: any) {
+          const errMsg = e?.message || String(e);
+          message.error(`APK 安装异常 (${file.name}): ${errMsg}`);
+          reportAuditIfRemote(deviceId, {
+            action: 'apk_install',
+            target: file.name,
+            result: 'failed',
+            detail: errMsg.slice(0, 500),
+          });
+        }
+      } else {
+        const safeName = file.name.replace(/[/\\]/g, '_') || `upload_${Date.now()}`;
+        const remotePath = `/sdcard/Download/${safeName}`;
+        if (mountedRef.current) {
+          setDropTransfer({
+            active: true,
+            fileName: safeName,
+            currentIndex: i + 1,
+            totalCount,
+            kind: 'file',
+            stageText: '正在推送至 /sdcard/Download/...',
+            percent: 0,
+          });
+        }
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          await pushBytesToDevice(adb, remotePath, bytes, (transferred, total) => {
+            if (!mountedRef.current) return;
+            const pct = total > 0 ? Math.min(100, Math.round((transferred / total) * 100)) : 100;
+            setDropTransfer({
+              active: true,
+              fileName: safeName,
+              currentIndex: i + 1,
+              totalCount,
+              kind: 'file',
+              stageText: '正在推送至 /sdcard/Download/...',
+              percent: pct,
+            });
+          });
+          message.success(`文件已推送至 ${remotePath}`);
+          reportAuditIfRemote(deviceId, {
+            action: 'file_upload',
+            target: remotePath,
+            result: 'success',
+            detail: `通过 Scrcpy 拖拽推送文件 (${formatBytes(file.size)})`,
+          });
+        } catch (e: any) {
+          const errMsg = e?.message || String(e);
+          message.error(`文件推送失败 (${safeName}): ${errMsg}`);
+          reportAuditIfRemote(deviceId, {
+            action: 'file_upload',
+            target: remotePath,
+            result: 'failed',
+            detail: errMsg.slice(0, 500),
+          });
+        }
+      }
+    }
+
+    if (mountedRef.current) {
+      setDropTransfer(null);
+    }
+    if (anyApkSuccess) {
+      triggerDeviceAppsRefreshIfRemote(deviceId);
+      onAppsChanged?.();
+    }
+  };
+
+  const onWrapperDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsDragOver(true);
+  };
+
+  const onWrapperDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const onWrapperDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  };
+
+  const onWrapperDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length > 0) {
+      void handleDroppedFiles(files);
+    }
+  };
+
   const qualitySliders = (
     <div style={{ width: '100%' }}>
       <div style={{ marginBottom: 10 }}>
@@ -519,11 +800,16 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
   return (
     <div
       style={{
+        position: 'relative',
         display: 'flex',
         flexDirection: isNarrowScreen ? 'column' : 'row',
         gap: 12,
         alignItems: 'stretch',
       }}
+      onDragEnter={onWrapperDragEnter}
+      onDragOver={onWrapperDragOver}
+      onDragLeave={onWrapperDragLeave}
+      onDrop={onWrapperDrop}
     >
       {/* 左侧（宽屏）/ 上方（窄屏）：竖屏手机画布舞台 */}
       <div
@@ -706,7 +992,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
             textOverflow: 'ellipsis',
           }}
         >
-          左键点按/拖拽 = 触控滑动 · 右键 = 返回 · 聚焦画布 Ctrl+V 支持中文直接粘贴
+          左键点按/拖拽 = 触控滑动 · 右键 = 返回 · 聚焦画布 Ctrl+V 中文粘贴 · 支持拖入 APK 安装或推送文件
         </div>
 
         {/* 全屏态顶部半透明可折叠悬浮控制条 */}
@@ -802,6 +1088,51 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
 
         {starting && pushProgress > 0 && pushProgress < 100 && (
           <Progress percent={pushProgress} size="small" style={{ margin: 0 }} />
+        )}
+
+        {dropTransfer?.active && (
+          <div
+            style={{
+              background: '#eff6ff',
+              border: '1px solid #bfdbfe',
+              borderRadius: 6,
+              padding: '6px 8px',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 11.5,
+                marginBottom: 4,
+              }}
+            >
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  minWidth: 0,
+                  color: '#0f172a',
+                  fontWeight: 500,
+                }}
+              >
+                {dropTransfer.totalCount > 1
+                  ? `(${dropTransfer.currentIndex}/${dropTransfer.totalCount}) `
+                  : ''}
+                {dropTransfer.fileName}
+              </span>
+              <span className="pm-mono" style={{ color: '#1677ff', flexShrink: 0 }}>
+                {dropTransfer.percent}%
+              </span>
+            </div>
+            <Progress percent={dropTransfer.percent} size="small" status="active" style={{ margin: 0 }} />
+            <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
+              {dropTransfer.stageText}
+            </div>
+          </div>
         )}
 
         {err && (
@@ -1013,6 +1344,128 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
           )}
         </div>
 
+        {/* 当前前台应用识别与快捷控制 */}
+        <div>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              marginBottom: 6,
+            }}
+          >
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              当前前台应用
+            </Typography.Text>
+            <Button
+              size="small"
+              icon={<AimOutlined />}
+              loading={detectingFg}
+              onClick={() => void handleDetectForegroundApp()}
+            >
+              识别前台
+            </Button>
+          </div>
+          {fgApp ? (
+            <div
+              style={{
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                borderRadius: 6,
+                padding: '6px 8px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                <Tooltip title={fgApp.packageName}>
+                  <span
+                    className="pm-mono"
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: '#0f172a',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      minWidth: 0,
+                      flex: 1,
+                    }}
+                  >
+                    {fgApp.packageName}
+                  </span>
+                </Tooltip>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ padding: '0 4px', height: 18, fontSize: 11, flexShrink: 0 }}
+                  icon={<CopyOutlined />}
+                  onClick={() => void copyText(fgApp.packageName, '已复制前台应用包名')}
+                />
+              </div>
+              {fgApp.activityName && (
+                <Tooltip title={fgApp.activityName}>
+                  <div
+                    className="pm-mono"
+                    style={{
+                      fontSize: 11,
+                      color: '#64748b',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {fgApp.activityName}
+                  </div>
+                </Tooltip>
+              )}
+              <Space size={6} wrap>
+                {(() => {
+                  const fgProtection = getPackageProtection(fgApp.packageName);
+                  const fgProtected = fgProtection !== 'none';
+                  const fgReason = getPackageProtectionReason(fgApp.packageName);
+                  return (
+                    <Tooltip
+                      title={
+                        fgProtected
+                          ? fgReason || '受保护：禁止强行停止核心应用'
+                          : `执行 am force-stop ${fgApp.packageName}`
+                      }
+                    >
+                      <Button
+                        size="small"
+                        danger
+                        icon={<PoweroffOutlined />}
+                        loading={stoppingFg}
+                        disabled={fgProtected}
+                        onClick={() => void handleForceStopForegroundApp()}
+                      >
+                        强行停止
+                      </Button>
+                    </Tooltip>
+                  );
+                })()}
+                {onNavigateToPackage && (
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    onClick={() => onNavigateToPackage(fgApp.packageName)}
+                  >
+                    管理/卸载此应用
+                  </Button>
+                )}
+              </Space>
+            </div>
+          ) : (
+            <div style={{ fontSize: 11.5, color: '#94a3b8' }}>
+              点击「识别前台」可获取焦点包名与 Activity，支持一键强停或直达应用管理
+            </div>
+          )}
+        </div>
+
         {/* 宽屏下直接展开内联画质滑块，一屏直调无需二次弹窗 */}
         {!isNarrowScreen && (
           <>
@@ -1038,6 +1491,36 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
           </>
         )}
       </div>
+
+      {/* 拖拽文件上传 / APK 安装高亮蒙层（作为同级覆盖层，不改变画布父节点） */}
+      {isDragOver && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 40,
+            pointerEvents: 'none',
+            borderRadius: 10,
+            border: '2px dashed #38bdf8',
+            background: 'rgba(15, 23, 42, 0.78)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            color: '#f8fafc',
+            padding: 20,
+            textAlign: 'center',
+          }}
+        >
+          <InboxOutlined style={{ fontSize: 40, color: '#38bdf8' }} />
+          <div style={{ fontSize: 15, fontWeight: 600 }}>松开鼠标即可推送至设备</div>
+          <div style={{ fontSize: 12.5, color: '#cbd5e1' }}>
+            .apk 文件将自动推送并安装；其他文件将自动推送至 /sdcard/Download/
+          </div>
+        </div>
+      )}
     </div>
   );
 };

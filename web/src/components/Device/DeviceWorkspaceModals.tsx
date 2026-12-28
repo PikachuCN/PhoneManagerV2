@@ -3,7 +3,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getDeviceById } from '@/services/device';
 import { recordRecentDevice } from '@/utils/deviceQuickStore';
 import DeviceDetailModal from './DeviceDetailModal';
+import type { RemoteOpenOptions } from './RemoteConsoleContent';
 import RemoteConsoleModal from './RemoteConsoleModal';
+
+export type { RemoteOpenOptions };
 
 /**
  * 统一的设备详情与双通道远程控制台居中弹窗工作台 Hook。
@@ -18,6 +21,7 @@ export function useDeviceWorkspace(onUpdated?: () => void) {
   const [detailDeviceId, setDetailDeviceId] = useState<number | string | null>(null);
   const [detailInitialTab, setDetailInitialTab] = useState<string>('overview');
   const [remoteDeviceId, setRemoteDeviceId] = useState<number | string | null>(null);
+  const [remoteOptions, setRemoteOptions] = useState<RemoteOpenOptions | undefined>(undefined);
   const loadedDevicesRef = useRef<Map<number, API.Device>>(new Map());
 
   const recordDeviceVisit = useCallback(
@@ -65,12 +69,14 @@ export function useDeviceWorkspace(onUpdated?: () => void) {
 
   const openDetail = useCallback((id: number | string, initialTab?: string) => {
     setRemoteDeviceId(null);
+    setRemoteOptions(undefined);
     setDetailInitialTab(initialTab || 'overview');
     setDetailDeviceId(id);
   }, []);
 
-  const openRemote = useCallback((id: number | string) => {
+  const openRemote = useCallback((id: number | string, options?: RemoteOpenOptions) => {
     setDetailDeviceId(null);
+    setRemoteOptions(options);
     setRemoteDeviceId(id);
   }, []);
 
@@ -78,6 +84,7 @@ export function useDeviceWorkspace(onUpdated?: () => void) {
     setDetailDeviceId(null);
     setDetailInitialTab('overview');
     setRemoteDeviceId(null);
+    setRemoteOptions(undefined);
   }, []);
 
   const workspaceModals = (
@@ -90,14 +97,18 @@ export function useDeviceWorkspace(onUpdated?: () => void) {
           setDetailDeviceId(null);
           setDetailInitialTab('overview');
         }}
-        onOpenRemote={(id) => openRemote(id)}
+        onOpenRemote={(id, options) => openRemote(id, options)}
         onDeviceLoaded={recordDeviceVisit}
         onUpdated={onUpdated}
       />
       <RemoteConsoleModal
         deviceId={remoteDeviceId}
         open={remoteDeviceId != null}
-        onClose={() => setRemoteDeviceId(null)}
+        initialOptions={remoteOptions}
+        onClose={() => {
+          setRemoteDeviceId(null);
+          setRemoteOptions(undefined);
+        }}
         onOpenDetail={(id) => openDetail(id)}
       />
     </>

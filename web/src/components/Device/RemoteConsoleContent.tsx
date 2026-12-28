@@ -1,4 +1,6 @@
 import {
+  AppstoreOutlined,
+  BugOutlined,
   CameraOutlined,
   CodeOutlined,
   DesktopOutlined,
@@ -8,39 +10,131 @@ import {
   LinkOutlined,
   MobileOutlined,
   ThunderboltOutlined,
+  ToolOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
 import type { Adb } from '@yume-chan/adb';
 import { useAccess } from '@umijs/max';
-import { Alert, Badge, Button, InputNumber, Space, Tabs, Tooltip, Typography, message } from 'antd';
+import {
+  Alert,
+  Badge,
+  Button,
+  InputNumber,
+  Space,
+  Spin,
+  Tabs,
+  Tooltip,
+  Typography,
+  message,
+} from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import AdbToolboxView from '@/components/WebAdb/AdbToolboxView';
 import ApkInstallView from '@/components/WebAdb/ApkInstallView';
+import AppManagerView from '@/components/WebAdb/AppManagerView';
+import DeviceInfoView from '@/components/WebAdb/DeviceInfoView';
 import FileManagerView from '@/components/WebAdb/FileManagerView';
+import LogcatView from '@/components/WebAdb/LogcatView';
 import ScrcpyView from '@/components/WebAdb/ScrcpyView';
 import ScreenshotView from '@/components/WebAdb/ScreenshotView';
 import ShellView from '@/components/WebAdb/ShellView';
 import { useRemoteWebAdb } from '@/hooks/useRemoteWebAdb';
 import AccessibilityView from '@/pages/Device/RemoteConsole/AccessibilityView';
-import { getDeviceById, sendDeviceCommand } from '@/services/device';
+import { getDeviceById, sendDeviceCommand, syncDeviceFromUsb } from '@/services/device';
 import { AGENT_PACKAGE, execAdbShell } from '@/utils/webadb/deviceInfoCollector';
 
-export interface RemoteConsoleContentProps {
+const VALID_WEBADB_TABS = new Set([
+  'scrcpy',
+  'apps',
+  'toolbox',
+  'files',
+  'apk',
+  'shell',
+  'logcat',
+  'screenshot',
+  'info',
+]);
+
+function normalizeWebAdbTab(tab?: string): string {
+  return tab && VALID_WEBADB_TABS.has(tab) ? tab : 'scrcpy';
+}
+
+export interface RemoteOpenOptions {
+  initialMainTab?: 'webadb' | 'accessibility';
+  initialWebAdbTab?: string;
+  targetPackage?: string;
+  autoConnectWebAdb?: boolean;
+}
+
+export interface RemoteConsoleContentProps extends RemoteOpenOptions {
   deviceId: number | string;
   onDeviceLoaded?: (device: API.Device) => void;
 }
 
 const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
   deviceId,
+  initialMainTab,
+  initialWebAdbTab,
+  targetPackage,
+  autoConnectWebAdb,
   onDeviceLoaded,
 }) => {
   const access = useAccess();
+  const canWebAdb = access.can('device:webadb:remote');
+  const canAcc = access.can('device:accessibility:control');
+
+  const resolveMainTab = useCallback(
+    (preferred?: 'webadb' | 'accessibility'): 'webadb' | 'accessibility' => {
+      if (preferred === 'webadb' && canWebAdb) return 'webadb';
+      if (preferred === 'accessibility' && canAcc) return 'accessibility';
+      if (canWebAdb) return 'webadb';
+      return 'accessibility';
+    },
+    [canWebAdb, canAcc],
+  );
+
+  const [mainActiveTab, setMainActiveTab] = useState<string>(() =>
+    resolveMainTab(initialMainTab),
+  );
+  const [webAdbActiveTab, setWebAdbActiveTab] = useState<string>(() =>
+    normalizeWebAdbTab(initialWebAdbTab),
+  );
+  const [appFilterPkg, setAppFilterPkg] = useState<string>(() => targetPackage || '');
+
   const [adbPort, setAdbPort] = useState<number>(5555);
   const [enablingAdb, setEnablingAdb] = useState(false);
   const [device, setDevice] = useState<API.Device | null>(null);
+  const [deviceLoadSettled, setDeviceLoadSettled] = useState(false);
   const grantedProjAdbRef = useRef<Adb | null>(null);
   const reloadDeviceTimerRef = useRef<number | null>(null);
+  const autoConnectTriggeredRef = useRef(false);
 
   const remoteAdb = useRemoteWebAdb(deviceId || '');
+
+  useEffect(() => {
+    if (initialMainTab) {
+      setMainActiveTab(resolveMainTab(initialMainTab));
+    }
+  }, [initialMainTab, resolveMainTab]);
+
+  useEffect(() => {
+    if (initialWebAdbTab) {
+      setWebAdbActiveTab(normalizeWebAdbTab(initialWebAdbTab));
+    } else if (targetPackage) {
+      setWebAdbActiveTab('apps');
+    } else {
+      setWebAdbActiveTab('scrcpy');
+    }
+  }, [initialWebAdbTab, targetPackage]);
+
+  useEffect(() => {
+    setAppFilterPkg(targetPackage || '');
+  }, [targetPackage]);
+
+  useEffect(() => {
+    setDevice(null);
+    setDeviceLoadSettled(false);
+    autoConnectTriggeredRef.current = false;
+  }, [deviceId]);
 
   const loadDevice = useCallback(async () => {
     if (!deviceId) return;
@@ -51,12 +145,37 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
       if (dev.adbdPort && dev.adbdPort > 0) {
         setAdbPort(dev.adbdPort);
       }
-    } catch {}
+    } catch {
+      // ignore; error toast already handled by apiGet
+    } finally {
+      setDeviceLoadSettled(true);
+    }
   }, [deviceId, onDeviceLoaded]);
 
   useEffect(() => {
     loadDevice();
   }, [loadDevice]);
+
+  // 智能自动连接：当携带 autoConnectWebAdb 且具备远程 WebADB 权限、设备已加载且在线时自动建立一次连接
+  useEffect(() => {
+    if (!autoConnectWebAdb || !canWebAdb) return;
+    if (!device || String(device.id) !== String(deviceId)) return;
+    if (autoConnectTriggeredRef.current) return;
+    autoConnectTriggeredRef.current = true;
+    if (device.isOnline && !remoteAdb.connected && !remoteAdb.connecting) {
+      const resolvedPort = device.adbdPort && device.adbdPort > 0 ? device.adbdPort : adbPort;
+      remoteAdb.connect(resolvedPort);
+    }
+  }, [
+    autoConnectWebAdb,
+    canWebAdb,
+    device,
+    deviceId,
+    adbPort,
+    remoteAdb.connected,
+    remoteAdb.connecting,
+    remoteAdb.connect,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -103,8 +222,25 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
     }
   };
 
-  const canWebAdb = access.can('device:webadb:remote');
-  const canAcc = access.can('device:accessibility:control');
+  const isAutoConnecting = Boolean(
+    autoConnectWebAdb &&
+      canWebAdb &&
+      !remoteAdb.connected &&
+      !remoteAdb.error &&
+      (remoteAdb.connecting ||
+        (!autoConnectTriggeredRef.current && (!deviceLoadSettled || Boolean(device?.isOnline)))),
+  );
+
+  const effectiveMainTab =
+    mainActiveTab === 'webadb' && canWebAdb
+      ? 'webadb'
+      : mainActiveTab === 'accessibility' && canAcc
+      ? 'accessibility'
+      : canWebAdb
+      ? 'webadb'
+      : 'accessibility';
+
+  const deviceDisplayName = device?.name || `device_${deviceId}`;
 
   const mainTabs = [];
   if (canWebAdb) {
@@ -149,7 +285,7 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
                   size="small"
                   type="primary"
                   icon={<LinkOutlined />}
-                  loading={remoteAdb.connecting}
+                  loading={remoteAdb.connecting || isAutoConnecting}
                   onClick={() => remoteAdb.connect(adbPort)}
                 >
                   连接远程 WebADB
@@ -175,9 +311,23 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
             </Space>
 
             <Space size={6}>
-              <Badge status={remoteAdb.connected ? 'success' : 'default'} />
+              <Badge
+                status={
+                  remoteAdb.connected
+                    ? 'success'
+                    : remoteAdb.connecting || isAutoConnecting
+                    ? 'processing'
+                    : 'default'
+                }
+              />
               <span style={{ fontSize: 12, color: remoteAdb.connected ? '#15803d' : '#64748b' }}>
-                {remoteAdb.connected ? '远程 ADB 隧道已认证' : '未连接'}
+                {remoteAdb.connected
+                  ? '远程 ADB 隧道已认证'
+                  : isAutoConnecting
+                  ? '正在自动建立远程 WebADB 连接...'
+                  : remoteAdb.connecting
+                  ? '正在连接...'
+                  : '未连接'}
               </span>
               <Tooltip title="免公网暴露 · 零客户端软件：通过手机 Smux v2 反向隧道直连手机 127.0.0.1:5555（或动态无线调试端口），全程经 RBAC 鉴权与操作审计。">
                 <InfoCircleOutlined style={{ color: '#94a3b8', cursor: 'help' }} />
@@ -213,7 +363,9 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
             >
               <Tabs
                 size="small"
-                defaultActiveKey="scrcpy"
+                activeKey={webAdbActiveTab}
+                onChange={setWebAdbActiveTab}
+                destroyInactiveTabPane={false}
                 tabBarStyle={{ marginBottom: 10 }}
                 items={[
                   {
@@ -227,19 +379,48 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
                     children: (
                       <ScrcpyView
                         adb={remoteAdb.adb}
-                        deviceName={device?.name || `device_${deviceId}`}
+                        deviceId={deviceId}
+                        deviceName={deviceDisplayName}
+                        onNavigateToPackage={(pkg) => {
+                          setAppFilterPkg(pkg);
+                          setWebAdbActiveTab('apps');
+                        }}
                       />
                     ),
                   },
                   {
-                    key: 'shell',
+                    key: 'apps',
                     label: (
                       <Space size={4}>
-                        <CodeOutlined />
-                        <span>Shell 终端</span>
+                        <AppstoreOutlined />
+                        <span>应用管理</span>
                       </Space>
                     ),
-                    children: <ShellView adb={remoteAdb.adb} />,
+                    children: (
+                      <AppManagerView
+                        adb={remoteAdb.adb}
+                        deviceId={deviceId}
+                        initialFilterPackage={appFilterPkg}
+                      />
+                    ),
+                  },
+                  {
+                    key: 'toolbox',
+                    label: (
+                      <Space size={4}>
+                        <ToolOutlined />
+                        <span>ADB 工具箱</span>
+                      </Space>
+                    ),
+                    children: (
+                      <AdbToolboxView
+                        adb={remoteAdb.adb}
+                        deviceId={deviceId}
+                        device={device}
+                        isRemote
+                        onDeviceChanged={() => scheduleReloadDevice(1500)}
+                      />
+                    ),
                   },
                   {
                     key: 'files',
@@ -249,17 +430,7 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
                         <span>文件管理</span>
                       </Space>
                     ),
-                    children: <FileManagerView adb={remoteAdb.adb} />,
-                  },
-                  {
-                    key: 'screenshot',
-                    label: (
-                      <Space size={4}>
-                        <CameraOutlined />
-                        <span>快速截图</span>
-                      </Space>
-                    ),
-                    children: <ScreenshotView adb={remoteAdb.adb} />,
+                    children: <FileManagerView adb={remoteAdb.adb} deviceId={deviceId} />,
                   },
                   {
                     key: 'apk',
@@ -276,6 +447,81 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
                         currentAgentVersion={device?.agentVersionName}
                         currentAgentVersionCode={device?.agentVersionCode}
                         onUpgradeSuccess={() => scheduleReloadDevice(3500)}
+                      />
+                    ),
+                  },
+                  {
+                    key: 'shell',
+                    label: (
+                      <Space size={4}>
+                        <CodeOutlined />
+                        <span>Shell 终端</span>
+                      </Space>
+                    ),
+                    children: <ShellView adb={remoteAdb.adb} deviceId={deviceId} />,
+                  },
+                  {
+                    key: 'logcat',
+                    label: (
+                      <Space size={4}>
+                        <BugOutlined />
+                        <span>Logcat 诊断</span>
+                      </Space>
+                    ),
+                    children: (
+                      <LogcatView
+                        adb={remoteAdb.adb}
+                        deviceId={deviceId}
+                        deviceName={deviceDisplayName}
+                      />
+                    ),
+                  },
+                  {
+                    key: 'screenshot',
+                    label: (
+                      <Space size={4}>
+                        <CameraOutlined />
+                        <span>快速截图</span>
+                      </Space>
+                    ),
+                    children: <ScreenshotView adb={remoteAdb.adb} />,
+                  },
+                  {
+                    key: 'info',
+                    label: (
+                      <Space size={4}>
+                        <InfoCircleOutlined />
+                        <span>硬件与状态</span>
+                      </Space>
+                    ),
+                    children: (
+                      <DeviceInfoView
+                        adb={remoteAdb.adb}
+                        onSyncToServer={async (info) => {
+                          await syncDeviceFromUsb({
+                            deviceUuid: info.deviceUUID || device?.deviceUuid,
+                            brand: info.brand,
+                            manufacturer: info.manufacturer,
+                            model: info.model,
+                            cpuModel: info.cpuInfo,
+                            osName: info.osName,
+                            osVersion: info.osVersion,
+                            osBuild: info.osBuild,
+                            androidVersion: info.androidVersion,
+                            sdkInt: info.sdkVersion ? Number(info.sdkVersion) : undefined,
+                            serialNumber: info.serialNumber,
+                            screenResolution: info.resolution,
+                            imei: info.imei,
+                            imei2: info.imei2,
+                            meid: info.meid,
+                            totalRamMb: info.ramTotal,
+                            totalStorageGb: info.storageTotal
+                              ? Math.round(info.storageTotal / 1024)
+                              : undefined,
+                            isEnterpriseMode: info.isEnterpriseMode,
+                          });
+                          scheduleReloadDevice(1000);
+                        }}
                       />
                     ),
                   },
@@ -298,30 +544,44 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
                 gap: 10,
               }}
             >
-              <DesktopOutlined style={{ fontSize: 38, color: '#1677ff' }} />
-              <Typography.Text strong style={{ fontSize: 15 }}>
-                通过 Smux v2 反向隧道直连手机 WebADB（127.0.0.1:{adbPort}）
-              </Typography.Text>
-              <Typography.Text type="secondary" style={{ maxWidth: 520, fontSize: 12 }}>
-                免公网暴露、零客户端软件，连接后即可开启 60fps Scrcpy 实时投屏、Shell 终端、文件管理与 APK 推送安装。若 5555 端口未开启，可切换至「无障碍远程桌面」免 ADB 操控。
-              </Typography.Text>
-              <Space wrap style={{ marginTop: 4 }}>
-                <Button
-                  type="primary"
-                  icon={<LinkOutlined />}
-                  loading={remoteAdb.connecting}
-                  onClick={() => remoteAdb.connect(adbPort)}
-                >
-                  立即连接远程 WebADB
-                </Button>
-                <Button
-                  icon={<ThunderboltOutlined />}
-                  loading={enablingAdb}
-                  onClick={handleEnableRemoteWebAdb}
-                >
-                  远程开启 / 探测端口
-                </Button>
-              </Space>
+              {isAutoConnecting ? (
+                <>
+                  <Spin size="large" />
+                  <Typography.Text strong style={{ fontSize: 15 }}>
+                    正在自动建立远程 WebADB 连接...
+                  </Typography.Text>
+                  <Typography.Text type="secondary" style={{ maxWidth: 520, fontSize: 12 }}>
+                    正在通过 Smux v2 反向隧道直连手机 127.0.0.1:{adbPort}，连接成功后将自动进入目标调试面板。
+                  </Typography.Text>
+                </>
+              ) : (
+                <>
+                  <DesktopOutlined style={{ fontSize: 38, color: '#1677ff' }} />
+                  <Typography.Text strong style={{ fontSize: 15 }}>
+                    通过 Smux v2 反向隧道直连手机 WebADB（127.0.0.1:{adbPort}）
+                  </Typography.Text>
+                  <Typography.Text type="secondary" style={{ maxWidth: 540, fontSize: 12 }}>
+                    免公网暴露、零客户端软件，连接后即可开启 60fps Scrcpy 实时投屏、应用卸载管理、ADB 系统工具箱、文件管理、APK 推送安装、Shell 终端、Logcat 实时诊断与硬件状态采集。若 5555 端口未开启，可切换至「无障碍远程桌面」免 ADB 操控。
+                  </Typography.Text>
+                  <Space wrap style={{ marginTop: 4 }}>
+                    <Button
+                      type="primary"
+                      icon={<LinkOutlined />}
+                      loading={remoteAdb.connecting}
+                      onClick={() => remoteAdb.connect(adbPort)}
+                    >
+                      立即连接远程 WebADB
+                    </Button>
+                    <Button
+                      icon={<ThunderboltOutlined />}
+                      loading={enablingAdb}
+                      onClick={handleEnableRemoteWebAdb}
+                    >
+                      远程开启 / 探测端口
+                    </Button>
+                  </Space>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -341,7 +601,7 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
       children: (
         <AccessibilityView
           deviceId={deviceId}
-          deviceName={device?.name || `device_${deviceId}`}
+          deviceName={deviceDisplayName}
         />
       ),
     });
@@ -349,7 +609,8 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
 
   return (
     <Tabs
-      defaultActiveKey={canWebAdb ? 'webadb' : 'accessibility'}
+      activeKey={effectiveMainTab}
+      onChange={setMainActiveTab}
       type="card"
       size="small"
       destroyInactiveTabPane

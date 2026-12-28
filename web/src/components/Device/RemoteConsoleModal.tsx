@@ -3,11 +3,12 @@ import { Badge, Button, Space, Tag, Tooltip } from 'antd';
 import React, { useCallback, useEffect, useState } from 'react';
 import WorkspaceModal from '@/components/Layout/WorkspaceModal';
 import OsBadge from './OsBadge';
-import RemoteConsoleContent from './RemoteConsoleContent';
+import RemoteConsoleContent, { type RemoteOpenOptions } from './RemoteConsoleContent';
 
 export interface RemoteConsoleModalProps {
   deviceId: number | string | null;
   open: boolean;
+  initialOptions?: RemoteOpenOptions;
   onClose: () => void;
   onOpenDetail?: (deviceId: number | string) => void;
 }
@@ -15,6 +16,7 @@ export interface RemoteConsoleModalProps {
 const RemoteConsoleModal: React.FC<RemoteConsoleModalProps> = ({
   deviceId,
   open,
+  initialOptions,
   onClose,
   onOpenDetail,
 }) => {
@@ -30,6 +32,29 @@ const RemoteConsoleModal: React.FC<RemoteConsoleModalProps> = ({
   const handleDeviceLoaded = useCallback((dev: API.Device) => {
     setDevice(dev);
   }, []);
+
+  const handleOpenInNewTab = () => {
+    if (deviceId == null) return;
+    const sp = new URLSearchParams();
+    if (initialOptions?.initialMainTab) {
+      sp.set('mainTab', initialOptions.initialMainTab);
+    }
+    if (initialOptions?.initialWebAdbTab) {
+      sp.set('webadbTab', initialOptions.initialWebAdbTab);
+    }
+    if (initialOptions?.targetPackage) {
+      sp.set('pkg', initialOptions.targetPackage);
+    }
+    if (initialOptions?.autoConnectWebAdb) {
+      sp.set('autoConnect', '1');
+    }
+    const qs = sp.toString();
+    window.open(
+      `/devices/${deviceId}/remote${qs ? `?${qs}` : ''}`,
+      '_blank',
+      'noopener,noreferrer',
+    );
+  };
 
   return (
     <WorkspaceModal
@@ -86,11 +111,7 @@ const RemoteConsoleModal: React.FC<RemoteConsoleModalProps> = ({
             <Button
               size="small"
               icon={<ExportOutlined />}
-              onClick={() => {
-                if (deviceId != null) {
-                  window.open(`/devices/${deviceId}/remote`, '_blank', 'noopener,noreferrer');
-                }
-              }}
+              onClick={handleOpenInNewTab}
             >
               新标签打开
             </Button>
@@ -102,6 +123,10 @@ const RemoteConsoleModal: React.FC<RemoteConsoleModalProps> = ({
         <RemoteConsoleContent
           key={String(deviceId)}
           deviceId={deviceId}
+          initialMainTab={initialOptions?.initialMainTab}
+          initialWebAdbTab={initialOptions?.initialWebAdbTab}
+          targetPackage={initialOptions?.targetPackage}
+          autoConnectWebAdb={initialOptions?.autoConnectWebAdb}
           onDeviceLoaded={handleDeviceLoaded}
         />
       )}

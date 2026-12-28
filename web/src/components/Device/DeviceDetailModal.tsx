@@ -16,13 +16,14 @@ import { sendDeviceCommand } from '@/services/device';
 import { formatRelativeTime } from '@/utils/format';
 import DeviceDetailContent from './DeviceDetailContent';
 import OsBadge from './OsBadge';
+import type { RemoteOpenOptions } from './RemoteConsoleContent';
 
 export interface DeviceDetailModalProps {
   deviceId: number | string | null;
   open: boolean;
   initialTab?: string;
   onClose: () => void;
-  onOpenRemote?: (deviceId: number | string) => void;
+  onOpenRemote?: (deviceId: number | string, options?: RemoteOpenOptions) => void;
   onDeviceLoaded?: (device: API.Device) => void;
   onUpdated?: () => void;
 }
@@ -194,6 +195,7 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
           refreshKey={refreshKey}
           onDeviceLoaded={handleDeviceLoaded}
           onUpdated={onUpdated}
+          onOpenRemote={onOpenRemote}
         />
       )}
     </WorkspaceModal>

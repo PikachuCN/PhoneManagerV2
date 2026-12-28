@@ -13,6 +13,7 @@ import { Badge, Button, Space, Tag, message } from 'antd';
 import React, { useCallback, useState } from 'react';
 import DeviceDetailContent from '@/components/Device/DeviceDetailContent';
 import OsBadge from '@/components/Device/OsBadge';
+import type { RemoteOpenOptions } from '@/components/Device/RemoteConsoleContent';
 import RemoteConsoleModal from '@/components/Device/RemoteConsoleModal';
 import { sendDeviceCommand } from '@/services/device';
 import { formatRelativeTime } from '@/utils/format';
@@ -24,10 +25,19 @@ const DeviceDetailPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState('overview');
   const [refreshKey, setRefreshKey] = useState(0);
   const [remoteOpen, setRemoteOpen] = useState(false);
+  const [remoteOptions, setRemoteOptions] = useState<RemoteOpenOptions | undefined>(undefined);
 
   const handleDeviceLoaded = useCallback((dev: API.Device) => {
     setDevice(dev);
   }, []);
+
+  const handleOpenRemote = useCallback(
+    (_targetDeviceId: number | string, options?: RemoteOpenOptions) => {
+      setRemoteOptions(options);
+      setRemoteOpen(true);
+    },
+    [],
+  );
 
   const sendCmd = async (cmd: string, label: string) => {
     if (!id) return;
@@ -113,7 +123,10 @@ const DeviceDetailPage: React.FC = () => {
             key="remote"
             type="primary"
             icon={<DesktopOutlined />}
-            onClick={() => setRemoteOpen(true)}
+            onClick={() => {
+              setRemoteOptions(undefined);
+              setRemoteOpen(true);
+            }}
           >
             远程控制台
           </Button>
@@ -127,13 +140,18 @@ const DeviceDetailPage: React.FC = () => {
           onTabChange={setActiveTab}
           refreshKey={refreshKey}
           onDeviceLoaded={handleDeviceLoaded}
+          onOpenRemote={handleOpenRemote}
         />
       )}
 
       <RemoteConsoleModal
         deviceId={id || null}
         open={remoteOpen}
-        onClose={() => setRemoteOpen(false)}
+        initialOptions={remoteOptions}
+        onClose={() => {
+          setRemoteOpen(false);
+          setRemoteOptions(undefined);
+        }}
       />
     </PageContainer>
   );

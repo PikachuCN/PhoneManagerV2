@@ -14,6 +14,7 @@ import (
 const (
 	ctxUserAccessKey          = "userAccess"
 	ctxSkipAuditMiddlewareKey = "skipAuditMiddleware"
+	ctxAuditHandledKey        = "auditHandled"
 )
 
 func getUserAccess(c *gin.Context) *auth.UserAccess {
@@ -115,7 +116,7 @@ func (s *Server) AuditMiddleware() gin.HandlerFunc {
 		start := time.Now()
 		c.Next()
 
-		if c.GetBool(ctxSkipAuditMiddlewareKey) {
+		if c.GetBool(ctxSkipAuditMiddlewareKey) || c.GetBool(ctxAuditHandledKey) {
 			return
 		}
 

@@ -563,6 +563,13 @@ declare namespace API {
     eventTime: string;
   }
 
+  export interface WebAdbAuditPayload {
+    action: string;
+    target?: string;
+    result?: 'success' | 'failed' | 'warning';
+    detail?: string;
+  }
+
   export interface DeviceLog {
     id: number;
     deviceId: number;

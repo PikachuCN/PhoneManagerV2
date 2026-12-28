@@ -33,6 +33,10 @@ import { sendDeviceCommand } from '@/services/device';
 import { listApkReleases, pushOtaUpgrade } from '@/services/ota';
 import { formatBytes } from '@/utils/format';
 import {
+  reportAuditIfRemote,
+  triggerDeviceAppsRefreshIfRemote,
+} from '@/utils/webadb/adbHelpers';
+import {
   AGENT_PACKAGE,
   AGENT_PROVISIONING_URI,
   executeCommand,
@@ -326,6 +330,12 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
           rawOutput: setOut.trim(),
         });
         message.error('appops 权限修复失败');
+        reportAuditIfRemote(deviceId, {
+          action: 'appops_fix',
+          target: AGENT_PACKAGE,
+          result: 'failed',
+          detail: setOut.trim().slice(0, 500) || 'appops 权限修复命令返回异常',
+        });
       } else if (parsed.mode === 'allow') {
         setRescueResult({
           type: 'success',
@@ -334,6 +344,12 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
           rawOutput: parsed.raw,
         });
         message.success('已放行客户端安装未知应用权限 (allow)');
+        reportAuditIfRemote(deviceId, {
+          action: 'appops_fix',
+          target: AGENT_PACKAGE,
+          result: 'success',
+          detail: `已放行 REQUEST_INSTALL_PACKAGES (${parsed.summary})`,
+        });
       } else {
         setRescueResult({
           type: 'warning',
@@ -342,6 +358,12 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
           rawOutput: [setOut.trim(), parsed.raw].filter(Boolean).join('\n'),
         });
         message.warning('appops 命令已执行，请留意返回状态');
+        reportAuditIfRemote(deviceId, {
+          action: 'appops_fix',
+          target: AGENT_PACKAGE,
+          result: 'warning',
+          detail: `已下发 appops 放行命令，当前状态：${parsed.summary}`,
+        });
       }
     } catch (e: any) {
       if (!isMountedRef.current) return;
@@ -352,6 +374,12 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
         detail: errMsg,
       });
       message.error(`执行 appops 失败: ${errMsg}`);
+      reportAuditIfRemote(deviceId, {
+        action: 'appops_fix',
+        target: AGENT_PACKAGE,
+        result: 'failed',
+        detail: errMsg.slice(0, 500),
+      });
     } finally {
       if (isMountedRef.current) {
         setFixingAppOps(false);
@@ -448,6 +476,8 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
         .filter(Boolean)
         .join('\n');
 
+      const targetTag = `${selectedRelease.packageName || AGENT_PACKAGE}@v${selectedRelease.versionName}`;
+
       if (installSuccess) {
         setOtaProgress(100);
         setOtaStepText('升级完成');
@@ -461,6 +491,13 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
           rawOutput: combinedOut || 'Success',
         });
         message.success(`ADB 覆盖升级成功：v${selectedRelease.versionName}`);
+        reportAuditIfRemote(deviceId, {
+          action: 'ota_rescue_upgrade',
+          target: targetTag,
+          result: 'success',
+          detail: `通过 WebADB 一键救援覆盖升级至 v${selectedRelease.versionName} (code ${selectedRelease.versionCode})`,
+        });
+        triggerDeviceAppsRefreshIfRemote(deviceId);
         onUpgradeSuccess?.();
       } else if (isUsbInstallRestrictedError(combinedOut)) {
         // (c) 小米等设备未开启开发者选项「USB 安装」时的精准引导与客户端通道一键兜底
@@ -476,6 +513,12 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
           usbRestricted: true,
         });
         message.warning('设备未开启「USB 安装」，已放行 appops 权限，可改由客户端通道升级');
+        reportAuditIfRemote(deviceId, {
+          action: 'ota_rescue_upgrade',
+          target: targetTag,
+          result: 'warning',
+          detail: '已放行 appops 权限，但设备未开启「USB 安装」(INSTALL_FAILED_USER_RESTRICTED)',
+        });
       } else if (isAdbTransportClosedError(installOut) && !combinedOut.toLowerCase().includes('failure')) {
         // 远程 WebADB 经 Smux 隧道覆盖升级 Agent 自身时，Android 替换包会立即重启旧进程导致隧道瞬断
         setOtaProgress(100);
@@ -488,6 +531,13 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
           rawOutput: combinedOut,
         });
         message.info('远程 ADB 通道在安装时断开，请稍候核对设备是否已自动升级重连');
+        reportAuditIfRemote(deviceId, {
+          action: 'ota_rescue_upgrade',
+          target: targetTag,
+          result: 'warning',
+          detail: '覆盖升级 Agent 期间 ADB 隧道瞬断（Agent 可能已重启生效）',
+        });
+        triggerDeviceAppsRefreshIfRemote(deviceId);
         onUpgradeSuccess?.();
       } else {
         setOtaProgress(0);
@@ -500,6 +550,12 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
           rawOutput: combinedOut || '无输出',
         });
         message.error('ADB 覆盖升级失败，请查看下方错误详情');
+        reportAuditIfRemote(deviceId, {
+          action: 'ota_rescue_upgrade',
+          target: targetTag,
+          result: 'failed',
+          detail: (combinedOut || 'pm install 未返回 Success').slice(0, 500),
+        });
       }
     } catch (e: any) {
       if (!isMountedRef.current) return;
@@ -512,6 +568,12 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
         detail: errMsg,
       });
       message.error(`升级失败: ${errMsg}`);
+      reportAuditIfRemote(deviceId, {
+        action: 'ota_rescue_upgrade',
+        target: `${selectedRelease.packageName || AGENT_PACKAGE}@v${selectedRelease.versionName}`,
+        result: 'failed',
+        detail: errMsg.slice(0, 500),
+      });
     } finally {
       if (isMountedRef.current) {
         setOtaUpgrading(false);
@@ -561,6 +623,13 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
           usbRestricted: false,
         });
         message.success('已改由客户端通道下发升级指令');
+        reportAuditIfRemote(deviceId, {
+          action: 'ota_rescue_fallback',
+          target: `${selectedRelease.packageName || AGENT_PACKAGE}@v${selectedRelease.versionName}`,
+          result: 'success',
+          detail: `USB 安装受限后已通过客户端通道下发 v${selectedRelease.versionName} 升级指令`,
+        });
+        triggerDeviceAppsRefreshIfRemote(deviceId);
         onUpgradeSuccess?.();
       } else if (canPushOta) {
         const numericId = Number(deviceId);
@@ -592,6 +661,13 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
           usbRestricted: false,
         });
         message.success('已通过 OTA 通道下发升级任务');
+        reportAuditIfRemote(deviceId, {
+          action: 'ota_rescue_fallback',
+          target: `${selectedRelease.packageName || AGENT_PACKAGE}@v${selectedRelease.versionName}`,
+          result: 'success',
+          detail: `USB 安装受限后已通过 OTA 通道下发 v${selectedRelease.versionName} 升级任务`,
+        });
+        triggerDeviceAppsRefreshIfRemote(deviceId);
         onUpgradeSuccess?.();
       }
     } catch (e: any) {
@@ -617,7 +693,7 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
     setTasks((prev) => prev.map((t) => (t.name === name ? { ...t, ...patch } : t)));
   };
 
-  const installApk = async (file: File) => {
+  const installApk = async (file: File): Promise<boolean> => {
     const remotePath = `/data/local/tmp/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
     updateTask(file.name, { status: 'pushing', progress: 20 });
 
@@ -638,26 +714,53 @@ const ApkInstallView: React.FC<ApkInstallViewProps> = ({
 
       updateTask(file.name, { status: 'installing', progress: 65 });
       const result = await executeCommand(adb, `pm install -r "${remotePath}"`);
-      if (result.toLowerCase().includes('success')) {
+      const ok = result.toLowerCase().includes('success');
+      if (ok) {
         updateTask(file.name, { status: 'success', progress: 100, message: '安装成功' });
+        reportAuditIfRemote(deviceId, {
+          action: 'apk_install',
+          target: file.name,
+          result: 'success',
+          detail: `通过 WebADB 本地推送安装 APK 成功 (${formatBytes(file.size)})`,
+        });
       } else {
         updateTask(file.name, { status: 'failed', message: result || '安装失败' });
+        reportAuditIfRemote(deviceId, {
+          action: 'apk_install',
+          target: file.name,
+          result: 'failed',
+          detail: (result || '安装失败').slice(0, 500),
+        });
       }
       executeCommand(adb, `rm -f "${remotePath}"`).catch(() => {});
+      return ok;
     } catch (e: any) {
-      updateTask(file.name, { status: 'failed', message: e?.message || String(e) });
+      const errMsg = e?.message || String(e);
+      updateTask(file.name, { status: 'failed', message: errMsg });
+      reportAuditIfRemote(deviceId, {
+        action: 'apk_install',
+        target: file.name,
+        result: 'failed',
+        detail: errMsg.slice(0, 500),
+      });
+      return false;
     }
   };
 
   const handleUpload = async (fileList: UploadFile[]) => {
     setTasks(fileList.map((f) => ({ name: f.name, size: f.size || 0, status: 'pending' })));
     setInstalling(true);
+    let anySuccess = false;
     for (const f of fileList) {
       if (f.originFileObj) {
-        await installApk(f.originFileObj);
+        const ok = await installApk(f.originFileObj);
+        if (ok) anySuccess = true;
       }
     }
     setInstalling(false);
+    if (anySuccess) {
+      triggerDeviceAppsRefreshIfRemote(deviceId);
+    }
   };
 
   const statusColor = (s: InstallTask['status']) =>

@@ -222,8 +222,19 @@ export function sendDeviceCommand(
   return apiPost(`/api/v1/devices/${id}/command`, { commandType, payload });
 }
 
-export function queryDeviceApps(id: number | string) {
-  return apiPost(`/api/v1/devices/${id}/query-apps`);
+export function queryDeviceApps(id: number | string, options?: { silent?: boolean }) {
+  return apiPost(`/api/v1/devices/${id}/query-apps`, undefined, options);
+}
+
+export function reportWebAdbAudit(
+  id: number | string,
+  payload: API.WebAdbAuditPayload,
+) {
+  return apiPost<{ recorded: boolean }>(
+    `/api/v1/devices/${id}/webadb/audit`,
+    payload,
+    { silent: true },
+  );
 }
 
 export function sendBatchDeviceCommand(
@@ -258,8 +269,12 @@ export function getDeviceTraffic(id: number | string, params?: Record<string, an
   return apiGet<API.DeviceTrafficResponse>(`/api/v1/devices/${id}/traffic`, params);
 }
 
-export function getDeviceApps(id: number | string, params?: Record<string, any>) {
-  return apiGet<API.DeviceApp[]>(`/api/v1/devices/${id}/apps`, params);
+export function getDeviceApps(
+  id: number | string,
+  params?: Record<string, any>,
+  options?: { silent?: boolean },
+) {
+  return apiGet<API.DeviceApp[]>(`/api/v1/devices/${id}/apps`, params, options);
 }
 
 export function getDeviceAppEvents(id: number | string, params?: Record<string, any>) {

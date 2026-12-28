@@ -4,6 +4,7 @@ import {
   DashboardOutlined,
   DatabaseOutlined,
   DeleteOutlined,
+  DesktopOutlined,
   FileTextOutlined,
   GlobalOutlined,
   IdcardOutlined,
@@ -42,6 +43,7 @@ import {
   Typography,
   message,
 } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bar,
@@ -58,6 +60,7 @@ import {
 import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
 import DeviceRecordingsTab from './DeviceRecordingsTab';
 import OsBadge from './OsBadge';
+import type { RemoteOpenOptions } from './RemoteConsoleContent';
 import {
   getDeviceAppEvents,
   getDeviceApps,
@@ -83,6 +86,7 @@ import {
   MCMS_STATUS_MAP,
   parseDeviceCustomFields,
 } from '@/utils/format';
+import { AGENT_PACKAGE } from '@/utils/webadb/deviceInfoCollector';
 
 function parsePolicy(raw: API.EnterprisePolicy | string | undefined): API.EnterprisePolicy {
   if (!raw) return {};
@@ -120,6 +124,7 @@ export interface DeviceDetailContentProps {
   refreshKey?: number;
   onDeviceLoaded?: (device: API.Device) => void;
   onUpdated?: () => void;
+  onOpenRemote?: (deviceId: number | string, options?: RemoteOpenOptions) => void;
 }
 
 const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
@@ -129,6 +134,7 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
   refreshKey = 0,
   onDeviceLoaded,
   onUpdated,
+  onOpenRemote,
 }) => {
   const access = useAccess();
   const [internalTab, setInternalTab] = useState('overview');
@@ -402,6 +408,70 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
     cellularMB: Number(((t.agentCellularBytes || 0) / 1024 / 1024).toFixed(2)),
     systemMB: Number((((t.apkDownloadBytes || 0) + (t.logUploadBytes || 0)) / 1024 / 1024).toFixed(2)),
   }));
+
+  const canRemoteWebAdbApps = Boolean(access.can('device:webadb:remote') && onOpenRemote);
+
+  const appColumns: ColumnsType<API.DeviceApp> = [
+    { title: '应用名', dataIndex: 'appName', width: 136, ellipsis: true },
+    {
+      title: '包名',
+      dataIndex: 'packageName',
+      width: 196,
+      ellipsis: true,
+      render: (v: string) => (
+        <span className="pm-mono" style={{ fontSize: 12 }}>
+          {v}
+        </span>
+      ),
+    },
+    { title: '版本', dataIndex: 'versionName', width: 88, ellipsis: true },
+    {
+      title: '类型',
+      dataIndex: 'isSystem',
+      width: 68,
+      render: (v: boolean) =>
+        v ? (
+          <Tag style={{ marginInlineEnd: 0 }}>系统</Tag>
+        ) : (
+          <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+            第三方
+          </Tag>
+        ),
+    },
+    ...(canRemoteWebAdbApps
+      ? [
+          {
+            title: '操作',
+            key: 'actions',
+            width: 102,
+            fixed: 'right' as const,
+            align: 'center' as const,
+            render: (_: unknown, record: API.DeviceApp) =>
+              record.packageName === AGENT_PACKAGE ? (
+                <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                  受保护
+                </Tag>
+              ) : (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 2 }}
+                  onClick={() =>
+                    onOpenRemote?.(deviceId, {
+                      initialMainTab: 'webadb',
+                      initialWebAdbTab: 'apps',
+                      targetPackage: record.packageName,
+                      autoConnectWebAdb: true,
+                    })
+                  }
+                >
+                  WebADB 管控
+                </Button>
+              ),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <Spin spinning={loading}>
@@ -1231,8 +1301,24 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                   <ProCard
                     title="已安装应用清单"
                     bordered
+                    headStyle={{ flexWrap: 'wrap', gap: 8 }}
                     extra={
-                      <Space>
+                      <Space size={6} wrap>
+                        {canRemoteWebAdbApps && (
+                          <Button
+                            size="small"
+                            icon={<DesktopOutlined />}
+                            onClick={() =>
+                              onOpenRemote?.(deviceId, {
+                                initialMainTab: 'webadb',
+                                initialWebAdbTab: 'apps',
+                                autoConnectWebAdb: true,
+                              })
+                            }
+                          >
+                            WebADB 应用管理
+                          </Button>
+                        )}
                         <Button
                           size="small"
                           type="primary"
@@ -1252,34 +1338,15 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                       </Space>
                     }
                   >
-                    <Table
+                    <Table<API.DeviceApp>
                       rowKey="packageName"
                       loading={appsLoading}
                       dataSource={apps}
                       size="small"
-                      scroll={{ x: 'max-content' }}
+                      tableLayout="fixed"
+                      scroll={{ x: canRemoteWebAdbApps ? 590 : 488 }}
                       pagination={{ pageSize: 15 }}
-                      columns={[
-                        { title: '应用名', dataIndex: 'appName', width: 160, ellipsis: true },
-                        {
-                          title: '包名',
-                          dataIndex: 'packageName',
-                          width: 240,
-                          ellipsis: true,
-                          render: (v) => (
-                            <span className="pm-mono" style={{ fontSize: 12 }}>
-                              {v}
-                            </span>
-                          ),
-                        },
-                        { title: '版本', dataIndex: 'versionName', width: 110, ellipsis: true },
-                        {
-                          title: '类型',
-                          dataIndex: 'isSystem',
-                          width: 80,
-                          render: (v) => (v ? <Tag>系统</Tag> : <Tag color="blue">第三方</Tag>),
-                        },
-                      ]}
+                      columns={appColumns}
                     />
                   </ProCard>
                 </Col>

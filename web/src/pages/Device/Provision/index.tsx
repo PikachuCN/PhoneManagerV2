@@ -1,5 +1,7 @@
 import {
   AndroidOutlined,
+  AppstoreOutlined,
+  BugOutlined,
   CameraOutlined,
   CheckCircleOutlined,
   CloudOutlined,
@@ -10,6 +12,7 @@ import {
   DisconnectOutlined,
   FolderOpenOutlined,
   GlobalOutlined,
+  InfoCircleOutlined,
   KeyOutlined,
   PlusOutlined,
   QrcodeOutlined,
@@ -68,9 +71,12 @@ import BootstrapApkPanel, {
   dedupServerUrls,
   parseMultilineServerUrls,
 } from '@/components/Ota/BootstrapApkPanel';
+import AdbToolboxView from '@/components/WebAdb/AdbToolboxView';
 import ApkInstallView from '@/components/WebAdb/ApkInstallView';
+import AppManagerView from '@/components/WebAdb/AppManagerView';
 import DeviceInfoView from '@/components/WebAdb/DeviceInfoView';
 import FileManagerView from '@/components/WebAdb/FileManagerView';
+import LogcatView from '@/components/WebAdb/LogcatView';
 import ScrcpyView from '@/components/WebAdb/ScrcpyView';
 import ScreenshotView from '@/components/WebAdb/ScreenshotView';
 import ShellView from '@/components/WebAdb/ShellView';
@@ -145,6 +151,8 @@ const ProvisionPage: React.FC = () => {
   const [provisioning, setProvisioning] = useState(false);
   const [stepLogs, setStepLogs] = useState<ProvisionStepLog[]>([]);
   const [usbDetectedInfo, setUsbDetectedInfo] = useState<UsbDeviceInfo | null>(null);
+  const [usbToolTab, setUsbToolTab] = useState<string>('info');
+  const [usbAppFilterPkg, setUsbAppFilterPkg] = useState<string>('');
 
   // 企业二维码生成器状态
   const [qrForm] = Form.useForm();
@@ -268,6 +276,7 @@ const ProvisionPage: React.FC = () => {
   useEffect(() => {
     if (!webAdb.connected || !webAdb.adb) {
       setUsbDetectedInfo(null);
+      setUsbAppFilterPkg('');
       return;
     }
     let cancelled = false;
@@ -1153,11 +1162,18 @@ const ProvisionPage: React.FC = () => {
                 {webAdb.connected && webAdb.adb && (
                   <ProCard title="本地 USB WebADB 全宽调试工具箱" bordered>
                     <Tabs
-                      defaultActiveKey="info"
+                      activeKey={usbToolTab}
+                      onChange={setUsbToolTab}
+                      destroyInactiveTabPane={false}
                       items={[
                         {
                           key: 'info',
-                          label: '硬件与 Agent 信息',
+                          label: (
+                            <Space size={4}>
+                              <InfoCircleOutlined />
+                              <span>硬件与 Agent 信息</span>
+                            </Space>
+                          ),
                           children: (
                             <DeviceInfoView
                               adb={webAdb.adb}
@@ -1197,17 +1213,46 @@ const ProvisionPage: React.FC = () => {
                               <span>Scrcpy 投屏</span>
                             </Space>
                           ),
-                          children: <ScrcpyView adb={webAdb.adb} />,
+                          children: (
+                            <ScrcpyView
+                              adb={webAdb.adb}
+                              deviceName={webAdb.deviceName || webAdb.deviceSerial || 'usb_device'}
+                              onNavigateToPackage={(pkg) => {
+                                setUsbAppFilterPkg(pkg);
+                                setUsbToolTab('apps');
+                              }}
+                            />
+                          ),
                         },
                         {
-                          key: 'shell',
+                          key: 'apps',
                           label: (
                             <Space size={4}>
-                              <CodeOutlined />
-                              <span>Shell 终端</span>
+                              <AppstoreOutlined />
+                              <span>应用管理</span>
                             </Space>
                           ),
-                          children: <ShellView adb={webAdb.adb} />,
+                          children: (
+                            <AppManagerView
+                              adb={webAdb.adb}
+                              initialFilterPackage={usbAppFilterPkg}
+                            />
+                          ),
+                        },
+                        {
+                          key: 'toolbox',
+                          label: (
+                            <Space size={4}>
+                              <ToolOutlined />
+                              <span>ADB 工具箱</span>
+                            </Space>
+                          ),
+                          children: (
+                            <AdbToolboxView
+                              adb={webAdb.adb}
+                              isRemote={false}
+                            />
+                          ),
                         },
                         {
                           key: 'files',
@@ -1220,16 +1265,6 @@ const ProvisionPage: React.FC = () => {
                           children: <FileManagerView adb={webAdb.adb} />,
                         },
                         {
-                          key: 'screenshot',
-                          label: (
-                            <Space size={4}>
-                              <CameraOutlined />
-                              <span>截屏</span>
-                            </Space>
-                          ),
-                          children: <ScreenshotView adb={webAdb.adb} />,
-                        },
-                        {
                           key: 'apk',
                           label: (
                             <Space size={4}>
@@ -1238,6 +1273,41 @@ const ProvisionPage: React.FC = () => {
                             </Space>
                           ),
                           children: <ApkInstallView adb={webAdb.adb} />,
+                        },
+                        {
+                          key: 'shell',
+                          label: (
+                            <Space size={4}>
+                              <CodeOutlined />
+                              <span>Shell 终端</span>
+                            </Space>
+                          ),
+                          children: <ShellView adb={webAdb.adb} />,
+                        },
+                        {
+                          key: 'logcat',
+                          label: (
+                            <Space size={4}>
+                              <BugOutlined />
+                              <span>Logcat 诊断</span>
+                            </Space>
+                          ),
+                          children: (
+                            <LogcatView
+                              adb={webAdb.adb}
+                              deviceName={webAdb.deviceName || webAdb.deviceSerial || 'usb_device'}
+                            />
+                          ),
+                        },
+                        {
+                          key: 'screenshot',
+                          label: (
+                            <Space size={4}>
+                              <CameraOutlined />
+                              <span>截屏</span>
+                            </Space>
+                          ),
+                          children: <ScreenshotView adb={webAdb.adb} />,
                         },
                       ]}
                     />

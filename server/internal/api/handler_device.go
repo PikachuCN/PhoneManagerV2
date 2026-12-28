@@ -753,6 +753,14 @@ func (s *Server) handleSyncFromUSB(c *gin.Context) {
 
 	var dev *model.Device
 	if foundUUID && foundHW && byUUID.ID != byHW.ID {
+		if !ua.Scope.CanAccessGroup(byHW.GroupID) || !ua.Scope.CanAccessGroup(byUUID.GroupID) {
+			Forbidden(c, "无权合并或更新其他分组下的设备")
+			return
+		}
+		if byHW.IsPermanentlyDeleted || byUUID.IsPermanentlyDeleted {
+			Forbidden(c, "该设备已被停用，请先在已停用列表中恢复激活后再同步")
+			return
+		}
 		_ = s.mergeDevicesInternal(byHW.ID, byUUID.ID, req.DeviceUUID)
 		_ = s.db.First(&byHW, byHW.ID)
 		dev = &byHW
@@ -760,6 +768,11 @@ func (s *Server) handleSyncFromUSB(c *gin.Context) {
 		dev = &byHW
 	} else if foundUUID {
 		dev = &byUUID
+	}
+
+	if dev != nil && !ua.Scope.CanAccessGroup(dev.GroupID) {
+		Forbidden(c, "无权更新该分组下的设备")
+		return
 	}
 
 	if dev != nil && dev.IsPermanentlyDeleted {
@@ -779,6 +792,10 @@ func (s *Server) handleSyncFromUSB(c *gin.Context) {
 			if err := s.db.Where("code = ?", "default").First(&defGrp).Error; err == nil {
 				groupID = defGrp.ID
 			}
+		}
+		if !ua.Scope.CanAccessGroup(groupID) {
+			Forbidden(c, "无权写入目标设备分组")
+			return
 		}
 		name := strings.TrimSpace(req.Name)
 		if name == "" {
@@ -1397,6 +1414,119 @@ func (s *Server) handleDeviceWebAdbWS(c *gin.Context) {
 		return
 	}
 	s.webAdbGW.ServeWS(c, dev, ua.User.ID, ua.User.Username)
+}
+
+func sanitizeWebAdbAuditAction(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '_' || r == '-' || r == ':' || r == '.' {
+			b.WriteRune(r)
+			if b.Len() >= 64 {
+				break
+			}
+		}
+	}
+	return b.String()
+}
+
+func normalizeWebAdbAuditResult(raw string) string {
+	cleaned := strings.ToLower(strings.TrimSpace(raw))
+	switch cleaned {
+	case "", "success":
+		return "success"
+	case "failed":
+		return "failed"
+	case "warning":
+		return "warning"
+	default:
+		cleaned = strings.NewReplacer("\r", " ", "\n", " ").Replace(cleaned)
+		return truncateRunes(cleaned, 32)
+	}
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	return string([]rune(s)[:maxRunes])
+}
+
+// handleDeviceWebAdbAudit records fine-grained sensitive remote WebADB operations into SysAuditLog.
+func (s *Server) handleDeviceWebAdbAudit(c *gin.Context) {
+	ua := getUserAccess(c)
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的设备 ID")
+		return
+	}
+	dev, allowed := auth.CanAccessDevice(s.db, ua.Scope, id)
+	if !allowed {
+		Forbidden(c, "设备不存在或无权访问")
+		return
+	}
+
+	var req struct {
+		Action string `json:"action"`
+		Target string `json:"target"`
+		Result string `json:"result"`
+		Detail string `json:"detail"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "审计参数格式错误")
+		return
+	}
+
+	action := sanitizeWebAdbAuditAction(req.Action)
+	if action == "" {
+		BadRequest(c, "审计操作类型 action 不能为空")
+		return
+	}
+
+	result := normalizeWebAdbAuditResult(req.Result)
+	lineCleaner := strings.NewReplacer("\r", " ", "\n", " ")
+	target := truncateRunes(lineCleaner.Replace(req.Target), 256)
+	detail := truncateRunes(lineCleaner.Replace(req.Detail), 1024)
+
+	detailParts := []string{
+		fmt.Sprintf("device=%s", strings.TrimSpace(dev.Name)),
+		fmt.Sprintf("uuid=%s", strings.TrimSpace(dev.DeviceUUID)),
+		fmt.Sprintf("result=%s", result),
+	}
+	if target != "" {
+		detailParts = append(detailParts, fmt.Sprintf("target=%s", target))
+	}
+	if detail != "" {
+		detailParts = append(detailParts, fmt.Sprintf("detail=%s", detail))
+	}
+
+	if err := s.db.Create(&model.SysAuditLog{
+		UserID:     ua.User.ID,
+		Username:   ua.User.Username,
+		Action:     "webadb:" + action,
+		Resource:   "device",
+		ResourceID: fmt.Sprintf("%d", dev.ID),
+		Method:     "ADB",
+		Path:       c.Request.URL.Path,
+		StatusCode: http.StatusOK,
+		ClientIP:   c.ClientIP(),
+		Detail:     strings.Join(detailParts, " | "),
+		CreatedAt:  time.Now().UTC(),
+	}).Error; err != nil {
+		ServerError(c, "写入 WebADB 审计日志失败: "+err.Error())
+		return
+	}
+
+	c.Set(ctxAuditHandledKey, true)
+	OK(c, gin.H{"recorded": true})
 }
 
 func (s *Server) handleDeviceAccessibilityWS(c *gin.Context) {
