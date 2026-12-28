@@ -509,6 +509,7 @@ declare namespace API {
     downloadUrl?: string;
     signatureChecksum?: string;
     serverUrl?: string;
+    serverUrls?: string[];
     enrollmentToken?: string;
     downloadSourceUsed?: 'cloud' | 'local' | 'custom' | string;
     cloudDownloadUrl?: string;
@@ -784,6 +785,65 @@ declare namespace API {
     cloudDeletedCount?: number;
     keptCount?: number;
     deletedIds?: number[];
+  }
+
+  export interface BootstrapPreset {
+    releaseId: number;
+    serverUrls: string[];
+    preferLan: boolean;
+    tokenId?: number;
+    enrollmentToken?: string;
+    includeOpsPassword: boolean;
+    linkExpireMinutes: number;
+    linkMaxDownloads: number;
+    fileNamePrefix?: string;
+  }
+
+  export interface BootstrapPresetResponse {
+    preset: BootstrapPreset;
+    detectedLanUrls: string[];
+    detectedExternalUrl?: string;
+    recommendedServerUrls: string[];
+    hasGlobalOpsPassword: boolean;
+    globalOpsPasswordRequired: boolean;
+  }
+
+  export interface BootstrapBuildPayload {
+    releaseId?: number;
+    serverUrls: string[];
+    preferLan?: boolean;
+    tokenId?: number;
+    enrollmentToken?: string;
+    includeOpsPassword?: boolean;
+    customOpsPassword?: string;
+    fileNamePrefix?: string;
+    expireMinutes?: number;
+    maxDownloads?: number;
+  }
+
+  export interface BootstrapDownloadLink {
+    token: string;
+    fileName: string;
+    fileSize: number;
+    sha256: string;
+    signatureChecksum?: string;
+    releaseId: number;
+    versionName: string;
+    versionCode: number;
+    serverUrls: string[];
+    preferLan: boolean;
+    tokenId?: number;
+    tokenName?: string;
+    groupName?: string;
+    hasOpsPassword: boolean;
+    downloadCount: number;
+    maxDownloads: number;
+    downloadPath: string;
+    lanDownloadUrl?: string;
+    externalDownloadUrl?: string;
+    expiresAt: string;
+    createdBy?: string;
+    createdAt: string;
   }
 
   export interface OtaTask {

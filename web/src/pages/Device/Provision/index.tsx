@@ -1,4 +1,5 @@
 import {
+  AndroidOutlined,
   CameraOutlined,
   CheckCircleOutlined,
   CloudOutlined,
@@ -62,6 +63,10 @@ import PhoneProbeModal, {
   isLoopbackHostname,
   isLoopbackUrl,
 } from '@/components/Network/PhoneProbeModal';
+import BootstrapApkPanel, {
+  dedupServerUrls,
+  parseMultilineServerUrls,
+} from '@/components/Ota/BootstrapApkPanel';
 import ApkInstallView from '@/components/WebAdb/ApkInstallView';
 import DeviceInfoView from '@/components/WebAdb/DeviceInfoView';
 import FileManagerView from '@/components/WebAdb/FileManagerView';
@@ -84,10 +89,16 @@ import { getNetworkSummary } from '@/services/system';
 import { copyText, formatTime } from '@/utils/format';
 import { runUsbProvisionWorkflow, type ProvisionStepLog } from '@/utils/webadb/provisioner';
 
-type ProvisionTabKey = 'usb-provision' | 'usb-tools' | 'qr' | 'tokens';
+type ProvisionTabKey = 'usb-provision' | 'usb-tools' | 'bootstrap-apk' | 'qr' | 'tokens';
 
 function resolveInitialTab(raw: string | null): ProvisionTabKey {
-  if (raw === 'usb-tools' || raw === 'qr' || raw === 'tokens' || raw === 'usb-provision') {
+  if (
+    raw === 'usb-tools' ||
+    raw === 'bootstrap-apk' ||
+    raw === 'qr' ||
+    raw === 'tokens' ||
+    raw === 'usb-provision'
+  ) {
     return raw;
   }
   return 'usb-provision';
@@ -118,6 +129,7 @@ const ProvisionPage: React.FC = () => {
 
   // USB 配机配置（严禁默认带入 localhost / 127.0.0.1）
   const [serverUrl, setServerUrl] = useState<string>(() => getBrowserNonLoopbackOrigin());
+  const [usbBackupUrlsText, setUsbBackupUrlsText] = useState('');
   const [selectedToken, setSelectedToken] = useState('');
   const [usbGroupId, setUsbGroupId] = useState<number | undefined>();
   const [usbDeviceName, setUsbDeviceName] = useState('');
@@ -133,6 +145,7 @@ const ProvisionPage: React.FC = () => {
   // 企业二维码生成器状态
   const [qrForm] = Form.useForm();
   const qrServerUrl = Form.useWatch('serverUrl', qrForm) as string | undefined;
+  const qrBackupServerUrls = Form.useWatch('backupServerUrls', qrForm) as string | undefined;
   const [qrLoading, setQrLoading] = useState(false);
   const [qrResult, setQrResult] = useState<API.EnterpriseQrResult | null>(null);
 
@@ -285,6 +298,19 @@ const ProvisionPage: React.FC = () => {
   );
   const enabledTokenCount = tokens.filter((t) => t.enabled).length;
 
+  const usbBackupUrls = useMemo(
+    () => parseMultilineServerUrls(usbBackupUrlsText),
+    [usbBackupUrlsText],
+  );
+  const usbBackupHasLoopback = useMemo(
+    () => usbBackupUrls.some((u) => isLoopbackUrl(u)),
+    [usbBackupUrls],
+  );
+  const qrBackupHasLoopback = useMemo(
+    () => parseMultilineServerUrls(qrBackupServerUrls || '').some((u) => isLoopbackUrl(u)),
+    [qrBackupServerUrls],
+  );
+
   const handleRunUsbProvision = async () => {
     if (!webAdb.adb) {
       message.warning('请先通过 WebUSB 连接安卓手机');
@@ -294,6 +320,7 @@ const ProvisionPage: React.FC = () => {
       message.warning('请填写服务端地址与注册口令');
       return;
     }
+    const combinedServerUrls = dedupServerUrls([serverUrl.trim(), ...usbBackupUrls]);
     setProvisioning(true);
     setStepLogs([]);
     try {
@@ -301,6 +328,7 @@ const ProvisionPage: React.FC = () => {
         webAdb.adb,
         {
           serverUrl: serverUrl.trim(),
+          serverUrls: combinedServerUrls.length > 1 ? combinedServerUrls : undefined,
           enrollmentToken: selectedToken.trim(),
           groupId: usbGroupId,
           deviceName: usbDeviceName.trim() || undefined,
@@ -339,10 +367,13 @@ const ProvisionPage: React.FC = () => {
   };
 
   const handleGenerateQr = async (values: any) => {
+    const extraUrls = parseMultilineServerUrls(values.backupServerUrls || '');
+    const combinedServerUrls = dedupServerUrls([values.serverUrl || '', ...extraUrls]);
     setQrLoading(true);
     try {
       const res = await generateEnterpriseQr({
         serverUrl: values.serverUrl,
+        serverUrls: combinedServerUrls.length > 1 ? combinedServerUrls : undefined,
         enrollmentToken: values.enrollmentToken,
         downloadSource: values.downloadSource || 'auto',
         wifiSsid: values.wifiSsid,
@@ -744,7 +775,7 @@ const ProvisionPage: React.FC = () => {
   return (
     <PageContainer
       title="新机入库与企业模式配机中心"
-      subTitle="拆分为 USB 一键配机、USB 调试工具箱、零接触企业二维码与注册口令管理四个独立工作区，宽屏操作更清晰"
+      subTitle="拆分为 USB 一键配机、USB 调试工具箱、预配置 APK 直装、零接触企业二维码与注册口令管理五个独立工作区，宽屏操作更清晰"
     >
       <Tabs
         type="card"
@@ -842,6 +873,45 @@ const ProvisionPage: React.FC = () => {
                                   placeholder="留空自动取品牌型号"
                                   value={usbDeviceName}
                                   onChange={(e) => setUsbDeviceName(e.target.value)}
+                                />
+                              </Form.Item>
+                            </Col>
+                            <Col span={24}>
+                              <Form.Item
+                                label={
+                                  <Space wrap size={6} style={{ width: '100%', justifyContent: 'space-between' }}>
+                                    <span>备用服务器地址（可选，多地址内网优先自动切换）</span>
+                                    {accessibleUrlList.length > 1 && (
+                                      <Button
+                                        type="link"
+                                        size="small"
+                                        style={{ padding: 0, height: 'auto' }}
+                                        onClick={() => {
+                                          const others = accessibleUrlList.filter(
+                                            (u) => u !== serverUrl.trim().replace(/\/+$/, ''),
+                                          );
+                                          if (others.length > 0) {
+                                            setUsbBackupUrlsText(others.join('\n'));
+                                          }
+                                        }}
+                                      >
+                                        填入其他探测地址
+                                      </Button>
+                                    )}
+                                  </Space>
+                                }
+                                validateStatus={usbBackupHasLoopback ? 'error' : undefined}
+                                help={
+                                  usbBackupHasLoopback
+                                    ? '备用地址中包含 localhost / 127.0.0.1 回环地址，手机无法访问，请移除'
+                                    : '每行或逗号分隔填入公网/内网备用地址（如 https://pm.yourcompany.com），将随广播一并写入 Agent'
+                                }
+                              >
+                                <Input.TextArea
+                                  rows={2}
+                                  value={usbBackupUrlsText}
+                                  onChange={(e) => setUsbBackupUrlsText(e.target.value)}
+                                  placeholder="可选：留空仅使用上方主地址；填写后与主地址共同写入多服务器列表"
                                 />
                               </Form.Item>
                             </Col>
@@ -1139,6 +1209,16 @@ const ProvisionPage: React.FC = () => {
             ),
           },
           {
+            key: 'bootstrap-apk',
+            label: (
+              <Space size={6}>
+                <AndroidOutlined />
+                <span>预配置 APK 直装</span>
+              </Space>
+            ),
+            children: <BootstrapApkPanel />,
+          },
+          {
             key: 'qr',
             label: (
               <Space size={6}>
@@ -1316,6 +1396,45 @@ const ProvisionPage: React.FC = () => {
                         <Col xs={24} md={12}>
                           <Form.Item name="wifiPassword" label="WiFi 密码">
                             <Input.Password placeholder="可选（开放网络留空）" />
+                          </Form.Item>
+                        </Col>
+                        <Col span={24}>
+                          <Form.Item
+                            name="backupServerUrls"
+                            label={
+                              <Space wrap size={6} style={{ width: '100%', justifyContent: 'space-between' }}>
+                                <span>备用服务器地址（可选，写入企业二维码实现内外网切换）</span>
+                                {accessibleUrlList.length > 1 && (
+                                  <Button
+                                    type="link"
+                                    size="small"
+                                    style={{ padding: 0, height: 'auto' }}
+                                    onClick={() => {
+                                      const primary = (qrForm.getFieldValue('serverUrl') || '')
+                                        .trim()
+                                        .replace(/\/+$/, '');
+                                      const others = accessibleUrlList.filter((u) => u !== primary);
+                                      if (others.length > 0) {
+                                        qrForm.setFieldValue('backupServerUrls', others.join('\n'));
+                                      }
+                                    }}
+                                  >
+                                    填入其他探测地址
+                                  </Button>
+                                )}
+                              </Space>
+                            }
+                            validateStatus={qrBackupHasLoopback ? 'error' : undefined}
+                            help={
+                              qrBackupHasLoopback
+                                ? '备用地址中包含 localhost / 127.0.0.1 回环地址，手机无法访问，请移除'
+                                : '每行或逗号分隔填入公网/内网备用地址，与主地址一起注入 PROVISIONING_ADMIN_EXTRAS_BUNDLE 的 serverUrls'
+                            }
+                          >
+                            <Input.TextArea
+                              rows={2}
+                              placeholder="可选：如 https://pm.yourcompany.com（留空仅下发上方主地址）"
+                            />
                           </Form.Item>
                         </Col>
                         <Col span={24}>

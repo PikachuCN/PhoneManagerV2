@@ -6,6 +6,8 @@ import android.provider.Settings
 import com.mcms.phonemanager.agent.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -27,12 +29,20 @@ object AgentConfig {
     private const val PREF_REMOTE = "pm_agent_remote_cfg_v2"
 
     const val FALLBACK_FAILURE_THRESHOLD = 5
+    const val REMOTE_KEY_SERVER_URLS = "server.urls"
+    const val REMOTE_KEY_PREFER_LAN = "server.preferLan"
 
     internal const val K_DEVICE_UUID = "device_uuid"
     internal const val K_SERVER_URL = "server_url"
+    internal const val K_SERVER_URLS = "server_urls"
+    internal const val K_PREFER_LAN = "prefer_lan"
+    internal const val K_APPLIED_BOOTSTRAP_ID = "applied_bootstrap_id"
+    internal const val K_BOOTSTRAP_OPS_PASSWORD_HASH = "bootstrap_ops_password_hash"
+    internal const val K_REJECTED_REMOTE_URLS_HASH = "rejected_remote_urls_hash"
     internal const val K_ENROLLMENT_TOKEN = "enrollment_token"
     internal const val K_DEVICE_SECRET = "device_secret"
     internal const val K_BACKUP_SERVER_URL = "last_connected_server_url"
+    internal const val K_BACKUP_SERVER_URLS = "last_connected_server_urls"
     internal const val K_BACKUP_DEVICE_SECRET = "last_connected_device_secret"
     internal const val K_BACKUP_CONNECTED_AT = "last_connected_at"
     internal const val K_DEVICE_ID = "device_id"
@@ -75,7 +85,9 @@ object AgentConfig {
     data class SyncBundleResult(
         val profileChanged: Boolean,
         val remoteConfigChanged: Boolean,
-        val quotaSynced: Boolean
+        val quotaSynced: Boolean,
+        val serverUrlsChanged: Boolean = false,
+        val activeServerChanged: Boolean = false
     )
 
     /** Lightweight KV interface so unit tests can exercise real [AgentConfig] logic in pure JVM. */
@@ -115,6 +127,7 @@ object AgentConfig {
         testRemoteStore = null
         testDefaultServerUrlOverride = null
         testDefaultTokenOverride = null
+        AgentBootstrap.resetForTest()
         synchronized(fallbackLock) {
             consecutiveNewServerFailures = 0
         }
@@ -170,22 +183,182 @@ object AgentConfig {
     }
 
     /**
+     * Applies pre-provisioned `assets/pm_bootstrap.json` idempotently per `bootstrapId`.
+     *
+     * Safety invariants:
+     * - Clean OTA APKs without `pm_bootstrap.json` return `false` and change nothing.
+     * - Already-enrolled devices NEVER lose their `deviceSecret`, active `server_url`, or backup
+     *   server slot; newly supplied candidate URLs are merged cleanly without duplicates.
+     * - Unenrolled devices populate `serverUrls`, `preferLan`, `enrollmentToken`, and primary `server_url`.
+     */
+    fun applyBootstrapIfNeeded(context: Context?): Boolean {
+        val boot = AgentBootstrap.load(context) ?: return false
+        val store = coreStore(context)
+        val effectiveId = boot.bootstrapId.ifBlank { "auto" }
+        val prevAppliedId = store.getString(K_APPLIED_BOOTSTRAP_ID, "")?.trim().orEmpty()
+        if (prevAppliedId == effectiveId) {
+            return false
+        }
+
+        // Update APK bootstrap admin password hash slot (never overwrites remote config directly)
+        if (OpsPasswordGuard.isValidHashFormat(boot.opsPasswordHash)) {
+            store.putString(K_BOOTSTRAP_OPS_PASSWORD_HASH, boot.opsPasswordHash.trim())
+        } else if (boot.opsPasswordHash.isBlank() && prevAppliedId.isNotBlank()) {
+            store.remove(K_BOOTSTRAP_OPS_PASSWORD_HASH)
+        }
+
+        val bootUrls = ServerEndpointSelector.parseServerUrls(boot.serverUrls)
+        val alreadyEnrolled = isEnrolled(context)
+        if (!alreadyEnrolled) {
+            store.putBoolean(K_PREFER_LAN, boot.preferLan)
+            if (bootUrls.isNotEmpty()) {
+                saveUrlListToStore(store, K_SERVER_URLS, bootUrls)
+                val primary = ServerEndpointSelector.orderCandidates(bootUrls, boot.preferLan).first()
+                store.putString(K_SERVER_URL, primary)
+            }
+            if (boot.enrollmentToken.isNotBlank()) {
+                store.putString(K_ENROLLMENT_TOKEN, boot.enrollmentToken.trim())
+            }
+        } else {
+            // Preserve deviceSecret, active serverUrl, and backup slot; merge newly added candidate URLs cleanly
+            val merged = LinkedHashSet<String>()
+            val existingLocal = getStoredLocalServerUrls(context)
+            val curActive = getServerUrl(context)
+            if (existingLocal.isNotEmpty()) {
+                merged.addAll(existingLocal)
+            }
+            if (curActive.isNotBlank()) {
+                merged.add(curActive)
+            }
+            merged.addAll(bootUrls)
+            if (merged.isNotEmpty()) {
+                saveUrlListToStore(store, K_SERVER_URLS, merged.toList())
+            }
+            if (boot.enrollmentToken.isNotBlank() &&
+                store.getString(K_ENROLLMENT_TOKEN, "").isNullOrBlank()
+            ) {
+                store.putString(K_ENROLLMENT_TOKEN, boot.enrollmentToken.trim())
+            }
+        }
+
+        store.putString(K_APPLIED_BOOTSTRAP_ID, effectiveId)
+        RingLogBuffer.i(
+            "Bootstrap",
+            "Applied bootstrapId=$effectiveId (enrolled=$alreadyEnrolled, urls=${bootUrls.size}, preferLan=${boot.preferLan}, hasPwdHash=${boot.hasValidOpsPasswordHash})"
+        )
+        return true
+    }
+
+    /** Returns the APK-embedded salted SHA-256 admin password hash (empty if absent). */
+    fun getBootstrapOpsPasswordHash(context: Context?): String {
+        val stored = coreStore(context).getString(K_BOOTSTRAP_OPS_PASSWORD_HASH, "")?.trim().orEmpty()
+        if (stored.isNotEmpty()) return stored
+        return AgentBootstrap.load(context)?.opsPasswordHash?.trim().orEmpty()
+    }
+
+    /** True when the installed APK carries pre-provisioned server URLs + enrollment token. */
+    fun hasBootstrapAutoConnect(context: Context?): Boolean =
+        AgentBootstrap.load(context)?.hasAutoConnectConfig == true
+
+    /** Whether LAN/private endpoints should be prioritized over WAN endpoints (default `true`). */
+    fun isPreferLan(context: Context?): Boolean {
+        val remoteRaw = remoteStore(context).getString(REMOTE_KEY_PREFER_LAN, null)?.trim()?.lowercase(Locale.US)
+        if (remoteRaw != null) {
+            when (remoteRaw) {
+                "true", "1", "yes", "on" -> return true
+                "false", "0", "no", "off" -> return false
+            }
+        }
+        return coreStore(context).getBoolean(K_PREFER_LAN, true)
+    }
+
+    /**
+     * Resolves ordered candidate server URLs in strict priority:
+     * 1. Valid non-rejected remote config `server.urls`
+     * 2. Local persisted `K_SERVER_URLS`
+     * 3. Active `K_SERVER_URL` / Backup `K_BACKUP_SERVER_URL`
+     * 4. Bootstrap `pm_bootstrap.json` `serverUrls`
+     * 5. Compile-time `BuildConfig.DEFAULT_SERVER_URL`
+     */
+    fun getServerUrls(context: Context?): List<String> {
+        val preferLan = isPreferLan(context)
+        val remoteUrls = getActiveRemoteServerUrls(context)
+        if (remoteUrls.isNotEmpty()) {
+            return ServerEndpointSelector.orderCandidates(remoteUrls, preferLan)
+        }
+        val localUrls = getStoredLocalServerUrls(context)
+        if (localUrls.isNotEmpty()) {
+            return ServerEndpointSelector.orderCandidates(localUrls, preferLan)
+        }
+        val store = coreStore(context)
+        val saved = store.getString(K_SERVER_URL, null)?.let { normalizeUrl(it) }.orEmpty()
+        if (saved.isNotBlank()) return listOf(saved)
+        val backup = store.getString(K_BACKUP_SERVER_URL, null)?.let { normalizeUrl(it) }.orEmpty()
+        if (backup.isNotBlank()) return listOf(backup)
+        val bootUrls = AgentBootstrap.load(context)?.serverUrls.orEmpty()
+        if (bootUrls.isNotEmpty()) {
+            return ServerEndpointSelector.orderCandidates(bootUrls, preferLan)
+        }
+        val compileUrls = ServerEndpointSelector.parseServerUrls(compileDefaultServerUrl())
+        return ServerEndpointSelector.orderCandidates(compileUrls, preferLan)
+    }
+
+    /** Saves an ordered list of candidate server URLs and optional LAN preference. */
+    fun setServerUrls(context: Context?, urls: List<String>, preferLan: Boolean? = null) {
+        val clean = ServerEndpointSelector.parseServerUrls(urls)
+        val store = coreStore(context)
+        if (preferLan != null) {
+            store.putBoolean(K_PREFER_LAN, preferLan)
+        }
+        if (clean.isEmpty()) return
+        saveUrlListToStore(store, K_SERVER_URLS, clean)
+        val effectivePreferLan = preferLan ?: isPreferLan(context)
+        val ordered = ServerEndpointSelector.orderCandidates(clean, effectivePreferLan)
+        val cur = store.getString(K_SERVER_URL, null)?.let { normalizeUrl(it) }.orEmpty()
+        if (cur.isBlank() || !clean.any { it.equals(cur, ignoreCase = true) }) {
+            store.putString(K_SERVER_URL, ordered.first())
+        }
+    }
+
+    /**
+     * Switches the active `server_url` between candidate URLs of the same server instance
+     * (e.g. LAN <-> WAN failover/failback) WITHOUT clearing `device_secret` or candidate list.
+     */
+    fun setActiveServerUrlWithoutClearingSecret(context: Context?, url: String) {
+        val clean = normalizeUrl(url)
+        if (clean.isBlank()) return
+        coreStore(context).putString(K_SERVER_URL, clean)
+    }
+
+    /**
      * Resolves active server URL in strict priority order:
      * 1. Explicitly saved `server_url`
-     * 2. Previously verified `last_connected_server_url`
-     * 3. Compile-time `BuildConfig.DEFAULT_SERVER_URL`
+     * 2. First ordered local `server_urls` (if any)
+     * 3. Previously verified `last_connected_server_url`
+     * 4. Compile-time `BuildConfig.DEFAULT_SERVER_URL`
      */
     fun getServerUrl(context: Context?): String {
         val store = coreStore(context)
         val saved = store.getString(K_SERVER_URL, null)
         if (!saved.isNullOrBlank()) return normalizeUrl(saved)
+        val localUrls = getStoredLocalServerUrls(context)
+        if (localUrls.isNotEmpty()) {
+            return ServerEndpointSelector.orderCandidates(localUrls, isPreferLan(context)).first()
+        }
         val backup = store.getString(K_BACKUP_SERVER_URL, null)
         if (!backup.isNullOrBlank()) return normalizeUrl(backup)
         return normalizeUrl(compileDefaultServerUrl())
     }
 
     fun setServerUrl(context: Context?, url: String) {
-        coreStore(context).putString(K_SERVER_URL, normalizeUrl(url))
+        val clean = normalizeUrl(url)
+        val store = coreStore(context)
+        store.putString(K_SERVER_URL, clean)
+        if (clean.isNotBlank()) {
+            saveUrlListToStore(store, K_SERVER_URLS, listOf(clean))
+        } else {
+            store.remove(K_SERVER_URLS)
+        }
     }
 
     fun getBackupServerUrl(context: Context?): String =
@@ -256,22 +429,34 @@ object AgentConfig {
         store.putString(K_BACKUP_SERVER_URL, cleanUrl)
         store.putString(K_BACKUP_DEVICE_SECRET, cleanSecret)
         store.putLong(K_BACKUP_CONNECTED_AT, nowMs)
+        val curUrls = getServerUrls(context)
+        if (curUrls.isNotEmpty()) {
+            saveUrlListToStore(store, K_BACKUP_SERVER_URLS, curUrls)
+        }
+        // If connected successfully using a URL from remote server.urls, clear any prior rejection
+        val rawRemote = ServerEndpointSelector.parseServerUrls(
+            remoteStore(context).getString(REMOTE_KEY_SERVER_URLS, "").orEmpty()
+        )
+        if (rawRemote.any { it.equals(cleanUrl, ignoreCase = true) }) {
+            store.remove(K_REJECTED_REMOTE_URLS_HASH)
+        }
         synchronized(fallbackLock) {
             consecutiveNewServerFailures = 0
         }
     }
 
     /**
-     * Switches to [newUrl] while preserving the previously working `serverUrl` + `deviceSecret`
-     * in the shadow fallback slot so the agent can automatically revert if [newUrl] is unreachable.
+     * Switches to a multi-URL list while preserving the previously working `serverUrl` +
+     * `deviceSecret` + URL list in shadow fallback slots for 5-failure auto-recovery.
      */
-    fun changeServerUrlWithFallback(
+    fun changeServerUrlsWithFallback(
         context: Context?,
-        newUrl: String,
-        newEnrollToken: String = ""
+        urls: List<String>,
+        newEnrollToken: String = "",
+        preferLan: Boolean? = null
     ) {
-        val cleanNew = normalizeUrl(newUrl)
-        if (cleanNew.isBlank()) return
+        val cleanUrls = ServerEndpointSelector.parseServerUrls(urls)
+        if (cleanUrls.isEmpty()) return
         val store = coreStore(context)
         val curUrl = getServerUrl(context)
         val curSecret = getDeviceSecret(context)
@@ -283,11 +468,65 @@ object AgentConfig {
         ) {
             store.putString(K_BACKUP_SERVER_URL, curUrl)
             store.putString(K_BACKUP_DEVICE_SECRET, curSecret)
+            val prevUrls = getStoredLocalServerUrls(context).ifEmpty { listOf(curUrl) }
+            saveUrlListToStore(store, K_BACKUP_SERVER_URLS, prevUrls)
+        }
+
+        if (preferLan != null) {
+            store.putBoolean(K_PREFER_LAN, preferLan)
+        }
+        saveUrlListToStore(store, K_SERVER_URLS, cleanUrls)
+        val ordered = ServerEndpointSelector.orderCandidates(cleanUrls, preferLan ?: isPreferLan(context))
+        val curStillIncluded = curUrl.isNotBlank() && cleanUrls.any { it.equals(curUrl, ignoreCase = true) }
+
+        if (newEnrollToken.isNotBlank()) {
+            store.remove(K_DEVICE_SECRET)
+            store.putString(K_ENROLLMENT_TOKEN, newEnrollToken.trim())
+            store.putString(K_SERVER_URL, ordered.first())
+        } else if (!curStillIncluded) {
+            store.remove(K_DEVICE_SECRET)
+            store.putString(K_SERVER_URL, ordered.first())
+        } else if (curUrl.isBlank()) {
+            store.putString(K_SERVER_URL, ordered.first())
+        }
+
+        synchronized(fallbackLock) {
+            consecutiveNewServerFailures = 0
+        }
+    }
+
+    /**
+     * Switches to [newUrl] (or newline/comma-separated URLs) while preserving the previously
+     * working `serverUrl` + `deviceSecret` in the shadow fallback slot.
+     */
+    fun changeServerUrlWithFallback(
+        context: Context?,
+        newUrl: String,
+        newEnrollToken: String = ""
+    ) {
+        val parsed = ServerEndpointSelector.parseServerUrls(newUrl)
+        if (parsed.isNotEmpty()) {
+            changeServerUrlsWithFallback(context, parsed, newEnrollToken)
+            return
+        }
+        val cleanNew = normalizeUrl(newUrl)
+        if (cleanNew.isBlank()) return
+        val store = coreStore(context)
+        val curUrl = getServerUrl(context)
+        val curSecret = getDeviceSecret(context)
+        val existingBackupUrl = getBackupServerUrl(context)
+
+        if (curUrl.isNotBlank() && curSecret.isNotBlank() &&
+            (existingBackupUrl.isBlank() || existingBackupUrl == curUrl)
+        ) {
+            store.putString(K_BACKUP_SERVER_URL, curUrl)
+            store.putString(K_BACKUP_DEVICE_SECRET, curSecret)
         }
 
         if (cleanNew != curUrl) {
             store.remove(K_DEVICE_SECRET)
             store.putString(K_SERVER_URL, cleanNew)
+            saveUrlListToStore(store, K_SERVER_URLS, listOf(cleanNew))
         }
         if (newEnrollToken.isNotBlank()) {
             store.putString(K_ENROLLMENT_TOKEN, newEnrollToken.trim())
@@ -310,9 +549,24 @@ object AgentConfig {
         val bakUrl = getBackupServerUrl(context)
         if (bakUrl.isBlank()) return false
         val bakSecret = getBackupDeviceSecret(context)
+
+        // If a remote `server.urls` migrated away from bakUrl and failed 5 times, reject that bad hash
+        val rawRemoteUrls = ServerEndpointSelector.parseServerUrls(
+            remoteStore(context).getString(REMOTE_KEY_SERVER_URLS, "").orEmpty()
+        )
+        if (rawRemoteUrls.isNotEmpty() && !rawRemoteUrls.any { it.equals(bakUrl, ignoreCase = true) }) {
+            store.putString(K_REJECTED_REMOTE_URLS_HASH, computeUrlsHash(rawRemoteUrls))
+        }
+
         store.putString(K_SERVER_URL, bakUrl)
         if (bakSecret.isNotBlank()) {
             store.putString(K_DEVICE_SECRET, bakSecret)
+        }
+        val backupUrls = readUrlListFromStore(store, K_BACKUP_SERVER_URLS)
+        if (backupUrls.isNotEmpty() && backupUrls.any { it.equals(bakUrl, ignoreCase = true) }) {
+            saveUrlListToStore(store, K_SERVER_URLS, backupUrls)
+        } else {
+            saveUrlListToStore(store, K_SERVER_URLS, listOf(bakUrl))
         }
         synchronized(fallbackLock) {
             consecutiveNewServerFailures = 0
@@ -575,13 +829,20 @@ object AgentConfig {
         val profileChanged = prevProfile != getDeviceProfile(context)
 
         var remoteConfigChanged = false
+        var serverUrlsChanged = false
+        var activeServerChanged = false
         val rc = payload.optJSONObject("remoteConfig")
         if (rc != null) {
             val hash = rc.optString("hash", "")
             val values = rc.optJSONObject("values")
             if (hash.isNotBlank() && (values != null || hash != getRemoteConfigHash(context))) {
+                val prevUrls = getServerUrls(context)
+                val prevActive = getServerUrl(context)
                 saveRemoteConfig(context, hash, values ?: JSONObject())
                 remoteConfigChanged = true
+                val (urlsChanged, activeChanged) = applyRemoteServerUrlsIfPresent(context, prevUrls, prevActive)
+                serverUrlsChanged = urlsChanged || getServerUrls(context) != prevUrls
+                activeServerChanged = activeChanged
             }
         }
 
@@ -595,8 +856,103 @@ object AgentConfig {
         return SyncBundleResult(
             profileChanged = profileChanged,
             remoteConfigChanged = remoteConfigChanged,
-            quotaSynced = quotaSynced
+            quotaSynced = quotaSynced,
+            serverUrlsChanged = serverUrlsChanged,
+            activeServerChanged = activeServerChanged
         )
+    }
+
+    private fun applyRemoteServerUrlsIfPresent(
+        context: Context?,
+        prevUrls: List<String>,
+        prevActive: String
+    ): Pair<Boolean, Boolean> {
+        val remoteUrls = getActiveRemoteServerUrls(context)
+        if (remoteUrls.isEmpty()) return Pair(false, false)
+        val store = coreStore(context)
+        val curSecret = getDeviceSecret(context)
+        val existingBackupUrl = getBackupServerUrl(context)
+
+        // Ensure current working server is snapshotted in backup slot before adopting new remote URLs
+        if (prevActive.isNotBlank() && curSecret.isNotBlank() &&
+            (existingBackupUrl.isBlank() || existingBackupUrl == prevActive)
+        ) {
+            store.putString(K_BACKUP_SERVER_URL, prevActive)
+            store.putString(K_BACKUP_DEVICE_SECRET, curSecret)
+            saveUrlListToStore(store, K_BACKUP_SERVER_URLS, prevUrls.ifEmpty { listOf(prevActive) })
+        }
+
+        saveUrlListToStore(store, K_SERVER_URLS, remoteUrls)
+        val ordered = ServerEndpointSelector.orderCandidates(remoteUrls, isPreferLan(context))
+        val activeStillIncluded = prevActive.isNotBlank() &&
+            remoteUrls.any { it.equals(prevActive, ignoreCase = true) }
+
+        if (!activeStillIncluded) {
+            // Preserve deviceSecret (same server cluster/NAT/domain migration) while switching target
+            store.putString(K_SERVER_URL, ordered.first())
+            synchronized(fallbackLock) {
+                consecutiveNewServerFailures = 0
+            }
+            return Pair(true, true)
+        }
+        return Pair(ordered != prevUrls, false)
+    }
+
+    private fun getActiveRemoteServerUrls(context: Context?): List<String> {
+        val raw = remoteStore(context).getString(REMOTE_KEY_SERVER_URLS, null)?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        val parsed = ServerEndpointSelector.parseServerUrls(raw)
+        if (parsed.isEmpty()) return emptyList()
+        val rejectedHash = coreStore(context).getString(K_REJECTED_REMOTE_URLS_HASH, "")?.trim().orEmpty()
+        if (rejectedHash.isNotEmpty() && computeUrlsHash(parsed) == rejectedHash) {
+            return emptyList()
+        }
+        return parsed
+    }
+
+    internal fun getRejectedRemoteUrlsHash(context: Context?): String =
+        coreStore(context).getString(K_REJECTED_REMOTE_URLS_HASH, "")?.trim().orEmpty()
+
+    private fun getStoredLocalServerUrls(context: Context?): List<String> =
+        readUrlListFromStore(coreStore(context), K_SERVER_URLS)
+
+    private fun readUrlListFromStore(store: KeyValueStore, key: String): List<String> {
+        val raw = store.getString(key, null)?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        return try {
+            if (raw.startsWith("[")) {
+                val arr = JSONArray(raw)
+                val items = ArrayList<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "")
+                    if (v.isNotBlank()) items.add(v)
+                }
+                ServerEndpointSelector.parseServerUrls(items)
+            } else {
+                ServerEndpointSelector.parseServerUrls(raw)
+            }
+        } catch (_: Exception) {
+            ServerEndpointSelector.parseServerUrls(raw)
+        }
+    }
+
+    private fun saveUrlListToStore(store: KeyValueStore, key: String, urls: List<String>) {
+        val arr = JSONArray()
+        for (u in urls) arr.put(u)
+        store.putString(key, arr.toString())
+    }
+
+    internal fun computeUrlsHash(urls: List<String>): String {
+        val canonical = urls.joinToString("\n") { it.trim().lowercase(Locale.US) }
+        val digest = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+        val digits = "0123456789abcdef"
+        val chars = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i * 2] = digits[v ushr 4]
+            chars[i * 2 + 1] = digits[v and 0x0F]
+        }
+        return String(chars)
     }
 
     /** Explicit manual unbind by an operator clears both active and backup credentials. */
@@ -605,8 +961,10 @@ object AgentConfig {
         store.remove(K_DEVICE_SECRET)
         store.remove(K_ENROLLMENT_TOKEN)
         store.remove(K_BACKUP_SERVER_URL)
+        store.remove(K_BACKUP_SERVER_URLS)
         store.remove(K_BACKUP_DEVICE_SECRET)
         store.remove(K_BACKUP_CONNECTED_AT)
+        store.remove(K_REJECTED_REMOTE_URLS_HASH)
         store.remove(K_DEVICE_ID)
         store.remove(K_DEVICE_NAME)
         store.remove(K_ASSET_CODE)

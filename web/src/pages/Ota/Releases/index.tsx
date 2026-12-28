@@ -14,6 +14,7 @@ import {
   EditOutlined,
   GithubOutlined,
   LinkOutlined,
+  QrcodeOutlined,
   RocketOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
@@ -62,7 +63,8 @@ import {
 } from 'antd';
 import type { MenuProps } from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
+import WorkspaceModal, { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
+import BootstrapApkPanel from '@/components/Ota/BootstrapApkPanel';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { listDevices } from '@/services/device';
 import { listDeviceGroups } from '@/services/deviceGroup';
@@ -129,6 +131,7 @@ type PackageScopeFilter = 'all' | 'agent' | 'third_party';
 
 const OtaReleasesPage: React.FC = () => {
   const access = useAccess();
+  const canGenerateBootstrapApk = access.canAny('ota:push', 'device:usb:provision');
   const { unpinTableFixed } = useResponsiveLayout();
   const relActionRef = useRef<ActionType>();
   const taskActionRef = useRef<ActionType>();
@@ -180,6 +183,17 @@ const OtaReleasesPage: React.FC = () => {
   const [pushTargetRelease, setPushTargetRelease] = useState<API.ApkRelease | null>(null);
   const [dryRunResult, setDryRunResult] = useState<any>(null);
   const [pushing, setPushing] = useState(false);
+
+  // 预配置专属 APK 生成弹窗
+  const [bootstrapModalOpen, setBootstrapModalOpen] = useState(false);
+  const [bootstrapInitialReleaseId, setBootstrapInitialReleaseId] = useState<number | undefined>(
+    undefined,
+  );
+
+  const openBootstrapModal = (releaseId?: number) => {
+    setBootstrapInitialReleaseId(releaseId);
+    setBootstrapModalOpen(true);
+  };
 
   const loadMeta = useCallback(async () => {
     setMetaLoading(true);
@@ -701,24 +715,40 @@ const OtaReleasesPage: React.FC = () => {
     {
       title: '操作',
       valueType: 'option',
-      width: 160,
+      width: 215,
       fixed: unpinTableFixed ? undefined : 'right',
       render: (_, r) => {
         const downloadUrl = r.localDownloadUrl || `/api/v1/agent/apk-download/${r.id}`;
+        const isAgent = r.isAgentPackage !== false;
+        const canGenerateBootstrap = isAgent && canGenerateBootstrapApk;
+
         if (!access.canPushOta) {
           return (
-            <Tooltip title="下载当前重签名后的 APK 文件">
-              <Button
-                type="link"
-                size="small"
-                style={{ paddingInline: 2 }}
-                icon={<DownloadOutlined />}
-                href={downloadUrl}
-                target="_blank"
-              >
-                下载
-              </Button>
-            </Tooltip>
+            <Space size={4} wrap={false}>
+              {canGenerateBootstrap && (
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 2 }}
+                  icon={<QrcodeOutlined />}
+                  onClick={() => openBootstrapModal(r.id)}
+                >
+                  预配置包
+                </Button>
+              )}
+              <Tooltip title="下载当前重签名后的 APK 文件">
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 2 }}
+                  icon={<DownloadOutlined />}
+                  href={downloadUrl}
+                  target="_blank"
+                >
+                  下载
+                </Button>
+              </Tooltip>
+            </Space>
           );
         }
 
@@ -832,6 +862,18 @@ const OtaReleasesPage: React.FC = () => {
             >
               推送
             </Button>
+            {canGenerateBootstrap && (
+              <Tooltip title="基于此版本生成内置多服务器、注册口令与管理员密码哈希的预配置 APK / 扫码直装">
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 2 }}
+                  onClick={() => openBootstrapModal(r.id)}
+                >
+                  预配置包
+                </Button>
+              </Tooltip>
+            )}
             {r.isActive ? (
               <Button type="link" size="small" disabled style={{ paddingInline: 2 }}>
                 已生效
@@ -906,6 +948,16 @@ const OtaReleasesPage: React.FC = () => {
       title="APK 版本管理与企业统一分发工作台"
       subTitle="内置纯 Go 企业统一重签名引擎与 OSS/Cloudflare R2 云存储加速，支持 GitHub 历史选版拉取、多通道灰度推送与云端故障本地自动兜底"
       extra={[
+        canGenerateBootstrapApk ? (
+          <Button
+            key="bootstrap-apk"
+            type="primary"
+            icon={<QrcodeOutlined />}
+            onClick={() => openBootstrapModal(0)}
+          >
+            生成预配置 APK
+          </Button>
+        ) : null,
         <Button
           key="dl-local"
           icon={<DownloadOutlined />}
@@ -924,7 +976,7 @@ const OtaReleasesPage: React.FC = () => {
         >
           下载最新生效 APK
         </Button>,
-      ]}
+      ].filter(Boolean)}
     >
       {/* 一、紧凑统一的 4 卡单排「OTA 全局状态看板」 */}
       <EnterpriseSignAndCloudBar
@@ -1362,6 +1414,17 @@ const OtaReleasesPage: React.FC = () => {
                   </Space>
 
                   <Space wrap size={8}>
+                    {canGenerateBootstrapApk && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<QrcodeOutlined />}
+                        onClick={() => openBootstrapModal(0)}
+                      >
+                        生成预配置 APK
+                      </Button>
+                    )}
                     {access.canPushOta && (
                       <Button
                         size="small"
@@ -1415,7 +1478,7 @@ const OtaReleasesPage: React.FC = () => {
                   rowKey="id"
                   search={false}
                   toolBarRender={false}
-                  scroll={{ x: 1460 }}
+                  scroll={{ x: 1520 }}
                   params={{ packageScope, channel: channelFilter, keyword }}
                   request={async (params) => {
                     const query: Record<string, any> = {};
@@ -1974,6 +2037,27 @@ const OtaReleasesPage: React.FC = () => {
           />
         )}
       </Modal>
+
+      {/* 生成预配置专属 APK 与扫码直装 WorkspaceModal */}
+      <WorkspaceModal
+        open={bootstrapModalOpen}
+        onCancel={() => {
+          setBootstrapModalOpen(false);
+          setBootstrapInitialReleaseId(undefined);
+        }}
+        title={
+          <Space size={8}>
+            <QrcodeOutlined style={{ color: '#1677ff' }} />
+            <span>生成预配置专属 APK 与扫码直装</span>
+          </Space>
+        }
+        subtitle="基于纯净基座 Agent APK 毫秒级注入多服务器地址、注册口令与管理员密码哈希并执行企业重签名，不影响原 OTA 仓库包"
+        defaultWidth="min(1180px, 95vw)"
+        destroyOnClose
+        footer={null}
+      >
+        <BootstrapApkPanel initialReleaseId={bootstrapInitialReleaseId} compact />
+      </WorkspaceModal>
     </PageContainer>
   );
 };

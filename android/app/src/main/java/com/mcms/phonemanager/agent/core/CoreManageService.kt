@@ -47,6 +47,7 @@ import org.json.JSONObject
 import java.time.LocalTime
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -75,6 +76,9 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         val groupName: String,
         val deviceUuid: String,
         val serverUrl: String,
+        val serverUrls: List<String> = emptyList(),
+        val activeServerIsLan: Boolean = false,
+        val hasBootstrapConfig: Boolean = false,
         val backupServerUrl: String,
         val canFallbackServer: Boolean,
         val activeConnections: Int,
@@ -121,6 +125,9 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         const val ACTION_WATCHDOG_TICK = "com.mcms.phonemanager.agent.WATCHDOG_TICK"
 
         private const val QUOTA_CIRCUIT_HEARTBEAT_MIN_MS = 180_000L
+        private const val ENDPOINT_ROTATE_FAIL_THRESHOLD = 2
+        private const val LAN_FAILBACK_THROTTLE_MS = 30_000L
+        private const val LAN_FAILBACK_PERIODIC_MS = 5L * 60_000L
 
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
@@ -233,6 +240,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             val resolvedGroup = profile.groupName.ifBlank { AgentConfig.getGroupName(context) }
             val resolvedPhone = profile.phoneNumber.ifBlank { DeviceInfoCollector.getPhoneNumber(context) }
             val resolvedPublicIp = AgentConfig.getCachedPublicIp(context)?.ip ?: ""
+            val activeServerUrl = AgentConfig.getServerUrl(context)
+            val orderedServerUrls = AgentConfig.getServerUrls(context)
 
             return UiSnapshot(
                 enrolled = enrolled,
@@ -246,7 +255,10 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 assetCode = resolvedAsset,
                 groupName = resolvedGroup,
                 deviceUuid = AgentConfig.getDeviceUuid(context),
-                serverUrl = AgentConfig.getServerUrl(context),
+                serverUrl = activeServerUrl,
+                serverUrls = orderedServerUrls,
+                activeServerIsLan = ServerEndpointSelector.isLanOrPrivateUrl(activeServerUrl),
+                hasBootstrapConfig = AgentConfig.hasBootstrapAutoConnect(context),
                 backupServerUrl = AgentConfig.getBackupServerUrl(context),
                 canFallbackServer = AgentConfig.canFallbackToLastConnectedServer(context),
                 activeConnections = svc?.let { if (it.isProxyEngineReady()) it.proxyEngine.activeConnections.get() else 0 } ?: 0,
@@ -288,6 +300,9 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val enrollingFlag = AtomicBoolean(false)
     private val ipProbeInFlight = AtomicBoolean(false)
+    private val endpointSelectInFlight = AtomicBoolean(false)
+    private val lanFailbackInFlight = AtomicBoolean(false)
+    private val currentEndpointFailures = AtomicInteger(0)
 
     @Volatile private var lastStatusDetail: String = ""
     @Volatile private var serverOverrideIntervalMs: Long = 0L
@@ -295,6 +310,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     @Volatile private var lastIpProbeSuccessMs: Long = 0L
     @Volatile private var lastProbedCellularHandle: Long = 0L
     @Volatile private var lastAppliedChannelName: String = ""
+    @Volatile private var lastLanFailbackProbeMs: Long = 0L
 
     private lateinit var cellularBinder: CellularNetworkBinder
     private lateinit var proxyEngine: NioProxyEngine
@@ -315,6 +331,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     override fun onCreate() {
         super.onCreate()
         instanceRef.set(this)
+        AgentConfig.applyBootstrapIfNeeded(this)
 
         ensureForegroundNotification(overrideStatus = "正在启动托管服务...")
         registerNotifDismissReceiver()
@@ -428,22 +445,22 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         super.onDestroy()
     }
 
-    /** Public method invoked by MainActivity's enrollment form. */
+    /** Public method invoked by MainActivity's enrollment form (supports single or multiline URLs). */
     fun enrollWithCredentials(
         serverUrl: String,
         enrollmentToken: String,
         onComplete: (success: Boolean, message: String) -> Unit
     ) {
-        val cleanUrl = AgentConfig.normalizeUrl(serverUrl)
+        val parsedUrls = ServerEndpointSelector.parseServerUrls(serverUrl)
         val cleanToken = enrollmentToken.trim()
-        if (cleanUrl.isBlank() || cleanToken.isBlank()) {
-            onComplete(false, "请填写服务器地址和注册口令")
+        if (parsedUrls.isEmpty() || cleanToken.isBlank()) {
+            onComplete(false, "请填写有效的服务器地址和注册口令")
             return
         }
-        AgentConfig.setServerUrl(this, cleanUrl)
+        AgentConfig.setServerUrls(this, parsedUrls)
         AgentConfig.setEnrollmentToken(this, cleanToken)
         serviceScope.launch {
-            val (ok, msg) = performEnrollment(cleanUrl, cleanToken)
+            val (ok, msg) = performEnrollmentAcrossCandidates(AgentConfig.getServerUrls(this@CoreManageService), cleanToken)
             withContext(Dispatchers.Main) {
                 onComplete(ok, msg)
             }
@@ -517,7 +534,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
     private fun handleWakeupVerify(reason: String) {
         if (!AgentConfig.isEnrolled(this)) {
-            if (!enrollingFlag.get() && AgentConfig.getServerUrl(this).isNotBlank()) {
+            if (!enrollingFlag.get() && AgentConfig.getServerUrls(this).isNotEmpty()) {
                 triggerEnrollOrConnect()
             }
             return
@@ -547,22 +564,57 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     }
 
     private fun triggerEnrollOrConnect() {
-        val serverUrl = AgentConfig.getServerUrl(this)
-        if (serverUrl.isBlank()) {
+        val candidates = AgentConfig.getServerUrls(this)
+        if (candidates.isEmpty()) {
             lastStatusDetail = "未配置服务器地址"
             publishUiSnapshot()
             return
         }
         val secret = AgentConfig.getDeviceSecret(this)
         if (secret.isNotBlank()) {
-            tunnelClient.start(serverUrl, AgentConfig.getDeviceUuid(this), secret)
+            if (candidates.size == 1) {
+                val target = candidates[0]
+                AgentConfig.setActiveServerUrlWithoutClearingSecret(this, target)
+                currentEndpointFailures.set(0)
+                tunnelClient.start(target, AgentConfig.getDeviceUuid(this), secret)
+                publishUiSnapshot()
+                return
+            }
+            if (!endpointSelectInFlight.compareAndSet(false, true)) {
+                return
+            }
+            lastStatusDetail = "正在优选服务器地址..."
             publishUiSnapshot()
+            serviceScope.launch {
+                try {
+                    val preferLan = AgentConfig.isPreferLan(this@CoreManageService)
+                    val selected = ServerEndpointSelector.selectBestEndpoint(
+                        client = AgentApp.httpClient(),
+                        candidates = candidates,
+                        preferLan = preferLan
+                    )
+                    val targetUrl = selected?.url ?: candidates[0]
+                    val currentSecret = AgentConfig.getDeviceSecret(this@CoreManageService)
+                    if (currentSecret.isBlank()) return@launch
+                    AgentConfig.setActiveServerUrlWithoutClearingSecret(this@CoreManageService, targetUrl)
+                    currentEndpointFailures.set(0)
+                    val tag = if (ServerEndpointSelector.isLanOrPrivateUrl(targetUrl)) "内网" else "公网"
+                    RingLogBuffer.i(
+                        "Endpoint",
+                        "Selected [$tag] endpoint: $targetUrl (reachable=${selected?.reachable}, candidates=${candidates.size})"
+                    )
+                    tunnelClient.start(targetUrl, AgentConfig.getDeviceUuid(this@CoreManageService), currentSecret)
+                } finally {
+                    endpointSelectInFlight.set(false)
+                    publishUiSnapshot()
+                }
+            }
             return
         }
         val token = AgentConfig.getEnrollmentToken(this)
         if (token.isNotBlank()) {
             serviceScope.launch {
-                performEnrollment(serverUrl, token)
+                performEnrollmentAcrossCandidates(candidates, token)
             }
         } else {
             lastStatusDetail = "等待输入注册口令"
@@ -570,13 +622,70 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         }
     }
 
-    private suspend fun performEnrollment(serverUrl: String, token: String): Pair<Boolean, String> {
+    private data class SingleEnrollOutcome(
+        val success: Boolean,
+        val message: String,
+        val terminalRejection: Boolean = false
+    )
+
+    private suspend fun performEnrollmentAcrossCandidates(
+        candidates: List<String>,
+        token: String
+    ): Pair<Boolean, String> {
         if (!enrollingFlag.compareAndSet(false, true)) {
             return Pair(false, "正在注册中，请稍候")
         }
-        lastStatusDetail = "正在向服务器注册..."
-        publishUiSnapshot()
         try {
+            val ordered = ServerEndpointSelector.orderCandidates(candidates, AgentConfig.isPreferLan(this))
+            if (ordered.isEmpty()) {
+                return Pair(false, "未配置有效的服务器地址")
+            }
+
+            val tryOrder = if (ordered.size > 1) {
+                lastStatusDetail = "正在探测最佳服务器地址..."
+                publishUiSnapshot()
+                val best = ServerEndpointSelector.selectBestEndpoint(
+                    client = AgentApp.httpClient(),
+                    candidates = ordered,
+                    preferLan = AgentConfig.isPreferLan(this)
+                )
+                if (best != null && best.reachable) {
+                    val prioritized = ArrayList<String>(ordered.size)
+                    prioritized.add(best.url)
+                    ordered.forEach { if (!it.equals(best.url, ignoreCase = true)) prioritized.add(it) }
+                    prioritized
+                } else {
+                    ordered
+                }
+            } else {
+                ordered
+            }
+
+            var lastErr = "注册失败"
+            for (candidateUrl in tryOrder) {
+                val outcome = performSingleEnrollment(candidateUrl, token)
+                if (outcome.success) {
+                    return Pair(true, outcome.message)
+                }
+                lastErr = outcome.message
+                if (outcome.terminalRejection) {
+                    break
+                }
+            }
+
+            handleServerAttemptFailure("enroll failed across ${tryOrder.size} candidate(s): $lastErr")
+            return Pair(false, lastErr)
+        } finally {
+            enrollingFlag.set(false)
+            publishUiSnapshot()
+        }
+    }
+
+    private suspend fun performSingleEnrollment(serverUrl: String, token: String): SingleEnrollOutcome {
+        val tag = if (ServerEndpointSelector.isLanOrPrivateUrl(serverUrl)) "内网" else "公网"
+        lastStatusDetail = "正在向服务器注册 ($tag)..."
+        publishUiSnapshot()
+        return try {
             val payload = DeviceInfoCollector.buildEnrollPayload(this, token)
             val url = "$serverUrl/api/v1/agent/enroll"
             val req = Request.Builder()
@@ -593,9 +702,9 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                         "HTTP ${resp.code}"
                     }
                     lastStatusDetail = "注册失败: $errMsg"
-                    RingLogBuffer.e("Enroll", "Enroll failed: $errMsg")
-                    handleServerAttemptFailure("enroll HTTP ${resp.code}")
-                    return Pair(false, errMsg)
+                    RingLogBuffer.e("Enroll", "Enroll failed ($serverUrl): $errMsg")
+                    val terminal = resp.code in listOf(400, 401, 403)
+                    return SingleEnrollOutcome(false, errMsg, terminalRejection = terminal)
                 }
 
                 val root = JSONObject(raw)
@@ -603,16 +712,15 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 if (code != 0) {
                     val msg = root.optString("message", "注册被拒绝 (code=$code)")
                     lastStatusDetail = "注册失败: $msg"
-                    RingLogBuffer.e("Enroll", "Enroll rejected: $msg")
-                    handleServerAttemptFailure("enroll code=$code")
-                    return Pair(false, msg)
+                    RingLogBuffer.e("Enroll", "Enroll rejected ($serverUrl): $msg")
+                    return SingleEnrollOutcome(false, msg, terminalRejection = true)
                 }
 
                 val data = root.optJSONObject("data")
-                    ?: return Pair(false, "服务端响应缺少 data")
+                    ?: return SingleEnrollOutcome(false, "服务端响应缺少 data")
                 val secret = data.optString("deviceSecret", "")
                 if (secret.isBlank()) {
-                    return Pair(false, "服务端未签发 deviceSecret")
+                    return SingleEnrollOutcome(false, "服务端未签发 deviceSecret")
                 }
 
                 val hbMs = data.optLong("heartbeatIntervalMs", 0L)
@@ -637,22 +745,19 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                     keepAliveCoordinator.syncPolicy()
                 }
                 syncQuotaCircuitState()
+                currentEndpointFailures.set(0)
 
-                RingLogBuffer.i("Enroll", "Enrolled successfully (deviceId=${data.optLong("deviceId", 0L)})")
+                RingLogBuffer.i("Enroll", "Enrolled successfully via $serverUrl (deviceId=${data.optLong("deviceId", 0L)})")
                 lastStatusDetail = "注册成功，正在建立隧道..."
                 refreshForegroundNotification()
                 tunnelClient.start(serverUrl, AgentConfig.getDeviceUuid(this), secret)
-                return Pair(true, "绑定成功")
+                SingleEnrollOutcome(true, "绑定成功")
             }
         } catch (e: Exception) {
             val msg = e.message ?: e.javaClass.simpleName
             lastStatusDetail = "网络异常: $msg"
-            RingLogBuffer.e("Enroll", "Enroll exception: $msg")
-            handleServerAttemptFailure("enroll exception: $msg")
-            return Pair(false, msg)
-        } finally {
-            enrollingFlag.set(false)
-            publishUiSnapshot()
+            RingLogBuffer.e("Enroll", "Enroll exception ($serverUrl): $msg")
+            SingleEnrollOutcome(false, msg, terminalRejection = false)
         }
     }
 
@@ -660,6 +765,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
     override fun onTunnelStateChanged(state: String, reason: String) {
         if (state == TunnelClient.STATE_CONNECTED) {
+            currentEndpointFailures.set(0)
             AgentConfig.markServerConnectionVerified(
                 this,
                 AgentConfig.getServerUrl(this),
@@ -688,12 +794,47 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     }
 
     override fun onConnectAttemptFailed(reason: String) {
-        handleServerAttemptFailure(reason)
+        // 1. Preserve 5-failure auto-fallback to verified backup server if migrating to broken server(s)
+        if (handleServerAttemptFailure(reason)) {
+            return
+        }
+
+        // 2. Multi-endpoint automatic failover: rotate after 2 consecutive failures keeping deviceSecret
+        val candidates = AgentConfig.getServerUrls(this)
+        val secret = AgentConfig.getDeviceSecret(this)
+        if (candidates.size > 1 && secret.isNotBlank()) {
+            val fails = currentEndpointFailures.incrementAndGet()
+            if (fails >= ENDPOINT_ROTATE_FAIL_THRESHOLD) {
+                currentEndpointFailures.set(0)
+                val currentUrl = AgentConfig.getServerUrl(this)
+                val nextUrl = ServerEndpointSelector.nextCandidateAfter(currentUrl, candidates)
+                if (nextUrl != null && !nextUrl.equals(currentUrl, ignoreCase = true)) {
+                    val nextTag = if (ServerEndpointSelector.isLanOrPrivateUrl(nextUrl)) "内网" else "公网"
+                    RingLogBuffer.w(
+                        "Endpoint",
+                        "当前节点连续失败 $fails 次 ($reason)，自动切换至备用节点 [$nextTag]: $nextUrl"
+                    )
+                    AgentConfig.setActiveServerUrlWithoutClearingSecret(this, nextUrl)
+                    // Stop tunnel synchronously so TunnelClient.onFailure does not schedule a duplicate retry
+                    tunnelClient.stop()
+                    lastStatusDetail = "正在切换至${nextTag}备用地址..."
+                    publishUiSnapshot()
+                    serviceScope.launch {
+                        delay(250L)
+                        val activeSecret = AgentConfig.getDeviceSecret(this@CoreManageService)
+                        if (activeSecret.isNotBlank()) {
+                            tunnelClient.start(nextUrl, AgentConfig.getDeviceUuid(this@CoreManageService), activeSecret)
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    private fun handleServerAttemptFailure(reason: String) {
+    private fun handleServerAttemptFailure(reason: String): Boolean {
         if (AgentConfig.recordConnectionFailureAndMaybeFallback(this)) {
             val restoredUrl = AgentConfig.getServerUrl(this)
+            currentEndpointFailures.set(0)
             tunnelClient.stop()
             lastStatusDetail = "新地址不可达，已自动回退原服务器"
             RingLogBuffer.w(
@@ -706,17 +847,73 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 delay(250L)
                 triggerEnrollOrConnect()
             }
+            return true
         }
+        return false
     }
 
     override fun onAuthRejected(httpCode: Int) {
         // If server revoked our secret and we still have an enrollment token, attempt re-enroll once
         val token = AgentConfig.getEnrollmentToken(this)
-        val serverUrl = AgentConfig.getServerUrl(this)
-        if (httpCode == 401 && token.isNotBlank() && serverUrl.isNotBlank()) {
+        val candidates = AgentConfig.getServerUrls(this)
+        if (httpCode == 401 && token.isNotBlank() && candidates.isNotEmpty()) {
             RingLogBuffer.w("CoreSvc", "Secret rejected (401); trying re-enroll with token")
             serviceScope.launch {
-                performEnrollment(serverUrl, token)
+                performEnrollmentAcrossCandidates(candidates, token)
+            }
+        }
+    }
+
+    /**
+     * Smoothly switches from a lower-priority endpoint (e.g. WAN fallback) back to a higher-priority
+     * endpoint (e.g. office LAN) when default Wi-Fi is validated and zero active proxy streams exist.
+     */
+    private fun maybeFailbackToHigherPriorityEndpoint(reason: String, forceCheck: Boolean = false) {
+        if (!AgentConfig.isEnrolled(this)) return
+        if (!isTunnelClientReady() || !tunnelClient.isConnected()) return
+        if (!AgentConfig.isPreferLan(this)) return
+        if (isProxyEngineReady() && proxyEngine.activeConnections.get() > 0) return
+
+        val candidates = AgentConfig.getServerUrls(this)
+        if (candidates.size < 2) return
+        val currentUrl = AgentConfig.getServerUrl(this)
+        val currentIdx = candidates.indexOfFirst { it.equals(currentUrl, ignoreCase = true) }
+        if (currentIdx == 0) return
+        if (!TunnelClient.isDefaultWifiValidated(this)) return
+
+        val nowMs = SmuxSession.defaultMonotonicClockMs()
+        val minInterval = if (forceCheck) LAN_FAILBACK_THROTTLE_MS else LAN_FAILBACK_PERIODIC_MS
+        if (lastLanFailbackProbeMs > 0L && nowMs - lastLanFailbackProbeMs < minInterval) return
+        if (!lanFailbackInFlight.compareAndSet(false, true)) return
+        lastLanFailbackProbeMs = nowMs
+
+        serviceScope.launch {
+            try {
+                val betterUrl = ServerEndpointSelector.findHigherPriorityHealthyEndpoint(
+                    currentUrl = currentUrl,
+                    orderedCandidates = candidates
+                ) { url, timeoutMs ->
+                    ServerEndpointSelector.probeEndpoint(AgentApp.httpClient(), url, timeoutMs)
+                }
+                if (betterUrl != null &&
+                    tunnelClient.isConnected() &&
+                    (!isProxyEngineReady() || proxyEngine.activeConnections.get() == 0) &&
+                    !betterUrl.equals(AgentConfig.getServerUrl(this@CoreManageService), ignoreCase = true)
+                ) {
+                    val secret = AgentConfig.getDeviceSecret(this@CoreManageService)
+                    if (secret.isNotBlank()) {
+                        RingLogBuffer.i(
+                            "Endpoint",
+                            "检测到更高优先级内网地址可达 ($reason)，平滑回切: $currentUrl -> $betterUrl"
+                        )
+                        AgentConfig.setActiveServerUrlWithoutClearingSecret(this@CoreManageService, betterUrl)
+                        currentEndpointFailures.set(0)
+                        tunnelClient.start(betterUrl, AgentConfig.getDeviceUuid(this@CoreManageService), secret)
+                        publishUiSnapshot()
+                    }
+                }
+            } finally {
+                lanFailbackInFlight.set(false)
             }
         }
     }
@@ -768,6 +965,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 }
                 sendHeartbeatNow(lightMode = lightMode)
                 flushLogsOverTunnel()
+                maybeFailbackToHigherPriorityEndpoint("periodic_wifi_check", forceCheck = false)
             }
         }
     }
@@ -828,6 +1026,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             serverOverrideIntervalMs = PowerPolicy.clampServerOverride(intervalMs)
         }
 
+        val prevActiveUrl = AgentConfig.getServerUrl(this)
         val syncRes = AgentConfig.applyServerSyncBundle(this, payload)
         if (syncRes.remoteConfigChanged) {
             RingLogBuffer.i("Config", "Synced remote config (hash=${AgentConfig.getRemoteConfigHash(this).take(10)})")
@@ -841,6 +1040,27 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
         if (syncRes.profileChanged || syncRes.remoteConfigChanged || syncRes.quotaSynced) {
             refreshForegroundNotification()
+        }
+
+        if (syncRes.activeServerChanged || syncRes.serverUrlsChanged) {
+            val updatedUrls = AgentConfig.getServerUrls(this)
+            if (updatedUrls.isNotEmpty()) {
+                val prevStillInList = prevActiveUrl.isNotBlank() &&
+                    updatedUrls.any { it.equals(prevActiveUrl, ignoreCase = true) }
+                if (syncRes.activeServerChanged || !prevStillInList) {
+                    RingLogBuffer.i(
+                        "Config",
+                        "Remote server.urls migrated active server ($prevActiveUrl -> ${AgentConfig.getServerUrl(this)}, total=${updatedUrls.size}); reconnecting tunnel"
+                    )
+                    serviceScope.launch {
+                        delay(300L)
+                        tunnelClient.stop()
+                        triggerEnrollOrConnect()
+                    }
+                } else {
+                    maybeFailbackToHigherPriorityEndpoint("remote_config_update", forceCheck = true)
+                }
+            }
         }
 
         // Enterprise policy push (Device Owner only)
@@ -996,11 +1216,25 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                         }
                     }
                     "switch_server", "change_server" -> {
+                        val rawUrlsArr = payload.optJSONArray("serverUrls")
+                        val collected = ArrayList<String>()
+                        if (rawUrlsArr != null) {
+                            for (i in 0 until rawUrlsArr.length()) {
+                                val u = rawUrlsArr.optString(i, "").trim()
+                                if (u.isNotEmpty()) collected.add(u)
+                            }
+                        }
+                        val rawUrlsStr = payload.optString("serverUrls", "").trim()
+                        if (rawUrlsStr.isNotEmpty() && !rawUrlsStr.startsWith("[")) {
+                            collected.addAll(ServerEndpointSelector.parseServerUrls(rawUrlsStr))
+                        }
                         val newUrl = payload.optString("serverUrl", "").trim()
+                        if (newUrl.isNotEmpty()) collected.addAll(ServerEndpointSelector.parseServerUrls(newUrl))
                         val newToken = payload.optString("enrollmentToken", "").trim()
-                        if (newUrl.isBlank()) throw IllegalArgumentException("Missing serverUrl")
-                        AgentConfig.changeServerUrlWithFallback(this@CoreManageService, newUrl, newToken)
-                        message = "switching server to $newUrl (fallback protected)"
+                        val finalUrls = ServerEndpointSelector.parseServerUrls(collected)
+                        if (finalUrls.isEmpty()) throw IllegalArgumentException("Missing serverUrl/serverUrls")
+                        AgentConfig.changeServerUrlsWithFallback(this@CoreManageService, finalUrls, newToken)
+                        message = "switching server to ${finalUrls.joinToString(",")} (fallback protected)"
                         serviceScope.launch {
                             delay(500L)
                             tunnelClient.stop()
@@ -1452,6 +1686,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                     otaManager.onWifiAvailable()
                     if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                         tunnelClient.maybeSwitchBackToValidatedWifi()
+                        maybeFailbackToHigherPriorityEndpoint("wifi_available", forceCheck = true)
                     }
                 }
                 if (AgentConfig.isEnrolled(this@CoreManageService)) {
@@ -1470,6 +1705,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 ) {
                     otaManager.onWifiAvailable()
                     tunnelClient.maybeSwitchBackToValidatedWifi()
+                    maybeFailbackToHigherPriorityEndpoint("wifi_validated", forceCheck = true)
                 }
             }
         }

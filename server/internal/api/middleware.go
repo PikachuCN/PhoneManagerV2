@@ -33,6 +33,7 @@ func CORSMiddleware() gin.HandlerFunc {
 			c.Header("Access-Control-Allow-Origin", "*")
 		}
 		c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Device-UUID, X-Device-Secret, X-Access-Key, X-Secret-Key, X-Requested-With")
+		c.Header("Access-Control-Expose-Headers", "Content-Disposition, X-Apk-Sha256, X-Apk-Signature-Checksum, X-Apk-Version-Name, X-Apk-Version-Code, X-Keystore-Alias, X-Keystore-Checksum")
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)

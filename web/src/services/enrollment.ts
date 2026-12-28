@@ -18,6 +18,7 @@ export function deleteEnrollmentToken(id: number) {
 
 export function generateEnterpriseQr(payload: {
   serverUrl?: string;
+  serverUrls?: string[];
   enrollmentToken?: string;
   tokenId?: number;
   releaseId?: number;

@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/phonemanager/phonemanager-server/internal/auth"
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/ota"
 )
 
 const enterpriseAdminComponent = "com.mcms.phonemanager.agent/.enterprise.EnterpriseAdminReceiver"
@@ -343,29 +344,52 @@ func (s *Server) handleDeleteEnrollmentToken(c *gin.Context) {
 // activates Device Owner (EnterpriseAdminReceiver), connects WiFi, and passes serverUrl + enrollmentToken.
 func (s *Server) handleEnterpriseQR(c *gin.Context) {
 	var req struct {
-		ServerURL         string `json:"serverUrl"`
-		EnrollmentToken   string `json:"enrollmentToken"`
-		TokenID           uint   `json:"tokenId"`
-		ReleaseID         uint   `json:"releaseId"`
-		DownloadSource    string `json:"downloadSource"` // auto | cloud | local
-		DownloadURL       string `json:"downloadUrl"`
-		SignatureChecksum string `json:"signatureChecksum"`
-		WifiSsid          string `json:"wifiSsid"`
-		WifiPassword      string `json:"wifiPassword"`
-		WifiSecurityType  string `json:"wifiSecurityType"` // WPA | WEP | NONE | EAP
-		WifiHidden        bool   `json:"wifiHidden"`
-		TimeZone          string `json:"timeZone"`
-		Locale            string `json:"locale"`
-		SkipEncryption    *bool  `json:"skipEncryption"`
+		ServerURL         string   `json:"serverUrl"`
+		ServerURLs        []string `json:"serverUrls"`
+		EnrollmentToken   string   `json:"enrollmentToken"`
+		TokenID           uint     `json:"tokenId"`
+		ReleaseID         uint     `json:"releaseId"`
+		DownloadSource    string   `json:"downloadSource"` // auto | cloud | local
+		DownloadURL       string   `json:"downloadUrl"`
+		SignatureChecksum string   `json:"signatureChecksum"`
+		WifiSsid          string   `json:"wifiSsid"`
+		WifiPassword      string   `json:"wifiPassword"`
+		WifiSecurityType  string   `json:"wifiSecurityType"` // WPA | WEP | NONE | EAP
+		WifiHidden        bool     `json:"wifiHidden"`
+		TimeZone          string   `json:"timeZone"`
+		Locale            string   `json:"locale"`
+		SkipEncryption    *bool    `json:"skipEncryption"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		BadRequest(c, "参数格式错误")
 		return
 	}
 
+	reqServerURLs := ota.NormalizeServerURLList(req.ServerURLs)
 	serverURL := strings.TrimRight(strings.TrimSpace(req.ServerURL), "/")
+	if serverURL == "" && len(reqServerURLs) > 0 {
+		serverURL = reqServerURLs[0]
+	}
 	if serverURL == "" {
 		serverURL = externalBaseURL(c, s.cfg.Server.ExternalURL)
+	}
+	effectiveServerURLs := []string{}
+	if len(reqServerURLs) > 0 {
+		combined := make([]string, 0, len(reqServerURLs)+1)
+		if serverURL != "" {
+			hasPrimary := false
+			for _, u := range reqServerURLs {
+				if strings.EqualFold(u, serverURL) {
+					hasPrimary = true
+					break
+				}
+			}
+			if !hasPrimary {
+				combined = append(combined, serverURL)
+			}
+		}
+		combined = append(combined, reqServerURLs...)
+		effectiveServerURLs = ota.NormalizeServerURLList(combined)
 	}
 
 	enrollToken := strings.TrimSpace(req.EnrollmentToken)
@@ -462,6 +486,14 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 		locale = "zh_CN"
 	}
 
+	adminExtras := map[string]any{
+		"serverUrl":       serverURL,
+		"enrollmentToken": enrollToken,
+	}
+	if len(effectiveServerURLs) > 0 {
+		adminExtras["serverUrls"] = strings.Join(effectiveServerURLs, ",")
+	}
+
 	qrPayload := map[string]any{
 		"android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME":            enterpriseAdminComponent,
 		"android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": downloadURL,
@@ -470,10 +502,7 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 		"android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED":          true,
 		"android.app.extra.PROVISIONING_TIME_ZONE":                              tz,
 		"android.app.extra.PROVISIONING_LOCALE":                                 locale,
-		"android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE": map[string]any{
-			"serverUrl":       serverURL,
-			"enrollmentToken": enrollToken,
-		},
+		"android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE":                    adminExtras,
 	}
 
 	if strings.TrimSpace(req.WifiSsid) != "" {
@@ -507,6 +536,7 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 		"signatureChecksum":  sigChecksum,
 		"signatureMatched":   signatureMatched,
 		"serverUrl":          serverURL,
+		"serverUrls":         effectiveServerURLs,
 		"enrollmentToken":    enrollToken,
 	}
 	if hasRel {

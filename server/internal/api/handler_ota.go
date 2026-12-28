@@ -522,8 +522,10 @@ func wiredRemoteConfigCatalog() []remoteConfigCatalogItem {
 		{Key: "keepalive.silentAudio", ValueType: "bool", DefaultValue: "false", WiredSince: "2.0.0", Description: "静音保活兜底开关（旧版兼容键，仅对激进杀后台 ROM 开启）"},
 		{Key: "keepalive.mode", ValueType: "string", DefaultValue: "smart", WiredSince: "2.3.0", Description: "息屏保活策略模式：smart（智能息屏防杀）/ aggressive（全天候强力）/ standard（标准省电）"},
 		{Key: "keepalive.tunnelCellularFailover", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "办公 Wi-Fi 息屏休眠断流时是否允许管控隧道自动切换 4G/5G 蜂窝网卡保在线"},
-		{Key: "security.opsPasswordRequired", ValueType: "bool", DefaultValue: "false", WiredSince: "2.3.0", Description: "是否启用长按版本号进入运维诊断的密码保护（未绑定新机自动豁免）"},
-		{Key: "security.opsPasswordHash", ValueType: "string", DefaultValue: "", WiredSince: "2.3.0", Description: "运维诊断加盐 SHA-256 密码哈希（sha256$<salt>$<hex>，提交明文时服务端自动加盐哈希）"},
+		{Key: "server.urls", ValueType: "string", DefaultValue: "", WiredSince: "2.4.0", Description: "多服务器地址列表（换行或逗号分隔，支持热下发迁移或追加内外网地址）"},
+		{Key: "server.preferLan", ValueType: "bool", DefaultValue: "true", WiredSince: "2.4.0", Description: "多服务器模式下是否优先连接内网地址，并在回到公司 Wi-Fi 空闲时自动平滑回切内网"},
+		{Key: "security.opsPasswordRequired", ValueType: "bool", DefaultValue: "false", WiredSince: "2.3.0", Description: "是否启用客户端管理员密码（详情页与运维诊断解锁）"},
+		{Key: "security.opsPasswordHash", ValueType: "string", DefaultValue: "", WiredSince: "2.3.0", Description: "客户端管理员密码（详情页与运维诊断解锁）加盐 SHA-256 哈希（sha256$<salt>$<hex>，提交明文时服务端自动加盐哈希）"},
 		{Key: "traffic.dailyQuotaMb", ValueType: "int", DefaultValue: "0", WiredSince: "2.3.0", Description: "全局/分组默认单机日流量上限（MB，0 表示不限；单机单独设置大于 0 时优先单机）"},
 		{Key: "traffic.monthlyQuotaMb", ValueType: "int", DefaultValue: "0", WiredSince: "2.3.0", Description: "全局/分组默认单机月流量上限（MB，0 表示不限；单机单独设置大于 0 时优先单机）"},
 		{Key: "traffic.autoCircuitBreak", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "达到日/月流量上限后是否自动熔断 4G 代理转发与蜂窝 OTA（保留低频管控心跳在线）"},
@@ -617,7 +619,7 @@ func (s *Server) handleUpsertRemoteConfig(c *gin.Context) {
 		cfgValue = hashed
 		cfgType = "string"
 		if strings.TrimSpace(cfgDesc) == "" {
-			cfgDesc = "运维诊断加盐 SHA-256 密码哈希（sha256$<salt>$<hex>，提交明文时服务端自动加盐哈希）"
+			cfgDesc = "客户端管理员密码（详情页与运维诊断解锁）加盐 SHA-256 哈希（sha256$<salt>$<hex>，提交明文时服务端自动加盐哈希）"
 		}
 	}
 	if cfgType == "" {

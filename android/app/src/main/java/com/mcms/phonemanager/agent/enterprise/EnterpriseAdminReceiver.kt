@@ -9,6 +9,7 @@ import android.os.PersistableBundle
 import com.mcms.phonemanager.agent.core.AgentConfig
 import com.mcms.phonemanager.agent.core.CoreManageService
 import com.mcms.phonemanager.agent.core.RingLogBuffer
+import com.mcms.phonemanager.agent.core.ServerEndpointSelector
 import com.mcms.phonemanager.agent.ui.MainActivity
 
 /**
@@ -67,6 +68,9 @@ class EnterpriseAdminReceiver : DeviceAdminReceiver() {
 
         fun applyProvisioningExtras(context: Context, bundle: PersistableBundle?): Boolean {
             if (bundle == null) return false
+            val rawServerUrls = bundle.getString("serverUrls")
+                ?: bundle.getString("server_urls")
+                ?: ""
             val serverUrl = bundle.getString("serverUrl")
                 ?: bundle.getString("server_url")
                 ?: ""
@@ -74,10 +78,24 @@ class EnterpriseAdminReceiver : DeviceAdminReceiver() {
                 ?: bundle.getString("enrollment_token")
                 ?: ""
             val deviceName = bundle.getString("deviceName") ?: ""
+            val preferLan: Boolean? = if (bundle.containsKey("preferLan")) {
+                val raw = bundle.getString("preferLan")
+                if (raw != null) {
+                    !raw.trim().equals("false", ignoreCase = true) && raw.trim() != "0"
+                } else {
+                    bundle.getBoolean("preferLan", true)
+                }
+            } else {
+                null
+            }
+
+            val combinedUrls = ServerEndpointSelector.parseServerUrls(
+                listOf(rawServerUrls, serverUrl).filter { it.isNotBlank() }.joinToString("\n")
+            )
 
             var changed = false
-            if (serverUrl.isNotBlank()) {
-                AgentConfig.setServerUrl(context, serverUrl)
+            if (combinedUrls.isNotEmpty()) {
+                AgentConfig.setServerUrls(context, combinedUrls, preferLan)
                 changed = true
             }
             if (enrollmentToken.isNotBlank()) {
@@ -88,7 +106,10 @@ class EnterpriseAdminReceiver : DeviceAdminReceiver() {
                 AgentConfig.updateDeviceMeta(context, deviceName = deviceName)
             }
             if (changed) {
-                RingLogBuffer.i("Enterprise", "Injected Enterprise QR config (serverUrl=$serverUrl)")
+                RingLogBuffer.i(
+                    "Enterprise",
+                    "Injected Enterprise QR config (urls=${combinedUrls.size}, primary=${combinedUrls.firstOrNull().orEmpty()})"
+                )
             }
             return changed
         }

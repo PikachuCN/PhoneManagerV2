@@ -22,9 +22,10 @@ class BootReceiver : BroadcastReceiver() {
             "android.intent.action.QUICKBOOT_POWERON",
             "com.htc.intent.action.QUICKBOOT_POWERON" -> {
                 RingLogBuffer.i("Boot", "Auto-start trigger: $action")
+                AgentConfig.applyBootstrapIfNeeded(context)
                 WakeupAlarmReceiver.scheduleNext(context)
                 KeepAliveJobService.scheduleAll(context)
-                if (AgentConfig.getServerUrl(context).isNotBlank()) {
+                if (AgentConfig.getServerUrls(context).isNotEmpty()) {
                     CoreManageService.start(context)
                 }
             }

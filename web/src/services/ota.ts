@@ -294,3 +294,102 @@ export function updateOtaStorageConfig(data: Partial<API.OtaStorageConfig>) {
 export function testOtaStorageConfig(data?: Partial<API.OtaStorageConfig>) {
   return apiPost<API.OtaStorageTestResult>('/api/v1/ota/storage-config/test', data || {});
 }
+
+// ======================== Bootstrapped APK Injection & Short Links ========================
+
+export function getBootstrapPreset() {
+  return apiGet<API.BootstrapPresetResponse>('/api/v1/ota/bootstrap/preset');
+}
+
+export function saveBootstrapPreset(data: Partial<API.BootstrapPreset>) {
+  return apiPut<API.BootstrapPreset>('/api/v1/ota/bootstrap/preset', data);
+}
+
+export async function downloadBootstrappedApk(
+  payload: API.BootstrapBuildPayload,
+): Promise<{
+  filename: string;
+  sha256: string;
+  signatureChecksum: string;
+  versionName: string;
+  versionCode: number;
+  fileSize: number;
+}> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  const token = getToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const resp = await fetch('/api/v1/ota/bootstrap/download', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+
+  if (resp.status === 401) {
+    clearToken();
+    const pathname = window.location.pathname;
+    if (pathname !== '/login' && pathname !== '/setup') {
+      history.push('/login');
+    }
+    const errMsg = '登录已过期，请重新登录';
+    message.warning(errMsg);
+    throw new Error(errMsg);
+  }
+
+  if (!resp.ok) {
+    let errMsg = `生成预配置 APK 失败 (HTTP ${resp.status})`;
+    try {
+      const errJson = await resp.json();
+      if (errJson?.message) {
+        errMsg = errJson.message;
+      }
+    } catch {
+      // ignore non-json error response
+    }
+    message.error(errMsg);
+    throw new Error(errMsg);
+  }
+
+  const blob = await resp.blob();
+  const cd = resp.headers.get('content-disposition') || '';
+  const match = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
+  const filename = match ? decodeURIComponent(match[1]) : 'phonemanager-agent-bootstrap.apk';
+  const sha256 = resp.headers.get('x-apk-sha256') || '';
+  const signatureChecksum = resp.headers.get('x-apk-signature-checksum') || '';
+  const versionName = resp.headers.get('x-apk-version-name') || '';
+  const versionCode = Number(resp.headers.get('x-apk-version-code') || '0') || 0;
+
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(objUrl);
+
+  return {
+    filename,
+    sha256,
+    signatureChecksum,
+    versionName,
+    versionCode,
+    fileSize: blob.size,
+  };
+}
+
+export function createBootstrapLink(payload: API.BootstrapBuildPayload) {
+  return apiPost<API.BootstrapDownloadLink>('/api/v1/ota/bootstrap/links', payload);
+}
+
+export function listBootstrapLinks() {
+  return apiGet<API.BootstrapDownloadLink[]>('/api/v1/ota/bootstrap/links');
+}
+
+export function revokeBootstrapLink(token: string) {
+  return apiDelete(`/api/v1/ota/bootstrap/links/${encodeURIComponent(token)}`);
+}

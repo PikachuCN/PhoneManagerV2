@@ -57,17 +57,39 @@ object OpsPasswordGuard {
     }
 
     /**
-     * Returns `true` only when:
-     * 1. Device is enrolled ([AgentConfig.isEnrolled]),
-     * 2. Remote config `security.opsPasswordRequired` is `true`, and
-     * 3. Remote config `security.opsPasswordHash` holds a valid `sha256$<salt>$<digest>` string.
+     * Resolves the active salted SHA-256 admin password hash, or `""` when password protection is off:
+     * 1. If remote config explicitly sets `security.opsPasswordRequired == false` -> disabled (`""`).
+     * 2. If remote config explicitly sets `security.opsPasswordRequired == true`:
+     *    - When enrolled, uses valid remote `security.opsPasswordHash` (or valid bootstrap hash fallback).
+     *    - When unenrolled, returns valid bootstrap hash if embedded in APK (else `""` so unbound generic
+     *      devices are never locked out).
+     * 3. If remote config has NOT set `security.opsPasswordRequired` and APK carries a valid bootstrap
+     *    `opsPasswordHash` -> immediately enforced (even offline / before enrollment finishes).
      */
-    fun isPasswordRequired(context: Context?): Boolean {
-        if (!AgentConfig.isEnrolled(context)) return false
-        if (!AgentConfig.getRemoteBool(context, KEY_PASSWORD_REQUIRED, false)) return false
-        val storedHash = AgentConfig.getRemoteString(context, KEY_PASSWORD_HASH, "").trim()
-        return isValidHashFormat(storedHash)
+    fun resolveActivePasswordHash(context: Context?): String {
+        val remoteReqRaw = AgentConfig.getRemoteString(context, KEY_PASSWORD_REQUIRED, "").trim().lowercase()
+        val remoteHash = AgentConfig.getRemoteString(context, KEY_PASSWORD_HASH, "").trim()
+        val bootstrapHash = AgentConfig.getBootstrapOpsPasswordHash(context).trim()
+
+        if (remoteReqRaw == "false" || remoteReqRaw == "0" || remoteReqRaw == "no" || remoteReqRaw == "off") {
+            return ""
+        }
+        if (remoteReqRaw == "true" || remoteReqRaw == "1" || remoteReqRaw == "yes" || remoteReqRaw == "on") {
+            if (!AgentConfig.isEnrolled(context)) {
+                return if (isValidHashFormat(bootstrapHash)) bootstrapHash else ""
+            }
+            return when {
+                isValidHashFormat(remoteHash) -> remoteHash
+                isValidHashFormat(bootstrapHash) -> bootstrapHash
+                else -> ""
+            }
+        }
+        return if (isValidHashFormat(bootstrapHash)) bootstrapHash else ""
     }
+
+    /** Returns `true` when an effective salted SHA-256 admin password hash is active. */
+    fun isPasswordRequired(context: Context?): Boolean =
+        resolveActivePasswordHash(context).isNotEmpty()
 
     /** Returns remaining lockout seconds (0 if not locked or cooldown expired). */
     fun checkLockoutRemainingSec(context: Context?): Long {
@@ -79,14 +101,15 @@ object OpsPasswordGuard {
     /** Verifies [password] in constant time and enforces 5-attempt / 30-second cooldown. */
     fun verify(context: Context?, password: String): VerifyResult {
         synchronized(lock) {
-            if (!isPasswordRequired(context)) {
+            val activeHash = resolveActivePasswordHash(context)
+            if (activeHash.isEmpty()) {
                 failedAttempts = 0
                 lockoutUntilMs = 0L
                 return VerifyResult(
                     ok = true,
                     lockedRemainingSec = 0L,
                     remainingAttempts = MAX_FAILED_ATTEMPTS,
-                    message = "未启用运维密码保护"
+                    message = "未启用管理员密码保护"
                 )
             }
 
@@ -100,8 +123,7 @@ object OpsPasswordGuard {
                 )
             }
 
-            val storedHash = AgentConfig.getRemoteString(context, KEY_PASSWORD_HASH, "").trim()
-            if (verifyAgainstHash(storedHash, password)) {
+            if (verifyAgainstHash(activeHash, password)) {
                 failedAttempts = 0
                 lockoutUntilMs = 0L
                 return VerifyResult(
@@ -129,7 +151,7 @@ object OpsPasswordGuard {
                 ok = false,
                 lockedRemainingSec = 0L,
                 remainingAttempts = remain,
-                message = "运维密码错误，还可尝试 $remain 次"
+                message = "管理员密码错误，还可尝试 $remain 次"
             )
         }
     }

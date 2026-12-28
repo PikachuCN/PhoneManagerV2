@@ -78,6 +78,9 @@ class ProvisioningReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != ACTION_PROVISION) return
+        val rawServerUrls = intent.getStringExtra("serverUrls")
+            ?: intent.getStringExtra("server_urls")
+            ?: ""
         val serverUrl = intent.getStringExtra("serverUrl")
             ?: intent.getStringExtra("server_url")
             ?: ""
@@ -86,25 +89,49 @@ class ProvisioningReceiver : BroadcastReceiver() {
             ?: ""
         val secret = intent.getStringExtra("deviceSecret") ?: ""
         val deviceName = intent.getStringExtra("deviceName") ?: ""
+        val preferLan: Boolean? = when {
+            intent.hasExtra("preferLan") -> {
+                val raw = intent.getStringExtra("preferLan")
+                if (raw != null) {
+                    !raw.trim().equals("false", ignoreCase = true) && raw.trim() != "0"
+                } else {
+                    intent.getBooleanExtra("preferLan", true)
+                }
+            }
+            else -> null
+        }
 
-        if (serverUrl.isBlank()) {
-            RingLogBuffer.w("Provision", "ACTION_PROVISION ignored: empty serverUrl")
+        val combinedUrls = ServerEndpointSelector.parseServerUrls(
+            listOf(rawServerUrls, serverUrl).filter { it.isNotBlank() }.joinToString("\n")
+        )
+        if (combinedUrls.isEmpty()) {
+            RingLogBuffer.w("Provision", "ACTION_PROVISION ignored: empty serverUrl/serverUrls")
             return
         }
+
+        val ordered = ServerEndpointSelector.orderCandidates(
+            combinedUrls,
+            preferLan ?: AgentConfig.isPreferLan(context)
+        )
+        val primaryUrl = ordered.first()
 
         if (deviceName.isNotBlank()) {
             AgentConfig.updateDeviceMeta(context, deviceName = deviceName)
         }
         if (secret.isNotBlank()) {
-            AgentConfig.saveEnrollment(context, serverUrl, secret, deviceName = deviceName)
+            AgentConfig.setServerUrls(context, combinedUrls, preferLan)
+            AgentConfig.saveEnrollment(context, primaryUrl, secret, deviceName = deviceName)
         } else if (token.isNotBlank()) {
             // Preserve previous verified server in shadow fallback slot before switching
-            AgentConfig.changeServerUrlWithFallback(context, serverUrl, token)
+            AgentConfig.changeServerUrlsWithFallback(context, combinedUrls, token, preferLan)
         } else {
-            AgentConfig.changeServerUrlWithFallback(context, serverUrl)
+            AgentConfig.changeServerUrlsWithFallback(context, combinedUrls, preferLan = preferLan)
         }
 
-        RingLogBuffer.i("Provision", "Injected USB provisioning config (serverUrl=$serverUrl)")
+        RingLogBuffer.i(
+            "Provision",
+            "Injected USB provisioning config (urls=${combinedUrls.size}, primary=$primaryUrl)"
+        )
         CoreManageService.start(context, triggerEnroll = true)
     }
 }

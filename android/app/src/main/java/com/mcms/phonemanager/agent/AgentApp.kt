@@ -1,6 +1,7 @@
 package com.mcms.phonemanager.agent
 
 import android.app.Application
+import com.mcms.phonemanager.agent.core.AgentConfig
 import com.mcms.phonemanager.agent.core.KeepAliveJobService
 import com.mcms.phonemanager.agent.core.WakeupAlarmReceiver
 import okhttp3.ConnectionPool
@@ -57,6 +58,8 @@ class AgentApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Idempotently load APK-embedded bootstrap config if present
+        AgentConfig.applyBootstrapIfNeeded(this)
         // Register native JobScheduler & screen-aware Doze Alarm keep-alive hooks
         KeepAliveJobService.scheduleAll(this)
         WakeupAlarmReceiver.scheduleNext(this)

@@ -18,6 +18,67 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
+        <!-- 0. Admin Unlocked Toolbar Banner (Visible ONLY when AdminViewLockManager is unlocked) -->
+        <LinearLayout
+            android:id="@+id/banner_admin_unlocked"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/bg_admin_banner"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingTop="9dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="9dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="管理员模式 · 完整信息已展开"
+                android:textColor="#1D4ED8"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btn_admin_diag"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/pill_action"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingStart="9dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="4dp"
+                android:text="运维诊断"
+                android:textColor="#1677FF"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btn_admin_lock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/pill_standard"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingStart="9dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="4dp"
+                android:text="立即锁定"
+                android:textColor="#334155"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
         <!-- 1. Header Status & Brand Identity Card -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -163,6 +224,19 @@
                     android:textSize="11sp"
                     android:textStyle="bold" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/tv_active_server_info"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:clickable="true"
+                android:ellipsize="middle"
+                android:focusable="true"
+                android:maxLines="1"
+                android:textColor="#64748B"
+                android:textSize="11.5sp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- Enrollment Form Card (Hidden automatically once bound) -->
@@ -194,17 +268,21 @@
             <EditText
                 android:id="@+id/et_server_url"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
                 android:background="@drawable/bg_input"
-                android:hint="服务器地址 (如 https://pm.example.com)"
-                android:inputType="textUri"
+                android:gravity="top|start"
+                android:hint="服务器地址（支持多行，内网放前面）\n如 http://192.168.1.100:5000\nhttps://pm.example.com"
+                android:inputType="textMultiLine|textUri"
+                android:maxLines="4"
+                android:minHeight="68dp"
                 android:paddingStart="14dp"
+                android:paddingTop="10dp"
                 android:paddingEnd="14dp"
-                android:singleLine="true"
+                android:paddingBottom="10dp"
                 android:textColor="#111827"
                 android:textColorHint="#9CA3AF"
-                android:textSize="14sp" />
+                android:textSize="13.5sp" />
 
             <EditText
                 android:id="@+id/et_enroll_token"
@@ -252,6 +330,51 @@
                 android:text="网络连通性检测"
                 android:textColor="#1677FF"
                 android:textSize="13.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Minimal Locked Mode Bottom Card (Shows only version & subtle Admin Unlock entry) -->
+        <LinearLayout
+            android:id="@+id/card_minimal_unlock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingTop="13dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="13dp">
+
+            <TextView
+                android:id="@+id/tv_minimal_version"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:ellipsize="end"
+                android:focusable="true"
+                android:maxLines="1"
+                android:text="v2.0.0"
+                android:textColor="#6B7280"
+                android:textSize="12.5sp" />
+
+            <TextView
+                android:id="@+id/btn_admin_unlock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_btn_secondary"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingStart="13dp"
+                android:paddingTop="7dp"
+                android:paddingEnd="13dp"
+                android:paddingBottom="7dp"
+                android:text="管理员解锁"
+                android:textColor="#1677FF"
+                android:textSize="12.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -1038,6 +1161,7 @@
 
         <!-- 5. 4 Health-Check Rows Card -->
         <LinearLayout
+            android:id="@+id/card_health"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"

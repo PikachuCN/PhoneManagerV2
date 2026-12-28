@@ -79,6 +79,13 @@ type APKSigningInfo struct {
 // re-signs with APK Signature Scheme v1 + v2 + v3 using mat, and atomically writes dstPath
 // (safe when srcPath == dstPath).
 func ResignAPKFile(srcPath, dstPath string, mat *SigningMaterial) (sha256Hex string, fileSize int64, sigChecksum string, err error) {
+	return ResignAPKFileWithEntries(srcPath, dstPath, mat, nil)
+}
+
+// ResignAPKFileWithEntries strips old signatures, injects or replaces extraEntries (stored + 4B aligned),
+// re-signs with APK Signature Scheme v1 + v2 + v3 using mat, and atomically writes dstPath
+// (safe when srcPath == dstPath).
+func ResignAPKFileWithEntries(srcPath, dstPath string, mat *SigningMaterial, extraEntries map[string][]byte) (sha256Hex string, fileSize int64, sigChecksum string, err error) {
 	if mat == nil || mat.Signer == nil || mat.Cert == nil {
 		return "", 0, "", errors.New("企业签名密钥未就绪")
 	}
@@ -86,7 +93,7 @@ func ResignAPKFile(srcPath, dstPath string, mat *SigningMaterial) (sha256Hex str
 	if err != nil {
 		return "", 0, "", fmt.Errorf("读取源 APK 文件失败: %w", err)
 	}
-	signed, err := ResignAPKBytes(raw, mat)
+	signed, err := ResignAPKBytesWithEntries(raw, mat, extraEntries)
 	if err != nil {
 		return "", 0, "", err
 	}
@@ -110,6 +117,36 @@ func ResignAPKFile(srcPath, dstPath string, mat *SigningMaterial) (sha256Hex str
 
 // ResignAPKBytes strips old signatures and produces a 4-byte aligned, v1+v2+v3 signed APK byte slice.
 func ResignAPKBytes(inputAPK []byte, mat *SigningMaterial) ([]byte, error) {
+	return ResignAPKBytesWithEntries(inputAPK, mat, nil)
+}
+
+func validateExtraAPKEntryName(name string) error {
+	if name == "" {
+		return errors.New("APK 注入条目路径不能为空")
+	}
+	if strings.HasPrefix(name, "/") || strings.HasPrefix(name, "\\") {
+		return fmt.Errorf("APK 注入条目路径不能以斜杠开头: %q", name)
+	}
+	if strings.HasSuffix(name, "/") {
+		return fmt.Errorf("APK 注入条目路径不能为目录: %q", name)
+	}
+	if strings.Contains(name, "\\") || strings.ContainsRune(name, 0) {
+		return fmt.Errorf("APK 注入条目路径包含非法字符: %q", name)
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("APK 注入条目路径包含非法路径段: %q", name)
+		}
+	}
+	if strings.EqualFold(name, "META-INF") || isV1SignatureEntry(name) {
+		return fmt.Errorf("禁止覆盖 APK v1 签名文件: %q", name)
+	}
+	return nil
+}
+
+// ResignAPKBytesWithEntries strips old signatures, injects or replaces extraEntries (stored + 4-byte aligned,
+// sorted deterministically, protected by v1 MANIFEST/CERT.SF and v2/v3 APK Sig Block 42), and returns the signed APK.
+func ResignAPKBytesWithEntries(inputAPK []byte, mat *SigningMaterial, extraEntries map[string][]byte) ([]byte, error) {
 	if mat == nil || mat.Signer == nil || mat.Cert == nil {
 		return nil, errors.New("签名材料无效")
 	}
@@ -118,18 +155,31 @@ func ResignAPKBytes(inputAPK []byte, mat *SigningMaterial) ([]byte, error) {
 		return nil, err
 	}
 
+	extraKeys := make([]string, 0, len(extraEntries))
+	for name := range extraEntries {
+		if err := validateExtraAPKEntryName(name); err != nil {
+			return nil, err
+		}
+		extraKeys = append(extraKeys, name)
+	}
+	sort.Strings(extraKeys)
+
 	zr, err := zip.NewReader(bytes.NewReader(inputAPK), int64(len(inputAPK)))
 	if err != nil {
 		return nil, fmt.Errorf("无效的 APK ZIP 格式: %w", err)
 	}
 
 	// Step 1: Rewrite ZIP preserving raw deflate streams, stripping old v1 signatures,
-	// aligning stored entries (resources.arsc -> 4B, .so -> 4096B), and computing v1 SHA-256 digests.
+	// skipping entries replaced by extraEntries, aligning stored entries (resources.arsc -> 4B, .so -> 4096B),
+	// and computing v1 SHA-256 digests.
 	zw := &alignedZipWriter{}
-	manifestDigests := make([]manifestEntryDigest, 0, len(zr.File))
+	manifestDigests := make([]manifestEntryDigest, 0, len(zr.File)+len(extraKeys))
 
 	for _, f := range zr.File {
 		if isV1SignatureEntry(f.Name) {
+			continue
+		}
+		if _, replaced := extraEntries[f.Name]; replaced {
 			continue
 		}
 
@@ -200,6 +250,27 @@ func ResignAPKBytes(inputAPK []byte, mat *SigningMaterial) ([]byte, error) {
 			modTime = time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 		}
 		if err := zw.addEntry(f.Name, method, crc, uncompSize, payload, modTime, align); err != nil {
+			return nil, err
+		}
+	}
+
+	// Step 1b: Write extra injected entries deterministically with zip.Store + 4-byte alignment
+	// so Android AssetManager reads them cleanly and v1/v2/v3 signatures cover them completely.
+	extraModTime := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, name := range extraKeys {
+		plainBytes := extraEntries[name]
+		d := sha256.Sum256(plainBytes)
+		manifestDigests = append(manifestDigests, manifestEntryDigest{
+			name:      name,
+			sha256B64: base64.StdEncoding.EncodeToString(d[:]),
+		})
+
+		crc := crc32.ChecksumIEEE(plainBytes)
+		align := 4
+		if strings.HasSuffix(strings.ToLower(name), ".so") {
+			align = 4096
+		}
+		if err := zw.addEntry(name, zip.Store, crc, uint32(len(plainBytes)), plainBytes, extraModTime, align); err != nil {
 			return nil, err
 		}
 	}

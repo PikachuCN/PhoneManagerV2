@@ -1,7 +1,10 @@
 import { apiDelete, apiGet, apiPost, apiPut } from './api';
 
-export function listRemoteConfigs(params?: Record<string, any>) {
-  return apiGet<API.RemoteConfigItem[]>('/api/v1/remote-configs', params);
+export function listRemoteConfigs(
+  params?: Record<string, any>,
+  options?: { silent?: boolean },
+) {
+  return apiGet<API.RemoteConfigItem[]>('/api/v1/remote-configs', params, options);
 }
 
 export function getRemoteConfigCatalog() {

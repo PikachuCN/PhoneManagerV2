@@ -43,6 +43,8 @@ type Service struct {
 	runningTaskID uint
 	activeBuilds  map[uint]*activeBuildHandle
 
+	bootstrapLinks *BootstrapLinkManager
+
 	// Testability hooks (zero-valued in production)
 	localBuildHook    LocalBuildRunnerHook
 	cloudPollInterval time.Duration
@@ -54,7 +56,7 @@ func NewService(db *gorm.DB, hub *tunnel.Hub, apkDir string) *Service {
 	if dataDir == "" || dataDir == "." {
 		dataDir = "./data"
 	}
-	return &Service{
+	svc := &Service{
 		db:             db,
 		hub:            hub,
 		apkDir:         apkDir,
@@ -62,13 +64,22 @@ func NewService(db *gorm.DB, hub *tunnel.Hub, apkDir string) *Service {
 		defaultRepo:    DefaultGitHubRepo,
 		defaultAPIBase: DefaultGitHubAPIBase,
 		activeBuilds:   make(map[uint]*activeBuildHandle),
+		bootstrapLinks: NewBootstrapLinkManager(filepath.Join(dataDir, bootstrapTmpSubdir)),
 	}
+	svc.bootstrapLinks.CleanupStaleFiles()
+	return svc
 }
 
-// SetDataDir sets the root server data directory (used for keystore/ and agent-src/).
+// SetDataDir sets the root server data directory (used for keystore/, agent-src/, and tmp-bootstrap/).
 func (s *Service) SetDataDir(dir string) {
 	if strings.TrimSpace(dir) != "" {
 		s.dataDir = strings.TrimSpace(dir)
+		if s.bootstrapLinks == nil {
+			s.bootstrapLinks = NewBootstrapLinkManager(filepath.Join(s.dataDir, bootstrapTmpSubdir))
+		} else {
+			s.bootstrapLinks.SetDir(filepath.Join(s.dataDir, bootstrapTmpSubdir))
+		}
+		s.bootstrapLinks.CleanupStaleFiles()
 	}
 }
 

@@ -32,6 +32,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.mcms.phonemanager.agent.R
+import com.mcms.phonemanager.agent.core.AdminViewLockManager
 import com.mcms.phonemanager.agent.core.AgentConfig
 import com.mcms.phonemanager.agent.core.CoreManageService
 import com.mcms.phonemanager.agent.core.DeviceInfoCollector
@@ -41,6 +42,7 @@ import com.mcms.phonemanager.agent.core.OpsPasswordGuard
 import com.mcms.phonemanager.agent.core.OtaUpgradeManager
 import com.mcms.phonemanager.agent.core.RingLogBuffer
 import com.mcms.phonemanager.agent.core.ScreenKeepAliveCoordinator
+import com.mcms.phonemanager.agent.core.ServerEndpointSelector
 import com.mcms.phonemanager.agent.core.TrafficStatsTracker
 import com.mcms.phonemanager.agent.enterprise.EnterpriseAdminReceiver
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
@@ -75,6 +77,14 @@ class MainActivity : Activity() {
         private const val FOREGROUND_REFRESH_INTERVAL_MS = 3_000L
     }
 
+    // Admin Unlocked Banner & Minimal Lock Card views
+    private lateinit var bannerAdminUnlocked: LinearLayout
+    private lateinit var btnAdminDiag: TextView
+    private lateinit var btnAdminLock: TextView
+    private lateinit var cardMinimalUnlock: LinearLayout
+    private lateinit var tvMinimalVersion: TextView
+    private lateinit var btnAdminUnlock: TextView
+
     // Header Card views
     private lateinit var svMainRoot: ScrollView
     private lateinit var tvDeviceTitle: TextView
@@ -84,6 +94,7 @@ class MainActivity : Activity() {
     private lateinit var tvOnlineStatus: TextView
     private lateinit var tvTunnelTransport: TextView
     private lateinit var tvModeBadge: TextView
+    private lateinit var tvActiveServerInfo: TextView
 
     // Enrollment Card views
     private lateinit var cardEnroll: LinearLayout
@@ -113,6 +124,7 @@ class MainActivity : Activity() {
     private lateinit var layoutCustomFields: LinearLayout
 
     // Traffic & Quota Card views
+    private lateinit var cardTraffic: LinearLayout
     private lateinit var tvQuotaStatusBadge: TextView
     private lateinit var bannerQuotaCircuit: LinearLayout
     private lateinit var tvQuotaBannerTitle: TextView
@@ -125,6 +137,7 @@ class MainActivity : Activity() {
     private lateinit var tvTrafficBreakdownMonth: TextView
 
     // Local Telemetry Card views
+    private lateinit var cardTelemetry: LinearLayout
     private lateinit var tvTelModel: TextView
     private lateinit var tvTelAndroid: TextView
     private lateinit var tvTelBattery: TextView
@@ -144,6 +157,7 @@ class MainActivity : Activity() {
     private lateinit var tvTelHardwareIds: TextView
 
     // Health Check Card views
+    private lateinit var cardHealth: LinearLayout
     private lateinit var rowKeepAlive: LinearLayout
     private lateinit var tvKeepAliveDesc: TextView
     private lateinit var tvKeepAliveBadge: TextView
@@ -162,6 +176,9 @@ class MainActivity : Activity() {
     private var opsLockoutJob: Job? = null
 
     private var activeDiagDialog: AlertDialog? = null
+    private var activeOpsDiagDialog: AlertDialog? = null
+    private var activeSwitchServerDialog: AlertDialog? = null
+    private var activeUnbindDialog: AlertDialog? = null
     private var activeOtaDialog: AlertDialog? = null
     private var activeOpsPasswordDialog: AlertDialog? = null
     private var activeCopyDialog: AlertDialog? = null
@@ -188,6 +205,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AgentConfig.applyBootstrapIfNeeded(this)
         configureEdgeToEdgeAndSystemBars()
         setContentView(R.layout.activity_main)
 
@@ -197,7 +215,7 @@ class MainActivity : Activity() {
         setupInteractions()
         requestEssentialPermissionsIfNeeded()
 
-        if (AgentConfig.getServerUrl(this).isNotBlank()) {
+        if (AgentConfig.getServerUrls(this).isNotEmpty()) {
             CoreManageService.start(this)
         }
     }
@@ -209,6 +227,11 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        val autoRelocked = AdminViewLockManager.onActivityStarted()
+        if (autoRelocked) {
+            dismissAdminDialogs()
+            Toast.makeText(this, "管理员视图已自动锁定", Toast.LENGTH_SHORT).show()
+        }
         OtaUpgradeManager.attachForegroundActivity(this)
         CoreManageService.addUiListener(stateListener)
         renderSnapshot(CoreManageService.buildSnapshot(this))
@@ -221,6 +244,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        AdminViewLockManager.onActivityStopped()
         stopForegroundRefreshLoop()
         opsLockoutJob?.cancel()
         opsLockoutJob = null
@@ -239,19 +263,30 @@ class MainActivity : Activity() {
         opsLockoutJob?.cancel()
         opsLockoutJob = null
         onDiagPausedByStop = null
-        cancelNetworkDiagnostics()
-        activeDiagDialog?.dismiss()
-        activeDiagDialog = null
-        activeOtaDialog?.dismiss()
-        activeOtaDialog = null
+        dismissAdminDialogs()
         activeOpsPasswordDialog?.dismiss()
         activeOpsPasswordDialog = null
-        activeCopyDialog?.dismiss()
-        activeCopyDialog = null
         pendingManualOtaRelease = null
         waitingUnknownSourcesPermission = false
         activityScope.cancel()
         super.onDestroy()
+    }
+
+    /** Dismisses every admin/diagnostic/sensitive dialog on manual lock, 3-min auto-relock, or destroy. */
+    private fun dismissAdminDialogs() {
+        cancelNetworkDiagnostics()
+        activeOpsDiagDialog?.dismiss()
+        activeOpsDiagDialog = null
+        activeSwitchServerDialog?.dismiss()
+        activeSwitchServerDialog = null
+        activeUnbindDialog?.dismiss()
+        activeUnbindDialog = null
+        activeDiagDialog?.dismiss()
+        activeDiagDialog = null
+        activeCopyDialog?.dismiss()
+        activeCopyDialog = null
+        activeOtaDialog?.dismiss()
+        activeOtaDialog = null
     }
 
     private fun startForegroundRefreshLoop() {
@@ -397,6 +432,13 @@ class MainActivity : Activity() {
 
     private fun bindViews() {
         svMainRoot = findViewById(R.id.sv_main_root)
+        bannerAdminUnlocked = findViewById(R.id.banner_admin_unlocked)
+        btnAdminDiag = findViewById(R.id.btn_admin_diag)
+        btnAdminLock = findViewById(R.id.btn_admin_lock)
+        cardMinimalUnlock = findViewById(R.id.card_minimal_unlock)
+        tvMinimalVersion = findViewById(R.id.tv_minimal_version)
+        btnAdminUnlock = findViewById(R.id.btn_admin_unlock)
+
         tvDeviceTitle = findViewById(R.id.tv_device_title)
         tvAssetCodeBadge = findViewById(R.id.tv_asset_code_badge)
         tvDeviceSubtitle = findViewById(R.id.tv_device_subtitle)
@@ -404,6 +446,7 @@ class MainActivity : Activity() {
         tvOnlineStatus = findViewById(R.id.tv_online_status)
         tvTunnelTransport = findViewById(R.id.tv_tunnel_transport)
         tvModeBadge = findViewById(R.id.tv_mode_badge)
+        tvActiveServerInfo = findViewById(R.id.tv_active_server_info)
 
         cardEnroll = findViewById(R.id.card_enroll)
         etServerUrl = findViewById(R.id.et_server_url)
@@ -430,6 +473,7 @@ class MainActivity : Activity() {
         divProfileCustom = findViewById(R.id.div_profile_custom)
         layoutCustomFields = findViewById(R.id.layout_custom_fields)
 
+        cardTraffic = findViewById(R.id.card_traffic)
         tvQuotaStatusBadge = findViewById(R.id.tv_quota_status_badge)
         bannerQuotaCircuit = findViewById(R.id.banner_quota_circuit)
         tvQuotaBannerTitle = findViewById(R.id.tv_quota_banner_title)
@@ -441,6 +485,7 @@ class MainActivity : Activity() {
         tvTrafficBreakdownToday = findViewById(R.id.tv_traffic_breakdown_today)
         tvTrafficBreakdownMonth = findViewById(R.id.tv_traffic_breakdown_month)
 
+        cardTelemetry = findViewById(R.id.card_telemetry)
         tvTelModel = findViewById(R.id.tv_tel_model)
         tvTelAndroid = findViewById(R.id.tv_tel_android)
         tvTelBattery = findViewById(R.id.tv_tel_battery)
@@ -459,6 +504,7 @@ class MainActivity : Activity() {
         tileHardwareIds = findViewById(R.id.tile_hardware_ids)
         tvTelHardwareIds = findViewById(R.id.tv_tel_hardware_ids)
 
+        cardHealth = findViewById(R.id.card_health)
         rowKeepAlive = findViewById(R.id.row_keepalive)
         tvKeepAliveDesc = findViewById(R.id.tv_keepalive_desc)
         tvKeepAliveBadge = findViewById(R.id.tv_keepalive_badge)
@@ -475,8 +521,8 @@ class MainActivity : Activity() {
 
         tvFooterHint = findViewById(R.id.tv_footer_hint)
 
-        val savedUrl = AgentConfig.getServerUrl(this)
-        if (savedUrl.isNotBlank()) etServerUrl.setText(savedUrl)
+        val savedUrls = AgentConfig.getServerUrls(this)
+        if (savedUrls.isNotEmpty()) etServerUrl.setText(savedUrls.joinToString("\n"))
         val savedToken = AgentConfig.getEnrollmentToken(this)
         if (savedToken.isNotBlank()) etEnrollToken.setText(savedToken)
     }
@@ -493,6 +539,34 @@ class MainActivity : Activity() {
     }
 
     private fun setupInteractions() {
+        btnAdminUnlock.setOnClickListener {
+            requestAdminUnlock()
+        }
+
+        tvMinimalVersion.setOnLongClickListener {
+            requestAdminUnlock()
+            true
+        }
+
+        btnAdminDiag.setOnClickListener {
+            // Already unlocked in Admin Mode -> open diagnostics directly without re-asking password
+            showDiagnosticDialog()
+        }
+
+        btnAdminLock.setOnClickListener {
+            AdminViewLockManager.lock()
+            dismissAdminDialogs()
+            renderSnapshot(CoreManageService.buildSnapshot(this))
+            Toast.makeText(this, "已锁定为极简模式", Toast.LENGTH_SHORT).show()
+        }
+
+        tvActiveServerInfo.setOnClickListener {
+            val url = latestSnapshot?.serverUrl.orEmpty()
+            if (url.isNotBlank()) {
+                copyToClipboard("服务器地址", url)
+            }
+        }
+
         tvAssetCodeBadge.setOnClickListener {
             val code = latestSnapshot?.let { it.assetCode.ifBlank { it.profile.assetCode } }.orEmpty()
             copyToClipboard("手机编号", code)
@@ -537,23 +611,24 @@ class MainActivity : Activity() {
         }
 
         btnConnect.setOnClickListener {
-            val url = etServerUrl.text?.toString()?.trim() ?: ""
+            val rawUrlInput = etServerUrl.text?.toString()?.trim() ?: ""
+            val parsedUrls = ServerEndpointSelector.parseServerUrls(rawUrlInput)
             val token = etEnrollToken.text?.toString()?.trim() ?: ""
-            if (url.isBlank() || token.isBlank()) {
-                showEnrollError("请填写服务器地址和设备注册口令")
+            if (parsedUrls.isEmpty() || token.isBlank()) {
+                showEnrollError("请填写有效的服务器地址和设备注册口令")
                 return@setOnClickListener
             }
             tvEnrollError.visibility = View.GONE
             btnConnect.isEnabled = false
             btnConnect.text = "正在连接..."
 
-            AgentConfig.setServerUrl(this, url)
+            AgentConfig.setServerUrls(this, parsedUrls)
             AgentConfig.setEnrollmentToken(this, token)
             CoreManageService.start(this, triggerEnroll = false)
 
             val svc = CoreManageService.getInstance()
             if (svc != null) {
-                svc.enrollWithCredentials(url, token) { ok, msg ->
+                svc.enrollWithCredentials(rawUrlInput, token) { ok, msg ->
                     btnConnect.isEnabled = true
                     btnConnect.text = "连接并启动"
                     if (!ok) {
@@ -575,8 +650,9 @@ class MainActivity : Activity() {
         }
 
         btnNetworkDiag.setOnClickListener {
-            val targetUrl = etServerUrl.text?.toString()?.trim().orEmpty()
-                .ifBlank { AgentConfig.getServerUrl(this) }
+            val rawInput = etServerUrl.text?.toString()?.trim().orEmpty()
+            val targetUrl = ServerEndpointSelector.parseServerUrls(rawInput).firstOrNull()
+                ?: AgentConfig.getServerUrl(this)
             showNetworkDiagnosticsDialog(targetUrl)
         }
 
@@ -644,10 +720,10 @@ class MainActivity : Activity() {
         }
 
         val openOpsDialog = View.OnLongClickListener {
-            if (OpsPasswordGuard.isPasswordRequired(this)) {
-                showOpsPasswordDialog()
-            } else {
+            if (AdminViewLockManager.isUnlocked() || !OpsPasswordGuard.isPasswordRequired(this)) {
                 showDiagnosticDialog()
+            } else {
+                showAdminUnlockPasswordDialog(openDiagAfterUnlock = true)
             }
             true
         }
@@ -655,10 +731,35 @@ class MainActivity : Activity() {
         tvFooterHint.setOnLongClickListener(openOpsDialog)
     }
 
+    private fun requestAdminUnlock() {
+        if (AdminViewLockManager.isUnlocked()) {
+            renderSnapshot(CoreManageService.buildSnapshot(this))
+            return
+        }
+        if (OpsPasswordGuard.isPasswordRequired(this)) {
+            showAdminUnlockPasswordDialog(openDiagAfterUnlock = false)
+        } else {
+            AdminViewLockManager.unlock()
+            renderSnapshot(CoreManageService.buildSnapshot(this))
+            Toast.makeText(
+                this,
+                "当前未设置管理员密码，建议前往后台「远程配置」设置密码",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     private fun renderSnapshot(snap: CoreManageService.UiSnapshot) {
         latestSnapshot = snap
+        val unlocked = AdminViewLockManager.isUnlocked()
+        val verName = DeviceInfoCollector.getAgentVersionName(this)
 
-        // 1. Header Status Card
+        // 0. Top Admin Banner & Minimal Bottom Unlock Card
+        bannerAdminUnlocked.visibility = if (unlocked) View.VISIBLE else View.GONE
+        cardMinimalUnlock.visibility = if (unlocked) View.GONE else View.VISIBLE
+        tvMinimalVersion.text = "v$verName"
+
+        // 1. Header Status Card (dual-state: minimal locked vs full admin)
         val resolvedAsset = snap.assetCode.ifBlank { snap.profile.assetCode }.trim()
         tvDeviceTitle.text = snap.deviceName.ifBlank { snap.modelDisplay.ifBlank { "PhoneManager" } }
         if (resolvedAsset.isNotBlank()) {
@@ -667,10 +768,21 @@ class MainActivity : Activity() {
         } else {
             tvAssetCodeBadge.visibility = View.GONE
         }
-        tvDeviceSubtitle.text = "UUID: ${snap.deviceUuid}"
 
-        // Online indicator dot, active stream count & tunnel transport badge
+        if (unlocked) {
+            tvDeviceSubtitle.text = "UUID: ${snap.deviceUuid}"
+            tvDeviceSubtitle.visibility = View.VISIBLE
+        } else {
+            tvDeviceSubtitle.visibility = View.GONE
+        }
+
         when {
+            !snap.enrolled && snap.hasBootstrapConfig -> {
+                viewStatusDot.setBackgroundResource(R.drawable.dot_amber)
+                tvOnlineStatus.text = "自动接入中"
+                tvOnlineStatus.setTextColor(Color.parseColor("#B45309"))
+                tvTunnelTransport.visibility = View.GONE
+            }
             !snap.enrolled -> {
                 viewStatusDot.setBackgroundResource(R.drawable.dot_amber)
                 tvOnlineStatus.text = "未绑定"
@@ -679,37 +791,67 @@ class MainActivity : Activity() {
             }
             snap.tunnelState == TunnelClient.STATE_CONNECTED -> {
                 viewStatusDot.setBackgroundResource(R.drawable.dot_green)
-                val connSuffix = if (snap.activeConnections > 0) " (${snap.activeConnections}流)" else ""
+                val connSuffix = if (unlocked && snap.activeConnections > 0) " (${snap.activeConnections}流)" else ""
                 tvOnlineStatus.text = "运行正常$connSuffix"
                 tvOnlineStatus.setTextColor(Color.parseColor("#15803D"))
-                renderTransportBadge(snap.tunnelTransport)
+                if (unlocked) renderTransportBadge(snap.tunnelTransport) else tvTunnelTransport.visibility = View.GONE
             }
             snap.tunnelState == TunnelClient.STATE_CONNECTING || snap.enrolling -> {
                 viewStatusDot.setBackgroundResource(R.drawable.dot_amber)
                 tvOnlineStatus.text = "连接中"
                 tvOnlineStatus.setTextColor(Color.parseColor("#B45309"))
-                renderTransportBadge(snap.tunnelTransport)
+                if (unlocked) renderTransportBadge(snap.tunnelTransport) else tvTunnelTransport.visibility = View.GONE
             }
             else -> {
                 viewStatusDot.setBackgroundResource(R.drawable.dot_red)
                 tvOnlineStatus.text = "重连中"
                 tvOnlineStatus.setTextColor(Color.parseColor("#B91C1C"))
-                renderTransportBadge(snap.tunnelTransport)
+                if (unlocked) renderTransportBadge(snap.tunnelTransport) else tvTunnelTransport.visibility = View.GONE
             }
         }
 
-        if (snap.enterpriseMode) {
-            tvModeBadge.text = "企业专机 (DO)"
-            tvModeBadge.setBackgroundResource(R.drawable.pill_enterprise)
-            tvModeBadge.setTextColor(Color.parseColor("#1D4ED8"))
+        if (unlocked) {
+            tvModeBadge.visibility = View.VISIBLE
+            if (snap.enterpriseMode) {
+                tvModeBadge.text = "企业专机 (DO)"
+                tvModeBadge.setBackgroundResource(R.drawable.pill_enterprise)
+                tvModeBadge.setTextColor(Color.parseColor("#1D4ED8"))
+            } else {
+                tvModeBadge.text = "标准模式"
+                tvModeBadge.setBackgroundResource(R.drawable.pill_standard)
+                tvModeBadge.setTextColor(Color.parseColor("#475569"))
+            }
+            if (snap.serverUrl.isNotBlank()) {
+                val lanLabel = if (snap.activeServerIsLan) "内网直连" else "公网通道"
+                val extraCount = if (snap.serverUrls.size > 1) " (共${snap.serverUrls.size}个地址)" else ""
+                tvActiveServerInfo.text = "$lanLabel · ${snap.serverUrl}$extraCount"
+                tvActiveServerInfo.visibility = View.VISIBLE
+            } else {
+                tvActiveServerInfo.visibility = View.GONE
+            }
         } else {
-            tvModeBadge.text = "标准模式"
-            tvModeBadge.setBackgroundResource(R.drawable.pill_standard)
-            tvModeBadge.setTextColor(Color.parseColor("#475569"))
+            tvModeBadge.visibility = View.GONE
+            tvActiveServerInfo.visibility = View.GONE
         }
 
-        // Collapse & lock enrollment form once bound
+        // Minimal locked UI hides all detail cards; generic manual APK (!enrolled && !hasBootstrapConfig) shows card_enroll
+        if (!unlocked) {
+            val showManualEnroll = !snap.enrolled && !snap.hasBootstrapConfig
+            cardEnroll.visibility = if (showManualEnroll) View.VISIBLE else View.GONE
+            cardProfile.visibility = View.GONE
+            cardTraffic.visibility = View.GONE
+            cardTelemetry.visibility = View.GONE
+            cardHealth.visibility = View.GONE
+            tvFooterHint.visibility = View.GONE
+            return
+        }
+
+        // Unlocked Admin Mode: show full details (and card_enroll only if unbound)
         cardEnroll.visibility = if (snap.enrolled) View.GONE else View.VISIBLE
+        cardTraffic.visibility = View.VISIBLE
+        cardTelemetry.visibility = View.VISIBLE
+        cardHealth.visibility = View.VISIBLE
+        tvFooterHint.visibility = View.VISIBLE
 
         // 2. Business Profile Card
         renderProfileCard(snap)
@@ -727,11 +869,11 @@ class MainActivity : Activity() {
         applyPill(tvCellularBadge, snap.cellularReady, "已就绪", "未就绪")
         renderVersionRow(snap)
 
-        // Footer hint reflecting ops password protection status
+        // Footer hint reflecting auto-relock & ops password status
         tvFooterHint.text = if (snap.opsPasswordRequired) {
-            "PhoneManager v2 · 长按版本号进入运维诊断（已设密码保护）"
+            "PhoneManager v2 · 离开应用超过 3 分钟自动回锁 · 长按版本号进入运维诊断"
         } else {
-            "PhoneManager v2 · 长按版本号进入运维诊断（免密）"
+            "PhoneManager v2 · 离开应用超过 3 分钟自动回锁（未设管理员密码）"
         }
     }
 
@@ -1137,7 +1279,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showOpsPasswordDialog() {
+    private fun showAdminUnlockPasswordDialog(openDiagAfterUnlock: Boolean = false) {
         opsLockoutJob?.cancel()
         activeOpsPasswordDialog?.dismiss()
 
@@ -1147,7 +1289,7 @@ class MainActivity : Activity() {
         }
 
         val tvHint = TextView(this).apply {
-            text = "已开启运维密码保护，请验证密码后进入运维诊断（离线断网亦可本地校验）。"
+            text = "请输入管理员密码以展开完整设备详情与运维诊断（离线断网亦可本地校验）。"
             textSize = 12.5f
             setTextColor(Color.parseColor("#4B5563"))
             setPadding(0, 0, 0, dp(10))
@@ -1155,7 +1297,7 @@ class MainActivity : Activity() {
         container.addView(tvHint)
 
         val etPassword = EditText(this).apply {
-            hint = "请输入运维密码"
+            hint = "请输入管理员密码"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             imeOptions = EditorInfo.IME_ACTION_DONE
             isSingleLine = true
@@ -1205,9 +1347,9 @@ class MainActivity : Activity() {
         container.addView(tvError)
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("运维诊断密码验证")
+            .setTitle("管理员解锁")
             .setView(container)
-            .setPositiveButton("验证并进入", null)
+            .setPositiveButton("验证并解锁", null)
             .setNegativeButton("取消", null)
             .create()
 
@@ -1226,7 +1368,7 @@ class MainActivity : Activity() {
                         delay(1_000L)
                     } else {
                         posBtn?.isEnabled = true
-                        posBtn?.text = "验证并进入"
+                        posBtn?.text = "验证并解锁"
                         etPassword.isEnabled = true
                         if (tvError.text?.contains("秒后再试") == true || tvError.text?.contains("已锁定") == true) {
                             tvError.visibility = View.GONE
@@ -1245,7 +1387,7 @@ class MainActivity : Activity() {
             }
             val pwd = etPassword.text?.toString().orEmpty()
             if (pwd.isEmpty()) {
-                tvError.text = "请输入运维密码"
+                tvError.text = "请输入管理员密码"
                 tvError.visibility = View.VISIBLE
                 return
             }
@@ -1253,9 +1395,15 @@ class MainActivity : Activity() {
             if (res.ok) {
                 opsLockoutJob?.cancel()
                 dialog.dismiss()
-                showDiagnosticDialog()
+                AdminViewLockManager.unlock()
+                renderSnapshot(CoreManageService.buildSnapshot(this))
+                if (openDiagAfterUnlock) {
+                    showDiagnosticDialog()
+                } else {
+                    Toast.makeText(this, "管理员模式已解锁（离开 3 分钟自动回锁）", Toast.LENGTH_SHORT).show()
+                }
             } else {
-                tvError.text = res.message.ifBlank { "运维密码错误" }
+                tvError.text = res.message.ifBlank { "管理员密码错误" }
                 tvError.visibility = View.VISIBLE
                 etPassword.selectAll()
                 if (res.lockedRemainingSec > 0L) {
@@ -1472,10 +1620,27 @@ class MainActivity : Activity() {
     }
 
     private fun showDiagnosticDialog() {
+        activeOpsDiagDialog?.dismiss()
         val snap = CoreManageService.buildSnapshot(this)
         val logs = RingLogBuffer.snapshot(30)
         val sb = StringBuilder()
-        sb.append("当前服务器: ").append(snap.serverUrl.ifBlank { "(未配置)" }).append('\n')
+        sb.append("当前服务器: ").append(snap.serverUrl.ifBlank { "(未配置)" })
+        if (snap.serverUrl.isNotBlank()) {
+            sb.append(if (snap.activeServerIsLan) " [内网直连]" else " [公网通道]")
+        }
+        sb.append('\n')
+        if (snap.serverUrls.isNotEmpty()) {
+            val policyLabel = if (AgentConfig.isPreferLan(this)) "内网优先" else "按配置顺序"
+            sb.append("候选地址列表 (${snap.serverUrls.size} · $policyLabel):\n")
+            snap.serverUrls.forEachIndexed { idx, u ->
+                val netTag = if (ServerEndpointSelector.isLanOrPrivateUrl(u)) "内网" else "公网"
+                val curMark = if (u.equals(snap.serverUrl, ignoreCase = true)) " ◀ 当前" else ""
+                sb.append("  ").append(idx + 1).append(". [").append(netTag).append("] ").append(u).append(curMark).append('\n')
+            }
+        }
+        if (snap.hasBootstrapConfig) {
+            sb.append("预配置引导: 已内置 (pm_bootstrap.json)\n")
+        }
         if (snap.backupServerUrl.isNotBlank()) {
             sb.append("备用原服务器: ").append(snap.backupServerUrl)
             if (snap.canFallbackServer) sb.append(" [可回退/5次失败自动回退]")
@@ -1599,7 +1764,8 @@ class MainActivity : Activity() {
 
         if (snap.enrolled) {
             builder.setNegativeButton("解除绑定") { _, _ ->
-                AlertDialog.Builder(this)
+                activeUnbindDialog?.dismiss()
+                val confirmDlg = AlertDialog.Builder(this)
                     .setTitle("确认解除绑定？")
                     .setMessage("解绑后将清除服务器密钥（含备用回退槽）并断开连接，需重新输入注册口令。")
                     .setPositiveButton("确认解绑") { _, _ ->
@@ -1607,28 +1773,46 @@ class MainActivity : Activity() {
                         renderSnapshot(CoreManageService.buildSnapshot(this))
                     }
                     .setNegativeButton("取消", null)
-                    .show()
+                    .create()
+                confirmDlg.setOnDismissListener {
+                    if (activeUnbindDialog === confirmDlg) activeUnbindDialog = null
+                }
+                activeUnbindDialog = confirmDlg
+                confirmDlg.show()
             }
         }
-        parentDialog = builder.show()
+        val shown = builder.create()
+        shown.setOnDismissListener {
+            if (activeOpsDiagDialog === shown) activeOpsDiagDialog = null
+        }
+        parentDialog = shown
+        activeOpsDiagDialog = shown
+        shown.show()
     }
 
     private fun showSwitchServerWithFallbackDialog() {
+        activeSwitchServerDialog?.dismiss()
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(16), dp(22), dp(8))
         }
+        val existingUrls = AgentConfig.getServerUrls(this)
         val inputUrl = EditText(this).apply {
-            hint = "新服务器地址 (如 https://pm-new.example.com)"
-            setText(AgentConfig.getServerUrl(this@MainActivity))
-            setSingleLine(true)
+            hint = "服务器地址（每行一个，内网地址放前面优先连接）"
+            setText(existingUrls.joinToString("\n"))
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_VARIATION_URI
+            minLines = 2
+            maxLines = 5
+            gravity = Gravity.TOP or Gravity.START
         }
         val inputToken = EditText(this).apply {
-            hint = "新服务器注册口令 (Enrollment Token)"
+            hint = "新服务器注册口令（同服务器仅增改地址可留空）"
             setSingleLine(true)
         }
         val note = TextView(this).apply {
-            text = "提示：原已连通的服务器地址与密钥会自动保存在备用槽，若新地址连续 5 次连接失败将自动回退原服务器。"
+            text = "提示：支持填入多个内网/公网地址（每行一个）；原已连通的服务器地址与密钥会自动保存在备用槽，若新地址连续 5 次连接失败将自动回退原服务器。"
             textSize = 12f
             setTextColor(Color.parseColor("#6B7280"))
             setPadding(0, dp(10), 0, 0)
@@ -1637,23 +1821,29 @@ class MainActivity : Activity() {
         layout.addView(inputToken)
         layout.addView(note)
 
-        AlertDialog.Builder(this)
-            .setTitle("切换服务器 (防失联保护)")
+        val switchDlg = AlertDialog.Builder(this)
+            .setTitle("切换服务器 (多地址 / 防失联保护)")
             .setView(layout)
             .setPositiveButton("确认切换") { _, _ ->
-                val newUrl = inputUrl.text?.toString()?.trim().orEmpty()
+                val rawUrls = inputUrl.text?.toString()?.trim().orEmpty()
+                val parsedUrls = ServerEndpointSelector.parseServerUrls(rawUrls)
                 val newToken = inputToken.text?.toString()?.trim().orEmpty()
-                if (newUrl.isBlank()) {
-                    Toast.makeText(this, "请输入新服务器地址", Toast.LENGTH_SHORT).show()
+                if (parsedUrls.isEmpty()) {
+                    Toast.makeText(this, "请输入至少一个有效的服务器地址", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                AgentConfig.changeServerUrlWithFallback(this, newUrl, newToken)
+                AgentConfig.changeServerUrlsWithFallback(this, parsedUrls, newToken)
                 CoreManageService.requestReconnect(this)
                 renderSnapshot(CoreManageService.buildSnapshot(this))
-                Toast.makeText(this, "已切换目标地址（原服务器已进入防失联保护）", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "已更新目标服务器列表（原服务器已进入防失联保护）", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("取消", null)
-            .show()
+            .create()
+        switchDlg.setOnDismissListener {
+            if (activeSwitchServerDialog === switchDlg) activeSwitchServerDialog = null
+        }
+        activeSwitchServerDialog = switchDlg
+        switchDlg.show()
     }
 
     private fun showNetworkDiagnosticsDialog(rawTargetUrl: String) {

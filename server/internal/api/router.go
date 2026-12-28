@@ -210,6 +210,7 @@ func (s *Server) Router() *gin.Engine {
 		agent.GET("/latest-apk", s.handleAgentLatestApk)
 		agent.GET("/download-latest", s.handleAgentDownloadLatest)
 		agent.GET("/apk-download/:id", s.handleAgentApkDownload)
+		agent.GET("/bootstrap-download/:token", s.handleAgentBootstrapDownload)
 		agent.GET("/wallpaper-download/:id", s.handleAgentWallpaperDownload)
 		agent.POST("/command-ack", s.handleAgentCommandAck)
 		agent.POST("/recordings/upload", s.handleAgentUploadRecording)
@@ -305,7 +306,7 @@ func (s *Server) Router() *gin.Engine {
 		// Enrollment Tokens & Android Enterprise Zero-Touch QR
 		toks := authed.Group("/enrollment-tokens")
 		{
-			toks.GET("", s.RequirePerm("device:usb:provision", "device:edit"), s.handleListEnrollmentTokens)
+			toks.GET("", s.RequirePerm("device:usb:provision", "device:edit", "ota:view", "ota:push"), s.handleListEnrollmentTokens)
 			toks.GET("/:id", s.RequirePerm("device:usb:provision", "device:edit"), s.handleGetEnrollmentToken)
 			toks.POST("", s.RequirePerm("device:usb:provision", "device:edit"), s.handleCreateEnrollmentToken)
 			toks.PUT("/:id", s.RequirePerm("device:usb:provision", "device:edit"), s.handleUpdateEnrollmentToken)
@@ -348,7 +349,7 @@ func (s *Server) Router() *gin.Engine {
 			otaGrp.PUT("/storage-config", s.RequirePerm("ota:push"), s.handleUpdateOtaStorageConfig)
 			otaGrp.POST("/storage-config/test", s.RequirePerm("ota:push"), s.handleTestOtaStorageConfig)
 
-			otaGrp.GET("/releases", s.RequirePerm("ota:view"), s.handleListOtaReleases)
+			otaGrp.GET("/releases", s.RequirePerm("ota:view", "ota:push", "device:usb:provision"), s.handleListOtaReleases)
 			otaGrp.POST("/releases", s.RequirePerm("ota:push"), s.handleUploadOtaRelease)
 			otaGrp.PUT("/releases/:id", s.RequirePerm("ota:push"), s.handleUpdateOtaRelease)
 			otaGrp.DELETE("/releases/:id", s.RequirePerm("ota:push"), s.handleDeleteOtaRelease)
@@ -377,10 +378,18 @@ func (s *Server) Router() *gin.Engine {
 			otaGrp.GET("/source-build/tasks/:id", s.RequirePerm("ota:view"), s.handleGetSourceBuildTask)
 			otaGrp.POST("/source-build/tasks/:id/cancel", s.RequirePerm("ota:push"), s.handleCancelSourceBuildTask)
 
-			otaGrp.GET("/keystore", s.RequirePerm("ota:view"), s.handleGetKeystoreInfo)
+			otaGrp.GET("/keystore", s.RequirePerm("ota:view", "ota:push", "device:usb:provision"), s.handleGetKeystoreInfo)
 			otaGrp.POST("/keystore/upload", s.RequirePerm("ota:push"), s.handleUploadKeystore)
 			otaGrp.POST("/keystore/generate", s.RequirePerm("ota:push"), s.handleGenerateKeystore)
 			otaGrp.POST("/keystore/export", s.RequirePerm("ota:push"), s.handleExportKeystore)
+
+			// Bootstrapped Preconfigured APK Injection & Temporary QR Download Links
+			otaGrp.GET("/bootstrap/preset", s.RequirePerm("ota:view", "ota:push", "device:usb:provision"), s.handleGetBootstrapPreset)
+			otaGrp.PUT("/bootstrap/preset", s.RequirePerm("ota:push", "device:usb:provision"), s.handleSaveBootstrapPreset)
+			otaGrp.POST("/bootstrap/download", s.RequirePerm("ota:push", "device:usb:provision"), s.handleDownloadBootstrappedAPK)
+			otaGrp.POST("/bootstrap/links", s.RequirePerm("ota:push", "device:usb:provision"), s.handleCreateBootstrapLink)
+			otaGrp.GET("/bootstrap/links", s.RequirePerm("ota:view", "ota:push", "device:usb:provision"), s.handleListBootstrapLinks)
+			otaGrp.DELETE("/bootstrap/links/:token", s.RequirePerm("ota:push", "device:usb:provision"), s.handleRevokeBootstrapLink)
 		}
 
 		// Remote Configs & Wallpapers

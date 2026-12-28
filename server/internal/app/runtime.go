@@ -256,7 +256,8 @@ type Runtime struct {
 	QuickSummary netdiag.NetworkSummary
 	EffectiveURL string
 
-	shutdownOnce sync.Once
+	bootstrapCleanupCancel context.CancelFunc
+	shutdownOnce           sync.Once
 }
 
 // Boot initializes and starts all production PhoneManager v2 business services.
@@ -431,36 +432,53 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	}
 
 	var sched *worker.Scheduler
+	var bootstrapCleanupCancel context.CancelFunc
 	if !opts.SkipBackgroundSched {
 		sched = worker.NewScheduler(st.DB, cfg, alertEval, geocoder, ipIntel, mcmsSvc)
 		sched.SetOtaService(otaSvc, effectiveExternalURL)
 		sched.Start()
+
+		cleanupCtx, cancel := context.WithCancel(context.Background())
+		bootstrapCleanupCancel = cancel
+		go func() {
+			ticker := time.NewTicker(5 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-cleanupCtx.Done():
+					return
+				case <-ticker.C:
+					otaSvc.CleanupExpiredBootstrapLinks()
+				}
+			}
+		}()
 	}
 
 	return &Runtime{
-		Cfg:          cfg,
-		Store:        st,
-		JWT:          jwtMgr,
-		Passkeys:     passkeySvc,
-		Geo:          geoResolver,
-		Snapshots:    snapshotStore,
-		Hub:          hub,
-		SocksSrv:     socksSrv,
-		PortMgr:      portMgr,
-		WebAdbGW:     webAdbGW,
-		AccHub:       accHub,
-		OtaSvc:       otaSvc,
-		McmsSvc:      mcmsSvc,
-		CfgCache:     cfgCache,
-		QuotaGuard:   quotaGuard,
-		HbProc:       hbProc,
-		AlertEval:    alertEval,
-		PhoneProbes:  phoneProbes,
-		Scheduler:    sched,
-		Server:       apiSrv,
-		Router:       apiSrv.Router(),
-		QuickSummary: quickSummary,
-		EffectiveURL: effectiveExternalURL,
+		Cfg:                    cfg,
+		Store:                  st,
+		JWT:                    jwtMgr,
+		Passkeys:               passkeySvc,
+		Geo:                    geoResolver,
+		Snapshots:              snapshotStore,
+		Hub:                    hub,
+		SocksSrv:               socksSrv,
+		PortMgr:                portMgr,
+		WebAdbGW:               webAdbGW,
+		AccHub:                 accHub,
+		OtaSvc:                 otaSvc,
+		McmsSvc:                mcmsSvc,
+		CfgCache:               cfgCache,
+		QuotaGuard:             quotaGuard,
+		HbProc:                 hbProc,
+		AlertEval:              alertEval,
+		PhoneProbes:            phoneProbes,
+		Scheduler:              sched,
+		Server:                 apiSrv,
+		Router:                 apiSrv.Router(),
+		QuickSummary:           quickSummary,
+		EffectiveURL:           effectiveExternalURL,
+		bootstrapCleanupCancel: bootstrapCleanupCancel,
 	}, nil
 }
 
@@ -470,6 +488,9 @@ func (r *Runtime) Shutdown() {
 		return
 	}
 	r.shutdownOnce.Do(func() {
+		if r.bootstrapCleanupCancel != nil {
+			r.bootstrapCleanupCancel()
+		}
 		if r.Scheduler != nil {
 			r.Scheduler.Stop()
 		}

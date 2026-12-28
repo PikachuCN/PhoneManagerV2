@@ -11,6 +11,7 @@ export const PROVISION_ACTION = `${AGENT_PACKAGE}.ACTION_PROVISION`;
 
 export interface ProvisionOptions {
   serverUrl: string;
+  serverUrls?: string[];
   enrollmentToken: string;
   groupId?: number;
   deviceName?: string;
@@ -186,9 +187,20 @@ export async function runUsbProvisionWorkflow(
 
   // 5. 向 Agent 静默注入服务端地址与注册口令并拉起
   onLog({ step: '注入后台地址与注册口令', status: 'running', detail: `发送广播 ${PROVISION_ACTION}` });
+  const normalizedServerUrls = Array.from(
+    new Set(
+      [options.serverUrl, ...(options.serverUrls || [])]
+        .map((u) => (u || '').trim().replace(/\/+$/, ''))
+        .filter(Boolean),
+    ),
+  );
+  const serverUrlsExtra =
+    normalizedServerUrls.length > 1 || (options.serverUrls && options.serverUrls.length > 0)
+      ? ` --es serverUrls ${shellEscape(normalizedServerUrls.join(','))}`
+      : '';
   await execAdbShell(
     adb,
-    `am broadcast -a ${PROVISION_ACTION} -p ${AGENT_PACKAGE} --es serverUrl ${shellEscape(options.serverUrl)} --es enrollmentToken ${shellEscape(options.enrollmentToken)} --include-stopped-packages`,
+    `am broadcast -a ${PROVISION_ACTION} -p ${AGENT_PACKAGE} --es serverUrl ${shellEscape(options.serverUrl)}${serverUrlsExtra} --es enrollmentToken ${shellEscape(options.enrollmentToken)} --include-stopped-packages`,
   );
   await execAdbShell(adb, `monkey -p ${AGENT_PACKAGE} -c android.intent.category.LAUNCHER 1`);
   // 等待 Agent 完成首次启动并暴露 UUID
@@ -197,7 +209,9 @@ export async function runUsbProvisionWorkflow(
   onLog({
     step: '注入后台地址与注册口令',
     status: 'success',
-    detail: `已下发配置并启动 Agent${info.deviceUUID ? ` (UUID: ${info.deviceUUID})` : ''}`,
+    detail: `已下发配置${
+      normalizedServerUrls.length > 1 ? `（共 ${normalizedServerUrls.length} 个服务器地址）` : ''
+    }并启动 Agent${info.deviceUUID ? ` (UUID: ${info.deviceUUID})` : ''}`,
   });
 
   // 6. 开启无线 ADB (tcpip 5555) 以支持后续远程 WebADB / Scrcpy

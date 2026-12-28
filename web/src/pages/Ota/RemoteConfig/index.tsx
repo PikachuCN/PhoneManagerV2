@@ -6,6 +6,7 @@ import {
   DeleteOutlined,
   DownOutlined,
   EyeInvisibleOutlined,
+  GlobalOutlined,
   LockOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -45,6 +46,12 @@ import {
 import type { InputRef } from 'antd';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
+import { isLoopbackUrl } from '@/components/Network/PhoneProbeModal';
+import {
+  isLanOrPrivateUrl,
+  isValidHttpServerUrl,
+  parseMultilineServerUrls,
+} from '@/components/Ota/BootstrapApkPanel';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
   deleteRemoteConfig,
@@ -69,6 +76,8 @@ const KEY_QUOTA_METRIC = 'traffic.quotaMetric';
 const KEY_UI_SHOW_PUBLIC_IP = 'ui.showPublicIp';
 const KEY_UI_SHOW_PROXY_PORT = 'ui.showProxyPort';
 const KEY_UI_SHOW_HARDWARE_IDS = 'ui.showHardwareIds';
+const KEY_SERVER_URLS = 'server.urls';
+const KEY_SERVER_PREFER_LAN = 'server.preferLan';
 
 const POLICY_KEYS = [
   KEY_OPS_PWD_REQUIRED,
@@ -82,6 +91,8 @@ const POLICY_KEYS = [
   KEY_UI_SHOW_PUBLIC_IP,
   KEY_UI_SHOW_PROXY_PORT,
   KEY_UI_SHOW_HARDWARE_IDS,
+  KEY_SERVER_URLS,
+  KEY_SERVER_PREFER_LAN,
 ] as const;
 
 type KeepaliveMode = 'smart' | 'aggressive' | 'standard';
@@ -98,6 +109,8 @@ const DEFAULT_POLICY_CFG = {
   showPublicIp: true,
   showProxyPort: true,
   showHardwareIds: true,
+  serverUrlsText: '',
+  serverPreferLan: true,
 };
 
 function parseBoolConfig(raw: string | undefined, fallback: boolean): boolean {
@@ -255,6 +268,10 @@ const RemoteConfigPage: React.FC = () => {
   const [showHardwareIds, setShowHardwareIds] = useState<boolean>(
     DEFAULT_POLICY_CFG.showHardwareIds,
   );
+  const [serverUrlsText, setServerUrlsText] = useState<string>(DEFAULT_POLICY_CFG.serverUrlsText);
+  const [serverPreferLan, setServerPreferLan] = useState<boolean>(
+    DEFAULT_POLICY_CFG.serverPreferLan,
+  );
   const [policySaving, setPolicySaving] = useState(false);
   const [policyResetting, setPolicyResetting] = useState(false);
   const [clearingOpsPwd, setClearingOpsPwd] = useState(false);
@@ -355,6 +372,16 @@ const RemoteConfigPage: React.FC = () => {
         parseBoolConfig(
           pickPolicyVal(KEY_UI_SHOW_HARDWARE_IDS),
           DEFAULT_POLICY_CFG.showHardwareIds,
+        ),
+      );
+      const rawServerUrls = String(pickPolicyVal(KEY_SERVER_URLS) ?? '').trim();
+      setServerUrlsText(
+        rawServerUrls ? parseMultilineServerUrls(rawServerUrls).join('\n') : '',
+      );
+      setServerPreferLan(
+        parseBoolConfig(
+          pickPolicyVal(KEY_SERVER_PREFER_LAN),
+          DEFAULT_POLICY_CFG.serverPreferLan,
         ),
       );
 
@@ -506,12 +533,28 @@ const RemoteConfigPage: React.FC = () => {
     }
   };
 
+  const parsedPolicyServerUrls = useMemo(
+    () => parseMultilineServerUrls(serverUrlsText),
+    [serverUrlsText],
+  );
+
   const handleSaveClientPolicies = async () => {
     const newPlainPwd = opsPasswordInput.trim();
     if (opsPasswordRequired && !hasEffectiveOpsPassword && !newPlainPwd) {
-      message.warning('启用运维密码保护前，请先输入一个新的运维密码');
+      message.warning('启用客户端管理员密码锁前，请先输入一个新的管理员密码');
       return;
     }
+
+    const invalidServerUrl = parsedPolicyServerUrls.find((u) => !isValidHttpServerUrl(u));
+    if (invalidServerUrl) {
+      message.warning(`多服务器地址格式无效（必须以 http:// 或 https:// 开头）：${invalidServerUrl}`);
+      return;
+    }
+    if (parsedPolicyServerUrls.some((u) => isLoopbackUrl(u))) {
+      message.warning('多服务器地址不能包含 localhost / 127.0.0.1 回环地址，请移除后再热下发');
+      return;
+    }
+
     setPolicySaving(true);
     try {
       const items: { key: string; value: string; valueType: string; fallbackDesc: string }[] = [
@@ -519,7 +562,7 @@ const RemoteConfigPage: React.FC = () => {
           key: KEY_OPS_PWD_REQUIRED,
           value: opsPasswordRequired ? 'true' : 'false',
           valueType: 'bool',
-          fallbackDesc: '长按版本号进入运维诊断页是否需要输入运维密码',
+          fallbackDesc: '客户端管理员密码锁（详情页与运维诊断解锁）是否启用',
         },
         {
           key: KEY_KEEPALIVE_MODE,
@@ -575,14 +618,29 @@ const RemoteConfigPage: React.FC = () => {
           valueType: 'bool',
           fallbackDesc: '手机端首页是否展示 IMEI / SN / UUID 硬件标识',
         },
+        {
+          key: KEY_SERVER_PREFER_LAN,
+          value: serverPreferLan ? 'true' : 'false',
+          valueType: 'bool',
+          fallbackDesc: '多服务器地址是否优先连接内网并在回到公司 Wi-Fi 空闲时自动回切',
+        },
       ];
+
+      if (parsedPolicyServerUrls.length > 0 || scopePolicyRecords[KEY_SERVER_URLS]) {
+        items.push({
+          key: KEY_SERVER_URLS,
+          value: parsedPolicyServerUrls.join('\n'),
+          valueType: 'string',
+          fallbackDesc: '多服务器接入地址列表（换行或逗号分隔，支持内外网自动切换与热更新）',
+        });
+      }
 
       if (newPlainPwd) {
         items.push({
           key: KEY_OPS_PWD_HASH,
           value: newPlainPwd,
           valueType: 'string',
-          fallbackDesc: '运维诊断密码加盐 SHA-256 哈希（服务端自动转换，不存明文）',
+          fallbackDesc: '客户端管理员密码（详情页与运维诊断解锁）加盐 SHA-256 哈希（服务端自动转换，不存明文）',
         });
       }
 
@@ -603,8 +661,8 @@ const RemoteConfigPage: React.FC = () => {
       setOpsPasswordInput('');
       message.success(
         scopeGroupId > 0
-          ? `已保存分组「${groupNameMap.get(scopeGroupId) || `#${scopeGroupId}`}」的安全、保活与流量策略，将在下一次心跳热下发`
-          : '已保存全局默认安全、保活、流量与敏感项显隐策略，全网在线手机将在下一次心跳即时生效',
+          ? `已保存分组「${groupNameMap.get(scopeGroupId) || `#${scopeGroupId}`}」的安全、保活、流量与多服务器策略，将在下一次心跳热下发`
+          : '已保存全局默认安全、保活、流量、敏感项显隐与多服务器策略，全网在线手机将在下一次心跳即时生效',
       );
       await loadNotificationEditorState(scopeGroupId);
       actionRef.current?.reload();
@@ -627,13 +685,13 @@ const RemoteConfigPage: React.FC = () => {
         description:
           existing?.description ||
           meta?.description ||
-          '运维诊断密码加盐 SHA-256 哈希（服务端自动转换，不存明文）',
+          '客户端管理员密码（详情页与运维诊断解锁）加盐 SHA-256 哈希（服务端自动转换，不存明文）',
       });
       setOpsPasswordInput('');
       message.success(
         scopeGroupId > 0
-          ? '已清除当前分组的运维密码（该分组将无运维密码；如需恢复继承全局请点击恢复默认）'
-          : '已清除全局运维密码',
+          ? '已清除当前分组的客户端管理员密码（如需恢复继承全局请点击恢复默认）'
+          : '已清除全局客户端管理员密码',
       );
       await loadNotificationEditorState(scopeGroupId);
       actionRef.current?.reload();
@@ -651,7 +709,7 @@ const RemoteConfigPage: React.FC = () => {
         );
         if (idsToDelete.length > 0) {
           await Promise.all(idsToDelete.map((id) => deleteRemoteConfig(id)));
-          message.success('已清除当前分组的安全/保活/流量独立覆盖，恢复继承全局默认');
+          message.success('已清除当前分组的安全/保活/流量/多服务器独立覆盖，恢复继承全局默认');
         } else {
           message.info('当前分组未设置独立覆盖，已处于继承全局默认状态');
         }
@@ -661,7 +719,7 @@ const RemoteConfigPage: React.FC = () => {
             key: KEY_OPS_PWD_REQUIRED,
             value: 'false',
             valueType: 'bool',
-            fallbackDesc: '长按版本号进入运维诊断页是否需要输入运维密码',
+            fallbackDesc: '客户端管理员密码锁（详情页与运维诊断解锁）是否启用',
           },
           {
             key: KEY_KEEPALIVE_MODE,
@@ -717,7 +775,21 @@ const RemoteConfigPage: React.FC = () => {
             valueType: 'bool',
             fallbackDesc: '手机端首页是否展示 IMEI / SN / UUID 硬件标识',
           },
+          {
+            key: KEY_SERVER_PREFER_LAN,
+            value: 'true',
+            valueType: 'bool',
+            fallbackDesc: '多服务器地址是否优先连接内网并在回到公司 Wi-Fi 空闲时自动回切',
+          },
         ];
+        if (scopePolicyRecords[KEY_SERVER_URLS]) {
+          resetItems.push({
+            key: KEY_SERVER_URLS,
+            value: '',
+            valueType: 'string',
+            fallbackDesc: '多服务器接入地址列表（换行或逗号分隔，支持内外网自动切换与热更新）',
+          });
+        }
         await Promise.all(
           resetItems.map((item) => {
             const existing = scopePolicyRecords[item.key];
@@ -732,7 +804,7 @@ const RemoteConfigPage: React.FC = () => {
             });
           }),
         );
-        message.success('全局安全、保活、流量默认限额与敏感项显隐策略已恢复默认值');
+        message.success('全局安全、保活、流量默认限额、敏感项显隐与多服务器策略已恢复默认值');
       }
       await loadNotificationEditorState(scopeGroupId);
       actionRef.current?.reload();
@@ -1389,8 +1461,8 @@ const RemoteConfigPage: React.FC = () => {
             <Popconfirm
               title={
                 scopeGroupId > 0
-                  ? '确认清除该分组的安全/保活/流量独立覆盖并恢复继承全局默认？'
-                  : '确认将全局保活、流量默认限额与敏感项显隐恢复为系统默认？（已设运维密码不会被清空）'
+                  ? '确认清除该分组的安全/保活/流量/多服务器独立覆盖并恢复继承全局默认？'
+                  : '确认将全局保活、流量默认限额、敏感项显隐与多服务器地址恢复为系统默认？（已设管理员密码不会被清空）'
               }
               onConfirm={handleResetClientPolicies}
             >
@@ -1410,7 +1482,7 @@ const RemoteConfigPage: React.FC = () => {
         }
       >
         <Row gutter={[16, 16]}>
-          {/* 1. 运维诊断密码保护 */}
+          {/* 1. 客户端管理员密码（详情页与运维诊断解锁） */}
           <Col xs={24} lg={12}>
             <div
               style={{
@@ -1433,7 +1505,7 @@ const RemoteConfigPage: React.FC = () => {
               >
                 <Space size={6}>
                   <LockOutlined style={{ color: '#2563eb' }} />
-                  <Typography.Text strong>运维诊断密码保护</Typography.Text>
+                  <Typography.Text strong>客户端管理员密码（详情页与运维诊断解锁）</Typography.Text>
                 </Space>
                 {hasEffectiveOpsPassword ? (
                   <Tag color="green" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
@@ -1458,9 +1530,9 @@ const RemoteConfigPage: React.FC = () => {
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: 13, fontWeight: 500 }}>启用运维密码锁</div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>启用客户端管理员密码锁</div>
                     <div style={{ fontSize: 12, color: '#64748b' }}>
-                      已绑定手机长按版本号进入运维测试页时必须校验密码（未绑定新机自动豁免）
+                      Agent 默认以极简模式启动（隐藏业务档案、流量、硬件/IP 与健康检查）；输入管理员密码后解锁完整详情与运维诊断，离开应用或息屏 3 分钟自动回锁
                     </div>
                   </div>
                   <Switch checked={opsPasswordRequired} onChange={setOpsPasswordRequired} />
@@ -1468,7 +1540,7 @@ const RemoteConfigPage: React.FC = () => {
 
                 <div>
                   <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
-                    设置 / 重置运维密码（留空保留原密码；保存时服务端自动加盐 SHA-256 加密，绝不落盘明文）：
+                    设置 / 重置客户端管理员密码（留空保留原密码；保存时服务端自动加盐 SHA-256 加密，绝不落盘明文；生成预配置 APK 时也可自动内置该哈希）：
                   </div>
                   <Space.Compact style={{ width: '100%' }}>
                     <Input.Password
@@ -1476,15 +1548,15 @@ const RemoteConfigPage: React.FC = () => {
                       onChange={(e) => setOpsPasswordInput(e.target.value)}
                       placeholder={
                         hasEffectiveOpsPassword
-                          ? '留空保留当前密码，或输入新密码覆盖'
-                          : '请输入新运维密码（建议 6 位以上）'
+                          ? '留空保留当前密码，或输入新管理员密码覆盖'
+                          : '请输入新管理员密码（建议 6 位以上）'
                       }
                       autoComplete="new-password"
                     />
                     {hasEffectiveOpsPassword && (
                       <Popconfirm
-                        title="确认清除当前作用域的运维密码？"
-                        description="清除后该作用域下运维密码哈希将置空，设备将不再拦截密码校验。"
+                        title="确认清除当前作用域的客户端管理员密码？"
+                        description="清除后该作用域下管理员密码哈希将置空，客户端解锁详情页与运维诊断将不再要求输入密码。"
                         onConfirm={handleClearOpsPassword}
                       >
                         <Button danger loading={clearingOpsPwd}>
@@ -1734,6 +1806,119 @@ const RemoteConfigPage: React.FC = () => {
               </Space>
             </div>
           </Col>
+
+          {/* 5. 多服务器地址热更新（内网优先） */}
+          <Col xs={24}>
+            <div
+              style={{
+                border: '1px solid #e2e8f0',
+                borderRadius: 10,
+                padding: '14px 16px',
+                background: '#ffffff',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
+                <Space size={6}>
+                  <GlobalOutlined style={{ color: '#0284c7' }} />
+                  <Typography.Text strong>多服务器地址热更新（内网优先）</Typography.Text>
+                </Space>
+                <Space size={4} wrap>
+                  <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
+                    {KEY_SERVER_URLS}
+                  </Typography.Text>
+                  <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
+                    {KEY_SERVER_PREFER_LAN}
+                  </Typography.Text>
+                </Space>
+              </div>
+
+              <Row gutter={[16, 12]} align="top">
+                <Col xs={24} lg={14}>
+                  <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+                    多服务器接入地址列表（每行一个，建议将公司内网地址排在前面，留空则沿用手机本地/预配置包地址）：
+                  </div>
+                  <Input.TextArea
+                    rows={3}
+                    className="pm-mono"
+                    value={serverUrlsText}
+                    onChange={(e) => setServerUrlsText(e.target.value)}
+                    placeholder={`http://192.168.1.100:5000\nhttps://pm.yourcompany.com`}
+                  />
+                  {parsedPolicyServerUrls.length > 0 && (
+                    <div style={{ marginTop: 8 }}>
+                      <Space wrap size={[6, 6]}>
+                        {parsedPolicyServerUrls.map((u, idx) => {
+                          const loopback = isLoopbackUrl(u);
+                          const invalid = !isValidHttpServerUrl(u);
+                          const lan = !loopback && !invalid && isLanOrPrivateUrl(u);
+                          return (
+                            <Tag
+                              key={`${u}-${idx}`}
+                              color={
+                                loopback || invalid ? 'error' : lan ? 'blue' : 'green'
+                              }
+                              style={{ marginInlineEnd: 0, fontSize: 11 }}
+                            >
+                              #{idx + 1}{' '}
+                              {loopback
+                                ? '回环禁止'
+                                : invalid
+                                ? '格式无效'
+                                : lan
+                                ? '内网'
+                                : '公网'}{' '}
+                              {u}
+                            </Tag>
+                          );
+                        })}
+                      </Space>
+                    </div>
+                  )}
+                </Col>
+
+                <Col xs={24} lg={10}>
+                  <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 12,
+                        background: '#f8fafc',
+                        border: '1px solid #e2e8f0',
+                        borderRadius: 8,
+                        padding: '10px 12px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 500 }}>
+                          优先连接内网并在回到公司 Wi-Fi 空闲时自动回切
+                        </div>
+                        <div style={{ fontSize: 12, color: '#64748b' }}>
+                          内网 1.8s 短超时优先探测，外网切公网备用；回公司 Wi-Fi 且无活跃代理流时自动平滑迁回内网
+                        </div>
+                      </div>
+                      <Switch checked={serverPreferLan} onChange={setServerPreferLan} />
+                    </div>
+                    <Alert
+                      type="info"
+                      showIcon
+                      message="安全熔断兜底：若误配无效地址导致全部候选节点连续 5 次连接失败，客户端会自动回退至上一个已验证连通的服务器地址，不会造成失联。"
+                    />
+                  </Space>
+                </Col>
+              </Row>
+            </div>
+          </Col>
         </Row>
       </ProCard>
 
@@ -1741,7 +1926,7 @@ const RemoteConfigPage: React.FC = () => {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="目录校验：带有「已接通」绿色徽章的配置键已被 Android Agent v2 原生解析并随心跳实时热下发（包含通知栏模板、运维密码安全锁、息屏保活、流量默认限额与敏感项显隐策略）。"
+        message="目录校验：带有「已接通」绿色徽章的配置键已被 Android Agent v2 原生解析并随心跳实时热下发（包含通知栏模板、客户端管理员密码锁、多服务器地址热更新、息屏保活、流量默认限额与敏感项显隐策略）。"
       />
 
       <ProTable<API.RemoteConfigItem>
@@ -1851,17 +2036,30 @@ const RemoteConfigPage: React.FC = () => {
             const activeKey = cfgKey || editing?.cfgKey;
             const isPasswordKey =
               activeKey === KEY_OPS_PWD_HASH || activeKey === 'security.opsPassword';
-            return isPasswordKey ? (
-              <ProFormText.Password
-                name="value"
-                label="新运维密码（明文输入，自动 SHA-256 加盐加密）"
-                placeholder="请输入新运维密码（此处不反显原加密哈希）"
-                extra="为防止密钥泄漏，此处不回显原密码哈希；如需清除密码请使用上方「运维诊断密码保护」卡片中的清除按钮。"
-                rules={[{ required: true, whitespace: true, message: '请输入新运维密码' }]}
-              />
-            ) : (
-              <ProFormText name="value" label="配置值" rules={[{ required: true }]} />
-            );
+            if (isPasswordKey) {
+              return (
+                <ProFormText.Password
+                  name="value"
+                  label="新客户端管理员密码（明文输入，自动 SHA-256 加盐加密）"
+                  placeholder="请输入新客户端管理员密码（此处不反显原加密哈希）"
+                  extra="为防止密钥泄漏，此处不回显原密码哈希；如需清除密码请使用上方「客户端管理员密码」卡片中的清除按钮。"
+                  rules={[{ required: true, whitespace: true, message: '请输入新客户端管理员密码' }]}
+                />
+              );
+            }
+            if (activeKey === KEY_SERVER_URLS) {
+              return (
+                <ProFormTextArea
+                  name="value"
+                  label="多服务器地址列表（每行或逗号分隔）"
+                  fieldProps={{
+                    rows: 3,
+                    placeholder: 'http://192.168.1.100:5000\nhttps://pm.yourcompany.com',
+                  }}
+                />
+              );
+            }
+            return <ProFormText name="value" label="配置值" rules={[{ required: true }]} />;
           }}
         </ProFormDependency>
         <ProFormSelect
