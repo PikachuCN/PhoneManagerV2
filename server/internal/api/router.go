@@ -254,12 +254,18 @@ func (s *Server) Router() *gin.Engine {
 		devs := authed.Group("/devices")
 		{
 			devs.GET("", s.RequirePerm("device:list"), s.handleListDevices)
+			devs.GET("/summary", s.RequirePerm("device:list"), s.handleDeviceListSummary)
+			devs.GET("/ids", s.RequirePerm("device:list"), s.handleDeviceListIDs)
+			devs.GET("/export", s.RequirePerm("device:list"), s.handleExportDevicesCSV)
 			devs.GET("/wall", s.RequirePerm("device:list"), s.handleDevicesWall)
 			devs.POST("/wall/capture", s.RequirePerm("device:list"), s.handleCaptureWallSnapshots)
 			devs.GET("/locations", s.RequirePerm("device:list"), s.handleDeviceLocations)
 			devs.GET("/duplicates", s.RequirePerm("device:list"), s.handleDeviceDuplicates)
 			devs.POST("/sync-from-usb", s.RequirePerm("device:usb:provision"), s.handleSyncFromUSB)
 			devs.POST("/batch-command", s.RequirePerm("device:command", "device:edit"), s.handleBatchDeviceCommand)
+			devs.POST("/batch-update", s.RequirePerm("device:edit"), s.handleBatchUpdateDevices)
+			devs.POST("/batch-lifecycle", s.RequirePerm("device:delete"), s.handleBatchDeviceLifecycle)
+			devs.POST("/batch-enterprise-policy", s.RequirePerm("device:enterprise:policy"), s.handleBatchEnterprisePolicy)
 
 			devs.GET("/:id", s.RequirePerm("device:list"), s.handleGetDevice)
 			devs.PUT("/:id", s.RequirePerm("device:edit"), s.handleUpdateDevice)
@@ -329,6 +335,7 @@ func (s *Server) Router() *gin.Engine {
 
 			proxy.GET("/ports", s.RequirePerm("proxy:view", "proxy:manage"), s.handleListProxyPorts)
 			proxy.POST("/ports/assign", s.RequirePerm("proxy:manage"), s.handleAssignProxyPorts)
+			proxy.POST("/ports/batch", s.RequirePerm("proxy:manage"), s.handleBatchProxyPorts)
 			proxy.PUT("/ports/:deviceId", s.RequirePerm("proxy:manage"), s.handleUpdateProxyPort)
 			proxy.DELETE("/ports/:deviceId", s.RequirePerm("proxy:manage"), s.handleDeleteProxyPort)
 			proxy.POST("/ports/:deviceId/toggle", s.RequirePerm("proxy:manage"), s.handleToggleProxyPort)

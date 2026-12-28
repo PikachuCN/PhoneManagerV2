@@ -76,6 +76,13 @@ func (s *Server) enrichDevices(devices []model.Device) {
 			d.QuotaExceeded = snap.QuotaExceeded
 			d.QuotaReason = snap.QuotaReason
 		}
+		if s.snapshots != nil {
+			if meta, ok := s.snapshots.GetMeta(d.ID); ok {
+				t := meta.UpdatedAt
+				d.HasSnapshot = true
+				d.SnapshotAt = &t
+			}
+		}
 	}
 }
 
@@ -83,66 +90,11 @@ func (s *Server) handleListDevices(c *gin.Context) {
 	ua := getUserAccess(c)
 	page, pageSize, offset := parsePagination(c)
 
-	q := s.db.Model(&model.Device{})
-	q = auth.ApplyDeviceScope(q, ua.Scope, "group_id")
-
-	// Status filter: default active (status >= 0); supports "disabled" / "-1" / "all"
-	statusParam := strings.ToLower(strings.TrimSpace(c.Query("status")))
-	switch statusParam {
-	case "disabled", "-1":
-		q = q.Where("status < 0")
-	case "all":
-		// no status filter
-	default:
-		q = q.Where("status >= 0")
-	}
-
-	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
-		like := "%" + kw + "%"
-		q = q.Where("name LIKE ? OR device_uuid LIKE ? OR asset_code LIKE ? OR mcms_asset_code LIKE ? OR owner_name LIKE ? OR mcms_custodian_name LIKE ? OR wechat_account LIKE ? OR custom_fields LIKE ? OR model LIKE ? OR market_name LIKE ? OR imei LIKE ? OR serial_number LIKE ? OR phone_number LIKE ? OR tags LIKE ?",
-			like, like, like, like, like, like, like, like, like, like, like, like, like, like)
-	}
-	if grpStr := strings.TrimSpace(c.Query("groupId")); grpStr != "" && grpStr != "0" {
-		q = q.Where("group_id = ?", grpStr)
-	}
-	if entStr := strings.ToLower(strings.TrimSpace(c.Query("enterpriseMode"))); entStr == "true" || entStr == "1" {
-		q = q.Where("is_enterprise_mode = ?", true)
-	} else if entStr == "false" || entStr == "0" {
-		q = q.Where("is_enterprise_mode = ?", false)
-	}
-	if mcmsStatus := strings.TrimSpace(c.Query("mcmsStatus")); mcmsStatus != "" {
-		if mcmsStatus == "unbound" {
-			q = q.Where("mcms_phone_id = 0 OR mcms_phone_id IS NULL")
-		} else {
-			q = q.Where("mcms_asset_status = ?", mcmsStatus)
-		}
-	}
-
-	// Online filter uses live Tunnel Hub active device IDs
-	onlineParam := strings.ToLower(strings.TrimSpace(c.Query("online")))
-	if onlineParam == "true" || onlineParam == "1" {
-		onlineIDs := s.hub.OnlineDeviceIDs()
-		if len(onlineIDs) == 0 {
-			OK(c, PageData{List: []model.Device{}, Total: 0, Page: page, PageSize: pageSize})
-			return
-		}
-		q = q.Where("id IN ?", onlineIDs)
-	} else if onlineParam == "false" || onlineParam == "0" {
-		onlineIDs := s.hub.OnlineDeviceIDs()
-		if len(onlineIDs) > 0 {
-			q = q.Where("id NOT IN ?", onlineIDs)
-		}
-	}
-
-	var total int64
-	q.Count(&total)
-
-	var list []model.Device
-	if err := q.Order("id DESC").Limit(pageSize).Offset(offset).Find(&list).Error; err != nil {
+	list, total, err := s.queryDevicesPaginated(c, ua, page, pageSize, offset)
+	if err != nil {
 		ServerError(c, "查询设备列表失败: "+err.Error())
 		return
 	}
-	s.enrichDevices(list)
 	OK(c, PageData{List: list, Total: total, Page: page, PageSize: pageSize})
 }
 

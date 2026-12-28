@@ -15,9 +15,10 @@ export interface ProxyBatchExportModalProps {
   ports: API.DeviceProxyPort[];
   host: string;
   policy?: API.DedicatedProxyPolicy | null;
+  selectedDeviceIds?: number[];
 }
 
-type ExportScope = 'online_4g' | 'all_enabled';
+type ExportScope = 'selected' | 'online_4g' | 'all_enabled';
 type ExportProtocol = 'socks5' | 'http';
 type ExportAuthFormat = 'no_auth' | 'with_auth';
 type ExportTemplate =
@@ -46,8 +47,21 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
   ports,
   host,
   policy,
+  selectedDeviceIds,
 }) => {
-  const [scope, setScope] = useState<ExportScope>('online_4g');
+  const selectedIdSet = useMemo(() => {
+    const set = new Set<number>();
+    (selectedDeviceIds || []).forEach((id) => {
+      const n = Number(id);
+      if (Number.isInteger(n) && n > 0) set.add(n);
+    });
+    return set;
+  }, [selectedDeviceIds]);
+  const hasSelectedDevices = selectedIdSet.size > 0;
+
+  const [scope, setScope] = useState<ExportScope>(() =>
+    hasSelectedDevices ? 'selected' : 'online_4g',
+  );
   const [protocol, setProtocol] = useState<ExportProtocol>('socks5');
   const [authFormat, setAuthFormat] = useState<ExportAuthFormat>('with_auth');
   const [template, setTemplate] = useState<ExportTemplate>('fingerprint');
@@ -57,18 +71,29 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
   useEffect(() => {
     if (open) {
       setCustomHost(host);
+      setScope(hasSelectedDevices ? 'selected' : 'online_4g');
     }
-  }, [open, host]);
+  }, [open, host, hasSelectedDevices]);
+
+  const selectedMatchedCount = useMemo(() => {
+    if (!hasSelectedDevices) return 0;
+    return ports.filter(
+      (p) => selectedIdSet.has(p.deviceId) && hasAllocatedPort(p) && p.enabled,
+    ).length;
+  }, [ports, hasSelectedDevices, selectedIdSet]);
 
   const matchedPorts = useMemo(() => {
     return ports.filter((p) => {
       if (!hasAllocatedPort(p) || !p.enabled) return false;
+      if (scope === 'selected' && hasSelectedDevices) {
+        return selectedIdSet.has(p.deviceId);
+      }
       if (scope === 'online_4g') {
         return Boolean(p.isOnline && p.cellularReady);
       }
       return true;
     });
-  }, [ports, scope]);
+  }, [ports, scope, hasSelectedDevices, selectedIdSet]);
 
   const effectiveHost = (customHost || host || '127.0.0.1').trim();
 
@@ -176,6 +201,7 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
       title="批量导出手机 4G/5G 专属代理列表"
       open={open}
       onCancel={onClose}
+      destroyOnClose
       defaultWidth="min(1080px, 94vw)"
       allowFullscreen
       onFullscreenChange={setIsFullscreen}
@@ -205,18 +231,23 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
       ]}
     >
       <Row gutter={[16, 12]} style={{ marginBottom: 12 }}>
-        <Col xs={24} lg={12}>
+        <Col xs={24} xl={hasSelectedDevices ? 14 : 12}>
           <div style={fieldLabelStyle}>筛选手机范围</div>
           <Radio.Group
             value={scope}
             onChange={(e) => setScope(e.target.value)}
             style={{ width: '100%' }}
           >
+            {hasSelectedDevices && (
+              <Radio.Button value="selected">
+                当前已勾选设备（含已启用专属端口 {selectedMatchedCount}/{selectedIdSet.size}）
+              </Radio.Button>
+            )}
             <Radio.Button value="online_4g">仅在线且 4G 就绪</Radio.Button>
             <Radio.Button value="all_enabled">全部已启用专属端口</Radio.Button>
           </Radio.Group>
         </Col>
-        <Col xs={24} lg={12}>
+        <Col xs={24} xl={hasSelectedDevices ? 10 : 12}>
           <div style={fieldLabelStyle}>连接凭据模式</div>
           <Radio.Group
             value={authFormat}
@@ -297,7 +328,11 @@ const ProxyBatchExportModal: React.FC<ProxyBatchExportModalProps> = ({
           type="warning"
           showIcon
           message="当前筛选条件下没有可导出的手机专属端口"
-          description="可切换为「全部已启用专属端口」查看离线或尚未就绪的手机端口。"
+          description={
+            scope === 'selected' && hasSelectedDevices
+              ? `当前已勾选的 ${selectedIdSet.size} 台设备中尚无已启用的专属端口，可先批量分配并启用端口，或切换为「全部已启用专属端口」。`
+              : '可切换为「全部已启用专属端口」查看离线或尚未就绪的手机端口。'
+          }
         />
       ) : (
         <Input.TextArea

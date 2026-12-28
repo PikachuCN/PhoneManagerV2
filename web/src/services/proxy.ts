@@ -71,6 +71,10 @@ export function toggleProxyPort(deviceId: number, enabled?: boolean) {
   );
 }
 
+export function batchManageProxyPorts(payload: API.BatchProxyPortsPayload) {
+  return apiPost<API.BatchOperationResult>('/api/v1/proxy/ports/batch', payload);
+}
+
 export function testDeviceProxy(
   deviceId: number,
   payload?: string | { protocol?: string; networkPolicy?: string; targetUrl?: string },

@@ -190,6 +190,8 @@ type Device struct {
 	EffectiveMonthlyQuotaMB int64      `gorm:"-" json:"effectiveMonthlyQuotaMb"`
 	QuotaExceeded           bool       `gorm:"-" json:"quotaExceeded"`
 	QuotaReason             string     `gorm:"-" json:"quotaReason,omitempty"`
+	HasSnapshot             bool       `gorm:"-" json:"hasSnapshot"`
+	SnapshotAt              *time.Time `gorm:"-" json:"snapshotAt,omitempty"`
 }
 
 // DeviceMarketName maps internal Android Build.MODEL values to human-readable market & CPU names.

@@ -685,6 +685,105 @@ func (s *Server) handleDeleteProxyPort(c *gin.Context) {
 	OKMsg(c, "专属代理端口已释放", nil)
 }
 
+func (s *Server) handleBatchProxyPorts(c *gin.Context) {
+	ua := getUserAccess(c)
+	var req struct {
+		DeviceIDs []uint `json:"deviceIds"`
+		Action    string `json:"action"` // enable | disable | release
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "批量端口操作参数无效")
+		return
+	}
+
+	targetIDs := dedupeUintIDs(req.DeviceIDs)
+	if len(targetIDs) == 0 {
+		BadRequest(c, "请选择至少一台设备")
+		return
+	}
+
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action != "enable" && action != "disable" && action != "release" {
+		BadRequest(c, "action 仅支持 enable、disable 或 release")
+		return
+	}
+
+	succeeded := 0
+	skipped := 0
+	errs := make([]string, 0)
+
+	for _, devID := range targetIDs {
+		dev, allowed := auth.CanAccessDevice(s.db, ua.Scope, devID)
+		if !allowed {
+			skipped++
+			errs = append(errs, fmt.Sprintf("设备 #%d 不存在或无权访问", devID))
+			continue
+		}
+
+		var portCfg model.DeviceProxyPort
+		if err := s.db.Where("device_id = ?", dev.ID).First(&portCfg).Error; err != nil {
+			skipped++
+			errs = append(errs, fmt.Sprintf("设备 #%d 尚未分配专属端口", dev.ID))
+			continue
+		}
+
+		switch action {
+		case "enable":
+			if dev.Status < 0 || dev.IsPermanentlyDeleted {
+				skipped++
+				errs = append(errs, fmt.Sprintf("设备 #%d 已停用，无法启用端口", dev.ID))
+				continue
+			}
+			portCfg.Enabled = true
+			if s.portMgr != nil {
+				if err := s.portMgr.StartPort(portCfg); err != nil {
+					skipped++
+					errs = append(errs, fmt.Sprintf("设备 #%d 启动端口 %d 失败: %v", dev.ID, portCfg.Port, err))
+					continue
+				}
+			}
+			if err := s.db.Model(&portCfg).Update("enabled", true).Error; err != nil {
+				if s.portMgr != nil {
+					s.portMgr.StopPort(dev.ID)
+				}
+				skipped++
+				errs = append(errs, fmt.Sprintf("设备 #%d 保存端口状态失败: %v", dev.ID, err))
+				continue
+			}
+			succeeded++
+
+		case "disable":
+			if s.portMgr != nil {
+				s.portMgr.StopPort(dev.ID)
+			}
+			if err := s.db.Model(&portCfg).Update("enabled", false).Error; err != nil {
+				skipped++
+				errs = append(errs, fmt.Sprintf("设备 #%d 停用端口失败: %v", dev.ID, err))
+				continue
+			}
+			succeeded++
+
+		case "release":
+			if s.portMgr != nil {
+				s.portMgr.StopPort(dev.ID)
+			}
+			if err := s.db.Where("device_id = ?", dev.ID).Delete(&model.DeviceProxyPort{}).Error; err != nil {
+				skipped++
+				errs = append(errs, fmt.Sprintf("设备 #%d 释放端口失败: %v", dev.ID, err))
+				continue
+			}
+			succeeded++
+		}
+	}
+
+	OK(c, gin.H{
+		"requested": len(targetIDs),
+		"succeeded": succeeded,
+		"skipped":   skipped,
+		"errors":    errs,
+	})
+}
+
 // ======================== Closed-Loop 4-Step Diagnostics & Batch Testing ========================
 
 func (s *Server) handleTestDeviceProxy(c *gin.Context) {

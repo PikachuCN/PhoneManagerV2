@@ -321,6 +321,10 @@ declare namespace API {
     proxyPort?: number;
     proxyPortEnabled?: boolean;
 
+    // 屏幕快照轻量元数据
+    hasSnapshot?: boolean;
+    snapshotAt?: string;
+
     // MCMS V5 资产台账
     mcmsPhoneId?: number;
     mcmsAssetCode?: string;
@@ -333,6 +337,82 @@ declare namespace API {
     lastOnlineAt?: string;
     createdAt?: string;
     updatedAt?: string;
+  }
+
+  export interface DeviceListSummary {
+    totalActive: number;
+    online: number;
+    offline: number;
+    cellularReady: number;
+    quotaExceeded: number;
+    lowBattery: number;
+    remoteReady: number;
+    ungrouped: number;
+    disabled: number;
+  }
+
+  export interface FilteredDeviceIdsResult {
+    ids: number[];
+    total: number;
+    truncated?: boolean;
+  }
+
+  export type BatchTagsMode = 'append' | 'remove' | 'replace';
+
+  export interface BatchUpdateDevicesPayload {
+    deviceIds: number[];
+    groupId?: number;
+    ownerName?: string;
+    agentChannel?: 'stable' | 'beta' | 'manual' | string;
+    dailyQuotaMb?: number;
+    monthlyQuotaMb?: number;
+    quotaBypassMode?: DeviceQuotaBypassMode;
+    heartbeatIntervalMs?: number;
+    adbdPort?: number;
+    remark?: string;
+    tagsMode?: BatchTagsMode;
+    tags?: string;
+  }
+
+  export interface BatchUpdateDevicesResult {
+    requested: number;
+    updated: number;
+    syncedOnline: number;
+  }
+
+  export type BatchLifecycleAction = 'disable' | 'reactivate' | 'permanent_delete';
+
+  export interface BatchLifecyclePayload {
+    deviceIds: number[];
+    action: BatchLifecycleAction;
+    confirmText?: string;
+  }
+
+  export interface BatchOperationResult {
+    requested: number;
+    succeeded: number;
+    skipped: number;
+    errors?: string[];
+  }
+
+  export interface BatchEnterprisePolicyPayload {
+    deviceIds: number[];
+    policyPatch: Record<string, boolean | undefined>;
+  }
+
+  export interface BatchEnterprisePolicyResult {
+    requested: number;
+    updated: number;
+    sentNow: number;
+    queued: number;
+    skippedStandardMode: number;
+  }
+
+  export type BatchProxyPortsAction = 'enable' | 'disable' | 'release';
+
+  export interface BatchProxyPortsPayload {
+    deviceIds: number[];
+    action: BatchProxyPortsAction;
   }
 
   export interface DeviceWallItem extends Device {

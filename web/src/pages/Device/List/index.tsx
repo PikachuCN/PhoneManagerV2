@@ -1,23 +1,38 @@
 import {
+  ApiOutlined,
+  AppstoreAddOutlined,
   AppstoreOutlined,
   BellOutlined,
+  CameraOutlined,
+  CheckCircleOutlined,
   CopyOutlined,
   DeleteOutlined,
   DesktopOutlined,
+  DownOutlined,
+  DownloadOutlined,
   EditOutlined,
   EnvironmentOutlined,
   EyeOutlined,
+  FileTextOutlined,
   GlobalOutlined,
+  LineChartOutlined,
+  LockOutlined,
   MergeCellsOutlined,
   MinusCircleOutlined,
+  PictureOutlined,
   PlusOutlined,
+  RocketOutlined,
   SafetyCertificateOutlined,
+  SearchOutlined,
+  StarFilled,
+  StarOutlined,
   StopOutlined,
-  SwapOutlined,
+  SyncOutlined,
   ThunderboltOutlined,
   UnlockOutlined,
   UsbOutlined,
   UserOutlined,
+  VideoCameraOutlined,
   WechatOutlined,
 } from '@ant-design/icons';
 import {
@@ -28,10 +43,11 @@ import {
   ProFormTextArea,
   ProTable,
 } from '@ant-design/pro-components';
-import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { history, useAccess } from '@umijs/max';
+import type { ActionType, ProColumns, ProFormInstance } from '@ant-design/pro-components';
+import { history, useAccess, useLocation, useModel } from '@umijs/max';
 import {
   Alert,
+  AutoComplete,
   Badge,
   Button,
   Col,
@@ -41,30 +57,47 @@ import {
   Modal,
   Radio,
   Row,
-  Select,
   Space,
   Tag,
   Tooltip,
   Typography,
   message,
 } from 'antd';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { MenuProps } from 'antd';
+import type { SortOrder } from 'antd/es/table/interface';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { openDeviceQuickJump } from '@/components/Device/DeviceQuickJumpModal';
 import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
 import WorkspaceModal, { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import ProxyBatchExportModal from '@/pages/Proxy/Endpoints/ProxyBatchExportModal';
 import {
+  captureDeviceSnapshot,
+  captureWallSnapshots,
   deleteDevice,
+  exportDevicesCsv,
   getDeviceById,
+  getDeviceListSummary,
+  getFilteredDeviceIds,
   listDevices,
   listDuplicateDevices,
   mergeDeviceFrom,
+  queryDeviceApps,
   reactivateDevice,
   sendBatchDeviceCommand,
+  sendDeviceCommand,
   setDeviceQuotaBypass,
   updateDevice,
 } from '@/services/device';
 import { listDeviceGroups } from '@/services/deviceGroup';
-import { assignProxyPorts, getProxyOverview, testDeviceProxy } from '@/services/proxy';
+import {
+  assignProxyPorts,
+  batchManageProxyPorts,
+  getProxyOverview,
+  listProxyPorts,
+  testDeviceProxy,
+} from '@/services/proxy';
+import { useDeviceQuickStore } from '@/utils/deviceQuickStore';
 import {
   copyText,
   formatBytes,
@@ -74,18 +107,184 @@ import {
   parseDeviceCustomFields,
   serializeDeviceCustomFields,
 } from '@/utils/format';
+import {
+  BatchEditProfileModal,
+  BatchEnterprisePolicyModal,
+  BatchLifecycleModal,
+  BatchOtaPushModal,
+  BatchProxyTestModal,
+  BatchWallpaperModal,
+} from './components/DeviceBatchModals';
+import DeviceSnapshotPopover from './components/DeviceSnapshotPopover';
+import DeviceStatusPillsBar from './components/DeviceStatusPillsBar';
+import type { DeviceStatusPillKey } from './components/DeviceStatusPillsBar';
+
+const FORM_FILTER_KEYS = [
+  'keyword',
+  'groupId',
+  'status',
+  'online',
+  'cellularReady',
+  'carrier',
+  'publicIp',
+  'proxyState',
+  'quotaState',
+  'remoteChannel',
+  'batteryState',
+  'agentChannel',
+  'agentVersion',
+  'brand',
+  'tag',
+  'securityRisk',
+  'mcmsStatus',
+  'enterpriseMode',
+] as const;
+
+type FormFilterKey = (typeof FORM_FILTER_KEYS)[number];
+type FilterRecord = Partial<Record<FormFilterKey, string>>;
+
+interface SortState {
+  field?: string;
+  order?: SortOrder;
+}
+
+const VALID_SORT_FIELDS = new Set([
+  'id',
+  'name',
+  'assetCode',
+  'batteryLevel',
+  'memoryUsedMb',
+  'agentVersionCode',
+  'lastHeartbeatAt',
+  'createdAt',
+  'todayTraffic',
+  'monthTraffic',
+]);
+
+function normalizeSortOrder(raw: string | null | undefined): SortOrder {
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (lower === 'asc' || lower === 'ascend') return 'ascend';
+  if (lower === 'desc' || lower === 'descend') return 'descend';
+  return null;
+}
+
+function parseUrlSearch(search: string): {
+  filters: FilterRecord;
+  deviceId?: string;
+  starredOnly: boolean;
+  sort: SortState;
+  openDetail?: string;
+  openRemote?: string;
+  detailTab?: string;
+} {
+  const sp = new URLSearchParams(search);
+  const filters: FilterRecord = {};
+  FORM_FILTER_KEYS.forEach((key) => {
+    const val = sp.get(key);
+    if (val != null && val.trim() !== '') {
+      filters[key] = val.trim();
+    }
+  });
+  const deviceId = sp.get('deviceId')?.trim() || undefined;
+  const starredOnly = sp.get('starred') === '1' || sp.get('starred') === 'true';
+  const rawSortField = sp.get('sortField')?.trim() || undefined;
+  const sortOrder = normalizeSortOrder(sp.get('sortOrder'));
+  const sort: SortState =
+    rawSortField && VALID_SORT_FIELDS.has(rawSortField) && sortOrder
+      ? { field: rawSortField, order: sortOrder }
+      : { field: undefined, order: null };
+
+  return {
+    filters,
+    deviceId,
+    starredOnly,
+    sort,
+    openDetail: sp.get('openDetail')?.trim() || undefined,
+    openRemote: sp.get('openRemote')?.trim() || undefined,
+    detailTab: sp.get('tab')?.trim() || undefined,
+  };
+}
+
+function buildUrlSearch(params: {
+  filters: FilterRecord;
+  deviceId?: string;
+  starredOnly: boolean;
+  sort: SortState;
+}): string {
+  const sp = new URLSearchParams();
+  FORM_FILTER_KEYS.forEach((key) => {
+    const val = params.filters[key];
+    if (val != null && String(val).trim() !== '') {
+      if (key === 'status' && val === 'active') return;
+      sp.set(key, String(val).trim());
+    }
+  });
+  if (params.deviceId) {
+    sp.set('deviceId', params.deviceId);
+  }
+  if (params.starredOnly) {
+    sp.set('starred', '1');
+  }
+  if (params.sort.field && params.sort.order) {
+    sp.set('sortField', params.sort.field);
+    sp.set('sortOrder', params.sort.order);
+  }
+  const str = sp.toString();
+  return str ? `?${str}` : '';
+}
+
+function parseTags(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[,，]/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
 
 const DeviceListPage: React.FC = () => {
   const access = useAccess();
+  const location = useLocation();
+  const { initialState } = useModel('@@initialState');
   const { unpinTableFixed } = useResponsiveLayout();
   const actionRef = useRef<ActionType>();
-  const { openDetail, openRemote, workspaceModals } = useDeviceWorkspace(() => {
-    actionRef.current?.reload();
-  });
+  const formRef = useRef<ProFormInstance>();
+
+  const initialParsed = useMemo(() => parseUrlSearch(location.search), []);
+
+  const { starredIds, isStarred, toggleStar } = useDeviceQuickStore(initialState?.currentUser?.id);
+  const starredIdsRef = useRef<number[]>(starredIds);
+  starredIdsRef.current = starredIds;
+
+  const [summary, setSummary] = useState<API.DeviceListSummary | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
   const [duplicates, setDuplicates] = useState<API.DuplicateGroup[]>([]);
   const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
+  const [tableTotal, setTableTotal] = useState<number>(0);
+  const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
+  // Filter / URL sync state
+  const [activeFilters, setActiveFilters] = useState<FilterRecord>(initialParsed.filters);
+  const [deviceIdFilter, setDeviceIdFilter] = useState<string | undefined>(initialParsed.deviceId);
+  const deviceIdFilterRef = useRef<string | undefined>(initialParsed.deviceId);
+  deviceIdFilterRef.current = deviceIdFilter;
+
+  const [starredOnly, setStarredOnly] = useState<boolean>(initialParsed.starredOnly);
+  const starredOnlyRef = useRef<boolean>(initialParsed.starredOnly);
+  starredOnlyRef.current = starredOnly;
+
+  const [sortState, setSortState] = useState<SortState>(initialParsed.sort);
+  const sortStateRef = useRef<SortState>(initialParsed.sort);
+  sortStateRef.current = sortState;
+
+  const lastQueryParamsRef = useRef<Record<string, any>>({});
+  const lastSyncedSearchRef = useRef<string>(location.search);
+  const handledDeepLinkRef = useRef<string>('');
+
+  // Single-row modals
   const [editOpen, setEditOpen] = useState(false);
   const [editingDevice, setEditingDevice] = useState<API.Device | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
@@ -96,13 +295,258 @@ const DeviceListPage: React.FC = () => {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
 
-  const [batchGroupOpen, setBatchGroupOpen] = useState(false);
-  const [targetGroupId, setTargetGroupId] = useState<number | undefined>();
+  // Batch modals
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
+  const [batchOtaOpen, setBatchOtaOpen] = useState(false);
+  const [batchWallpaperOpen, setBatchWallpaperOpen] = useState(false);
+  const [batchPolicyOpen, setBatchPolicyOpen] = useState(false);
+  const [batchProxyTestOpen, setBatchProxyTestOpen] = useState(false);
+  const [batchLifecycleOpen, setBatchLifecycleOpen] = useState(false);
+  const [batchLifecycleAction, setBatchLifecycleAction] = useState<
+    'disable' | 'reactivate' | 'permanent_delete'
+  >('disable');
+
+  // Proxy batch export integration
   const [proxyHost, setProxyHost] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1',
   );
+  const [proxyPolicy, setProxyPolicy] = useState<API.DedicatedProxyPolicy | null>(null);
+  const [proxyExportOpen, setProxyExportOpen] = useState(false);
+  const [proxyExportPorts, setProxyExportPorts] = useState<API.DeviceProxyPort[]>([]);
+  const [proxyExportDeviceIds, setProxyExportDeviceIds] = useState<number[] | undefined>(undefined);
+
   const [testingProxyId, setTestingProxyId] = useState<number | null>(null);
   const [quotaBypassingId, setQuotaBypassingId] = useState<number | null>(null);
+
+  const refreshSummary = useCallback(async () => {
+    setSummaryLoading(true);
+    try {
+      const data = await getDeviceListSummary();
+      setSummary(data);
+    } catch {
+      // ignore summary fetch error
+    } finally {
+      setSummaryLoading(false);
+    }
+  }, []);
+
+  const refreshTableAndSummary = useCallback(() => {
+    actionRef.current?.reload();
+    refreshSummary();
+  }, [refreshSummary]);
+
+  const { openDetail, openRemote, workspaceModals } = useDeviceWorkspace(() => {
+    refreshTableAndSummary();
+  });
+
+  // Handle external URL changes (e.g., QuickJumpModal navigating to /devices/list?deviceId=xxx or openDetail/openRemote)
+  useEffect(() => {
+    const parsed = parseUrlSearch(location.search);
+    const wasSynced = location.search === lastSyncedSearchRef.current;
+
+    // One-shot deep-link modals
+    const deepKey = `${parsed.openDetail || ''}|${parsed.openRemote || ''}|${parsed.detailTab || ''}`;
+    let effectiveSearch = location.search;
+    if ((parsed.openDetail || parsed.openRemote) && handledDeepLinkRef.current !== deepKey) {
+      handledDeepLinkRef.current = deepKey;
+      if (parsed.openDetail) {
+        openDetail(parsed.openDetail, parsed.detailTab);
+      } else if (parsed.openRemote && access.canRemoteControl) {
+        openRemote(parsed.openRemote);
+      }
+      const sp = new URLSearchParams(location.search);
+      sp.delete('openDetail');
+      sp.delete('openRemote');
+      sp.delete('tab');
+      effectiveSearch = sp.toString() ? `?${sp.toString()}` : '';
+      lastSyncedSearchRef.current = effectiveSearch;
+      history.replace({ pathname: location.pathname, search: effectiveSearch });
+    }
+
+    if (wasSynced) {
+      return;
+    }
+    lastSyncedSearchRef.current = effectiveSearch;
+
+    const resetPatch: Record<string, any> = {};
+    FORM_FILTER_KEYS.forEach((k) => {
+      resetPatch[k] = parsed.filters[k] ?? undefined;
+    });
+    setActiveFilters(parsed.filters);
+    setDeviceIdFilter(parsed.deviceId);
+    deviceIdFilterRef.current = parsed.deviceId;
+    setStarredOnly(parsed.starredOnly);
+    starredOnlyRef.current = parsed.starredOnly;
+    setSortState(parsed.sort);
+    sortStateRef.current = parsed.sort;
+    formRef.current?.setFieldsValue(resetPatch);
+    formRef.current?.submit();
+  }, [location.search, location.pathname, openDetail, openRemote, access.canRemoteControl]);
+
+  const tableExtraParams = useMemo(
+    () => ({
+      __sortField: sortState.field || '',
+      __sortOrder: sortState.order || '',
+      __deviceId: deviceIdFilter || '',
+      __starredKey: starredOnly ? `1:${starredIds.join(',')}` : '0',
+    }),
+    [sortState.field, sortState.order, deviceIdFilter, starredOnly, starredIds],
+  );
+
+  const loadMeta = useCallback(async () => {
+    try {
+      const [gList, dupList, ov] = await Promise.all([
+        listDeviceGroups().catch(() => []),
+        listDuplicateDevices().catch(() => []),
+        access.canViewProxy
+          ? getProxyOverview({ silent: true }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      setGroups(Array.isArray(gList) ? gList : []);
+      setDuplicates(Array.isArray(dupList) ? dupList : []);
+      if (ov?.publicHost) {
+        setProxyHost(ov.publicHost);
+      }
+      if (ov?.policy) {
+        setProxyPolicy(ov.policy);
+      }
+    } catch {}
+  }, [access.canViewProxy]);
+
+  useEffect(() => {
+    loadMeta();
+    refreshSummary();
+  }, [loadMeta, refreshSummary]);
+
+  const activePill = useMemo<DeviceStatusPillKey | null>(() => {
+    if (starredOnly) return 'starred';
+    if (activeFilters.status === 'disabled' || activeFilters.status === '-1') return 'disabled';
+    if (activeFilters.quotaState === 'exceeded') return 'quota_exceeded';
+    if (activeFilters.batteryState === 'low') return 'low_battery';
+    if (activeFilters.remoteChannel === 'any') return 'remote_ready';
+    if (activeFilters.groupId === '0' || activeFilters.groupId === 'ungrouped') return 'ungrouped';
+    if (activeFilters.cellularReady === 'true') return 'cellular';
+    if (activeFilters.online === 'true') return 'online';
+    if (activeFilters.online === 'false') return 'offline';
+    if (!activeFilters.status || activeFilters.status === 'active') {
+      const hasOtherFilter = FORM_FILTER_KEYS.some(
+        (k) => k !== 'status' && Boolean(activeFilters[k]),
+      );
+      if (!hasOtherFilter && !deviceIdFilter) {
+        return 'all_active';
+      }
+    }
+    return null;
+  }, [activeFilters, starredOnly, deviceIdFilter]);
+
+  const hasActiveFilters = useMemo(() => {
+    if (starredOnly || deviceIdFilter) return true;
+    if (sortState.field && sortState.order) return true;
+    return FORM_FILTER_KEYS.some((k) => {
+      const val = activeFilters[k];
+      if (!val) return false;
+      if (k === 'status' && val === 'active') return false;
+      return true;
+    });
+  }, [activeFilters, starredOnly, deviceIdFilter, sortState]);
+
+  const applyFilterPatch = useCallback(
+    (
+      patch: Record<string, string | undefined>,
+      opts?: { starredOnly?: boolean; deviceId?: string | undefined; clearSort?: boolean },
+    ) => {
+      if (opts?.starredOnly !== undefined) {
+        setStarredOnly(opts.starredOnly);
+        starredOnlyRef.current = opts.starredOnly;
+      }
+      if (opts && 'deviceId' in opts) {
+        setDeviceIdFilter(opts.deviceId);
+        deviceIdFilterRef.current = opts.deviceId;
+      }
+      if (opts?.clearSort) {
+        const emptySort: SortState = { field: undefined, order: null };
+        setSortState(emptySort);
+        sortStateRef.current = emptySort;
+      }
+      formRef.current?.setFieldsValue(patch);
+      formRef.current?.submit();
+    },
+    [],
+  );
+
+  const handleSelectPill = useCallback(
+    (key: DeviceStatusPillKey) => {
+      // Toggle off active pill (except all_active) back to default active list
+      const targetKey: DeviceStatusPillKey =
+        activePill === key && key !== 'all_active' ? 'all_active' : key;
+
+      const patch: Record<string, string | undefined> = {
+        status: 'active',
+        online: undefined,
+        cellularReady: undefined,
+        quotaState: undefined,
+        batteryState: undefined,
+        remoteChannel: undefined,
+      };
+      if (activeFilters.groupId === '0' || activeFilters.groupId === 'ungrouped') {
+        patch.groupId = undefined;
+      }
+
+      let nextStarred = false;
+      switch (targetKey) {
+        case 'online':
+          patch.online = 'true';
+          break;
+        case 'offline':
+          patch.online = 'false';
+          break;
+        case 'cellular':
+          patch.cellularReady = 'true';
+          break;
+        case 'quota_exceeded':
+          patch.quotaState = 'exceeded';
+          break;
+        case 'low_battery':
+          patch.batteryState = 'low';
+          break;
+        case 'remote_ready':
+          patch.remoteChannel = 'any';
+          break;
+        case 'ungrouped':
+          patch.groupId = '0';
+          break;
+        case 'starred':
+          patch.status = 'all';
+          nextStarred = true;
+          break;
+        case 'disabled':
+          patch.status = 'disabled';
+          break;
+        case 'all_active':
+        default:
+          patch.status = undefined;
+          break;
+      }
+
+      applyFilterPatch(patch, { starredOnly: nextStarred, deviceId: undefined });
+    },
+    [activePill, activeFilters.groupId, applyFilterPatch],
+  );
+
+  const handleClearFilters = useCallback(() => {
+    const emptyPatch: Record<string, undefined> = {};
+    FORM_FILTER_KEYS.forEach((k) => {
+      emptyPatch[k] = undefined;
+    });
+    applyFilterPatch(emptyPatch, { starredOnly: false, deviceId: undefined, clearSort: true });
+  }, [applyFilterPatch]);
+
+  const handleQuickTagFilter = useCallback(
+    (tagName: string) => {
+      applyFilterPatch({ tag: tagName });
+    },
+    [applyFilterPatch],
+  );
 
   const handleQuotaBypass = async (record: API.Device, mode: API.DeviceQuotaBypassMode) => {
     setQuotaBypassingId(record.id);
@@ -114,35 +558,15 @@ const DeviceListPage: React.FC = () => {
         clear: '已恢复流量配额自动熔断保护',
       };
       message.success(`${record.name || `设备 #${record.id}`}：${labelMap[mode]}`);
-      actionRef.current?.reload();
+      refreshTableAndSummary();
     } finally {
       setQuotaBypassingId(null);
     }
   };
 
-  const editInitialValues = useMemo(() => {
-    if (!editingDevice) return undefined;
-    return {
-      ...editingDevice,
-      dailyQuotaMb: editingDevice.dailyQuotaMb ?? 0,
-      monthlyQuotaMb: editingDevice.monthlyQuotaMb ?? 0,
-      customFieldList: parseDeviceCustomFields(editingDevice.customFields),
-    };
-  }, [editingDevice]);
-
-  const loadMeta = async () => {
-    try {
-      const [gList, dupList, ov] = await Promise.all([
-        listDeviceGroups().catch(() => []),
-        listDuplicateDevices().catch(() => []),
-        access.canViewProxy ? getProxyOverview({ silent: true }).catch(() => null) : Promise.resolve(null),
-      ]);
-      setGroups(Array.isArray(gList) ? gList : []);
-      setDuplicates(Array.isArray(dupList) ? dupList : []);
-      if (ov?.publicHost) {
-        setProxyHost(ov.publicHost);
-      }
-    } catch {}
+  const handleSingleCommand = async (record: API.Device, cmd: string, label: string) => {
+    await sendDeviceCommand(record.id, cmd);
+    message.success(`已向「${record.name || `设备 #${record.id}`}」下发「${label}」指令`);
   };
 
   const handleQuickTestProxy = async (record: API.Device) => {
@@ -162,42 +586,128 @@ const DeviceListPage: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    loadMeta();
-  }, []);
-
   const openEditModal = async (record: API.Device) => {
     const fresh = await getDeviceById(record.id);
     setEditingDevice(fresh);
     setEditOpen(true);
   };
 
+  const editInitialValues = useMemo(() => {
+    if (!editingDevice) return undefined;
+    return {
+      ...editingDevice,
+      dailyQuotaMb: editingDevice.dailyQuotaMb ?? 0,
+      monthlyQuotaMb: editingDevice.monthlyQuotaMb ?? 0,
+      customFieldList: parseDeviceCustomFields(editingDevice.customFields),
+    };
+  }, [editingDevice]);
+
+  // Cross-page select all matching current filters
+  const handleSelectAllFiltered = async () => {
+    if (starredOnlyRef.current && starredIdsRef.current.length === 0) {
+      message.info('当前暂无星标常用设备');
+      return;
+    }
+    setSelectingAllFiltered(true);
+    try {
+      const res = await getFilteredDeviceIds(lastQueryParamsRef.current);
+      const ids = Array.isArray(res?.ids) ? res.ids : [];
+      setSelectedRowKeys(ids);
+      if (res?.truncated) {
+        message.warning(
+          `当前筛选共 ${res.total} 台，已达到单次批量上限并为您勾选前 ${ids.length} 台设备`,
+        );
+      } else {
+        message.success(`已跨页全选当前筛选结果的全部 ${ids.length} 台设备`);
+      }
+    } finally {
+      setSelectingAllFiltered(false);
+    }
+  };
+
+  // CSV export (selected or current filtered all)
+  const handleExportCsv = async (mode: 'selected' | 'filtered') => {
+    if (mode === 'selected') {
+      if (selectedRowKeys.length === 0) {
+        message.warning('请先勾选要导出的设备');
+        return;
+      }
+    } else if (starredOnlyRef.current && starredIdsRef.current.length === 0) {
+      message.info('当前筛选条件下暂无可导出的设备');
+      return;
+    }
+    setExportingCsv(true);
+    try {
+      const params =
+        mode === 'selected'
+          ? { status: 'all', deviceIds: selectedRowKeys.join(',') }
+          : { ...lastQueryParamsRef.current };
+      const res = await exportDevicesCsv(params);
+      message.success(`设备台账 CSV 已开始下载${res?.filename ? `（${res.filename}）` : ''}`);
+    } finally {
+      setExportingCsv(false);
+    }
+  };
+
+  // Open ProxyBatchExportModal with specific selected deviceIds
+  const openProxyExportForDevices = async (deviceIds: number[]) => {
+    if (deviceIds.length === 0) return;
+    try {
+      const [ports, ov] = await Promise.all([
+        listProxyPorts().catch(() => []),
+        getProxyOverview({ silent: true }).catch(() => null),
+      ]);
+      setProxyExportPorts(Array.isArray(ports) ? ports : []);
+      if (ov?.publicHost) setProxyHost(ov.publicHost);
+      if (ov?.policy) setProxyPolicy(ov.policy);
+      setProxyExportDeviceIds(deviceIds);
+      setProxyExportOpen(true);
+    } catch {
+      message.error('加载代理端口列表失败');
+    }
+  };
+
+  // Batch command / proxy actions
   const handleBatchCommand = async (cmd: string, label: string) => {
     if (selectedRowKeys.length === 0) return;
     await sendBatchDeviceCommand(selectedRowKeys, cmd);
     message.success(`已向 ${selectedRowKeys.length} 台设备下发「${label}」指令`);
-    setSelectedRowKeys([]);
   };
 
-  const handleBatchAssignGroup = async () => {
-    if (!targetGroupId || selectedRowKeys.length === 0) {
-      message.warning('请选择目标分组');
-      return;
-    }
-    await sendBatchDeviceCommand(selectedRowKeys, 'assign_group', undefined, targetGroupId);
-    message.success(`已将 ${selectedRowKeys.length} 台设备分配至新分组`);
-    setBatchGroupOpen(false);
-    setTargetGroupId(undefined);
-    setSelectedRowKeys([]);
-    actionRef.current?.reload();
+  const handleBatchCaptureSnapshots = async () => {
+    if (selectedRowKeys.length === 0) return;
+    const res = await captureWallSnapshots({
+      deviceIds: selectedRowKeys,
+      maxWidth: 360,
+      quality: 55,
+    });
+    message.success(
+      `已向 ${res?.dispatched ?? 0} 台在线设备下发抓拍指令（跳过离线 ${res?.skippedOffline ?? 0} 台）`,
+    );
+    window.setTimeout(() => actionRef.current?.reload(), 1800);
   };
 
   const handleBatchAssignProxy = async () => {
     if (selectedRowKeys.length === 0) return;
     await assignProxyPorts({ deviceIds: selectedRowKeys, enabled: true });
-    message.success(`已为 ${selectedRowKeys.length} 台设备批量分配专属 SOCKS5 代理端口`);
-    setSelectedRowKeys([]);
-    actionRef.current?.reload();
+    message.success(`已为 ${selectedRowKeys.length} 台设备批量分配并启用专属代理端口`);
+    refreshTableAndSummary();
+  };
+
+  const handleBatchProxyPortAction = async (
+    action: 'enable' | 'disable' | 'release',
+    label: string,
+  ) => {
+    if (selectedRowKeys.length === 0) return;
+    const res = await batchManageProxyPorts({ deviceIds: selectedRowKeys, action });
+    if (res?.skipped > 0) {
+      message.warning(
+        `${label}完成：成功 ${res.succeeded} / ${res.requested} 台，跳过 ${res.skipped} 台`,
+      );
+    } else {
+      message.success(`${label}成功：共处理 ${res?.succeeded ?? selectedRowKeys.length} 台设备`);
+    }
+    refreshTableAndSummary();
   };
 
   const handleConfirmDelete = async () => {
@@ -210,10 +720,11 @@ const DeviceListPage: React.FC = () => {
     try {
       await deleteDevice(deleteTarget.id, deleteMode === 'permanent');
       message.success(deleteMode === 'permanent' ? '设备及关联数据已永久删除' : '设备已停用');
+      setSelectedRowKeys((prev) => prev.filter((id) => id !== deleteTarget.id));
       setDeleteTarget(null);
       setDeleteMode('disable');
       setDeleteConfirmText('');
-      actionRef.current?.reload();
+      refreshTableAndSummary();
     } finally {
       setDeleting(false);
     }
@@ -225,37 +736,410 @@ const DeviceListPage: React.FC = () => {
       await mergeDeviceFrom(winnerId, loserId);
       message.success('重复设备合并成功');
       await loadMeta();
-      actionRef.current?.reload();
+      refreshTableAndSummary();
     } finally {
       setMerging(false);
     }
   };
 
-  const groupValueEnum = groups.reduce<Record<string, { text: string }>>((acc, g) => {
-    acc[String(g.id)] = { text: g.name };
-    return acc;
-  }, {});
+  const groupValueEnum = useMemo(() => {
+    const map: Record<string, { text: string }> = {
+      '0': { text: '未分组' },
+    };
+    groups.forEach((g) => {
+      map[String(g.id)] = { text: g.name };
+    });
+    return map;
+  }, [groups]);
+
+  // Batch dropdown menus for tableAlertOptionRender
+  const proxyBatchMenu: MenuProps['items'] = useMemo(
+    () => [
+      {
+        key: 'assign',
+        label: '批量分配并启用专属端口',
+        icon: <PlusOutlined />,
+        disabled: !access.canManageProxy,
+        onClick: handleBatchAssignProxy,
+      },
+      {
+        key: 'test',
+        label: '批量 4G 出口连通性实测',
+        icon: <ThunderboltOutlined />,
+        disabled: !access.canViewProxy,
+        onClick: () => setBatchProxyTestOpen(true),
+      },
+      {
+        key: 'export',
+        label: '导出所选设备代理配置',
+        icon: <DownloadOutlined />,
+        disabled: !access.canViewProxy,
+        onClick: () => openProxyExportForDevices(selectedRowKeys),
+      },
+      { type: 'divider' },
+      {
+        key: 'enable',
+        label: '批量启用已有专属端口',
+        icon: <CheckCircleOutlined />,
+        disabled: !access.canManageProxy,
+        onClick: () => handleBatchProxyPortAction('enable', '批量启用端口'),
+      },
+      {
+        key: 'disable',
+        label: '批量停用专属端口',
+        icon: <StopOutlined />,
+        disabled: !access.canManageProxy,
+        onClick: () => handleBatchProxyPortAction('disable', '批量停用端口'),
+      },
+      {
+        key: 'release',
+        label: '批量释放专属端口',
+        icon: <DeleteOutlined />,
+        danger: true,
+        disabled: !access.canManageProxy,
+        onClick: () => {
+          Modal.confirm({
+            title: `确认批量释放 ${selectedRowKeys.length} 台设备的专属代理端口？`,
+            content: '释放后端口号将归还端口池，外部软件使用原端口的连接将立即断开。',
+            okText: '确认释放',
+            okButtonProps: { danger: true },
+            onOk: () => handleBatchProxyPortAction('release', '批量释放端口'),
+          });
+        },
+      },
+    ],
+    [access.canManageProxy, access.canViewProxy, selectedRowKeys],
+  );
+
+  const deployBatchMenu: MenuProps['items'] = useMemo(
+    () => [
+      {
+        key: 'ota',
+        label: '批量推送 APK / Agent OTA 升级',
+        icon: <RocketOutlined />,
+        disabled: !access.canPushOta,
+        onClick: () => setBatchOtaOpen(true),
+      },
+      {
+        key: 'wallpaper',
+        label: '批量下发远程企业壁纸',
+        icon: <PictureOutlined />,
+        disabled: !access.canAny('config:manage', 'device:command'),
+        onClick: () => setBatchWallpaperOpen(true),
+      },
+      {
+        key: 'policy',
+        label: '批量配置企业专机策略 (DO)',
+        icon: <SafetyCertificateOutlined />,
+        disabled: !access.can('device:enterprise:policy'),
+        onClick: () => setBatchPolicyOpen(true),
+      },
+    ],
+    [access],
+  );
+
+  const opsBatchMenu: MenuProps['items'] = useMemo(
+    () => [
+      {
+        key: 'ring',
+        label: '批量响铃找机',
+        icon: <BellOutlined />,
+        onClick: () => handleBatchCommand('ring', '响铃找机'),
+      },
+      {
+        key: 'stop_ring',
+        label: '批量停止响铃',
+        icon: <StopOutlined />,
+        onClick: () => handleBatchCommand('stop_ring', '停止响铃'),
+      },
+      {
+        key: 'locate',
+        label: '批量精确定位',
+        icon: <EnvironmentOutlined />,
+        onClick: () => handleBatchCommand('locate', '精确定位'),
+      },
+      {
+        key: 'refresh_ip',
+        label: '批量刷新公网 IP',
+        icon: <GlobalOutlined />,
+        onClick: () => handleBatchCommand('refresh_ip', '刷新公网 IP'),
+      },
+      {
+        key: 'capture',
+        label: '批量抓拍当前画面',
+        icon: <CameraOutlined />,
+        onClick: handleBatchCaptureSnapshots,
+      },
+      {
+        key: 'refresh_apps',
+        label: '批量拉取已装应用清单',
+        icon: <SyncOutlined />,
+        onClick: () => handleBatchCommand('refresh_apps', '拉取已装应用清单'),
+      },
+      {
+        key: 'lock_screen',
+        label: '批量远程立即锁屏',
+        icon: <LockOutlined />,
+        onClick: () => {
+          Modal.confirm({
+            title: `确认为已选 ${selectedRowKeys.length} 台设备立即远程锁屏？`,
+            okText: '确认锁屏',
+            okButtonProps: { danger: true },
+            onOk: () => handleBatchCommand('lock_screen', '远程立即锁屏'),
+          });
+        },
+      },
+      { type: 'divider' },
+      {
+        key: 'refresh_config',
+        label: '批量同步远程配置',
+        icon: <SyncOutlined />,
+        onClick: () => handleBatchCommand('refresh_config', '同步远程配置'),
+      },
+      {
+        key: 'reconnect',
+        label: '批量重连管控隧道',
+        icon: <ApiOutlined />,
+        onClick: () => handleBatchCommand('reconnect', '重连管控隧道'),
+      },
+    ],
+    [selectedRowKeys],
+  );
+
+  const lifecycleBatchMenu: MenuProps['items'] = useMemo(
+    () => [
+      {
+        key: 'disable',
+        label: '批量停用设备',
+        icon: <StopOutlined />,
+        onClick: () => {
+          setBatchLifecycleAction('disable');
+          setBatchLifecycleOpen(true);
+        },
+      },
+      {
+        key: 'reactivate',
+        label: '批量恢复启用',
+        icon: <CheckCircleOutlined />,
+        onClick: () => {
+          setBatchLifecycleAction('reactivate');
+          setBatchLifecycleOpen(true);
+        },
+      },
+      { type: 'divider' },
+      {
+        key: 'permanent_delete',
+        label: '批量永久删除（高危）',
+        icon: <DeleteOutlined />,
+        danger: true,
+        onClick: () => {
+          setBatchLifecycleAction('permanent_delete');
+          setBatchLifecycleOpen(true);
+        },
+      },
+    ],
+    [],
+  );
+
+  const canBatchDeploy =
+    access.canPushOta ||
+    access.canAny('config:manage', 'device:command') ||
+    access.can('device:enterprise:policy');
 
   const columns: ProColumns<API.Device>[] = [
+    // ================= 搜索栏扩展条件（hideInTable） =================
     {
       title: '关键词',
       dataIndex: 'keyword',
       hideInTable: true,
-      fieldProps: { placeholder: '名称 / 手机编号 / 归属人 / 微信号 / UUID / IMEI / SN' },
+      fieldProps: {
+        placeholder: '名称 / #ID / :端口 / 编号 / 归属人 / 微信号 / 公网IP / IMEI / 标签',
+      },
+    },
+    {
+      title: '在线态',
+      dataIndex: 'online',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        true: { text: '在线' },
+        false: { text: '离线' },
+      },
+    },
+    {
+      title: '蜂窝 4G/5G',
+      dataIndex: 'cellularReady',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        true: { text: '4G/5G 就绪' },
+        false: { text: '无蜂窝数据' },
+      },
+    },
+    {
+      title: '运营商',
+      dataIndex: 'carrier',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        cmcc: { text: '中国移动' },
+        cucc: { text: '中国联通' },
+        ctcc: { text: '中国电信' },
+        cbn: { text: '中国广电' },
+      },
+    },
+    {
+      title: '公网 IP / 归属地',
+      dataIndex: 'publicIp',
+      hideInTable: true,
+      fieldProps: { placeholder: '公网 IP 或省市/归属地关键词' },
+    },
+    {
+      title: '代理端口状态',
+      dataIndex: 'proxyState',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        enabled: { text: '已启用专属端口' },
+        assigned: { text: '已分配端口（含停用）' },
+        disabled: { text: '已分配但停用' },
+        unassigned: { text: '未分配端口' },
+      },
+    },
+    {
+      title: '流量熔断状态',
+      dataIndex: 'quotaState',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        exceeded: { text: '超额熔断中' },
+        bypassed: { text: '临时解封豁免中' },
+        normal: { text: '正常未熔断' },
+      },
+    },
+    {
+      title: '电量状态',
+      dataIndex: 'batteryState',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        low: { text: '低电量 (≤20%)' },
+        medium: { text: '中电量 (21%~50%)' },
+        charging: { text: '充电中' },
+        not_charging: { text: '未充电' },
+      },
+    },
+    {
+      title: 'OTA 升级通道',
+      dataIndex: 'agentChannel',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        stable: { text: 'stable (正式版)' },
+        beta: { text: 'beta (灰度版)' },
+        manual: { text: 'manual (仅手动/熔断)' },
+      },
+    },
+    {
+      title: 'Agent 版本 / 待升级',
+      dataIndex: 'agentVersion',
+      hideInTable: true,
+      renderFormItem: () => (
+        <AutoComplete
+          allowClear
+          placeholder="选「待升级旧版」或输版本号"
+          options={[{ value: 'outdated', label: '待升级旧版 (outdated)' }]}
+        />
+      ),
+    },
+    {
+      title: '品牌 / 厂商',
+      dataIndex: 'brand',
+      hideInTable: true,
+      fieldProps: { placeholder: '例如 Xiaomi / OPPO / vivo / Samsung' },
+    },
+    {
+      title: '标签',
+      dataIndex: 'tag',
+      hideInTable: true,
+      fieldProps: { placeholder: '输入标签精准筛选，如 直播' },
+    },
+    {
+      title: '合规风险',
+      dataIndex: 'securityRisk',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        any: { text: '存在任一合规风险' },
+        root: { text: '疑似 Root 越权' },
+        vpn: { text: '检测到开启 VPN' },
+        high_ip: { text: '高风险公网 IP' },
+      },
+    },
+    {
+      title: '企业模式',
+      dataIndex: 'enterpriseMode',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: {
+        true: { text: '企业专机 (DO)' },
+        false: { text: '标准托管模式' },
+      },
+    },
+
+    // ================= 表格展示列 =================
+    {
+      title: 'ID',
+      dataIndex: 'id',
+      width: 70,
+      fixed: unpinTableFixed ? undefined : 'left',
+      search: false,
+      sorter: true,
+      sortOrder: sortState.field === 'id' ? sortState.order : null,
+      render: (_, r) => (
+        <span className="pm-mono" style={{ fontSize: 12, color: '#64748b' }}>
+          #{r.id}
+        </span>
+      ),
     },
     {
       title: '设备名称 / 标识',
       dataIndex: 'name',
-      width: 216,
+      width: 256,
       fixed: unpinTableFixed ? undefined : 'left',
       search: false,
+      sorter: true,
+      sortOrder: sortState.field === 'name' ? sortState.order : null,
       render: (_, r) => {
         const displayName = r.name || r.marketName || r.model || `设备 #${r.id}`;
         const modelText = r.marketName || `${r.brand || ''} ${r.model || ''}`.trim() || '-';
+        const starred = isStarred(r.id);
+        const tagList = parseTags(r.tags);
+
         return (
-          <div style={{ minWidth: 0, maxWidth: 196 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <div style={{ minWidth: 0, maxWidth: 238 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+              <Tooltip title={starred ? '取消星标常用' : '加入星标常用'}>
+                <button
+                  type="button"
+                  className={`pm-row-icon-btn ${starred ? 'is-starred' : ''}`}
+                  aria-label={starred ? `取消星标 ${displayName}` : `星标常用 ${displayName}`}
+                  aria-pressed={starred}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleStar(r.id);
+                  }}
+                >
+                  {starred ? (
+                    <StarFilled style={{ fontSize: 13 }} aria-hidden="true" />
+                  ) : (
+                    <StarOutlined style={{ fontSize: 13 }} aria-hidden="true" />
+                  )}
+                </button>
+              </Tooltip>
+
               <Badge status={r.isOnline ? 'success' : 'default'} style={{ flexShrink: 0 }} />
+
               <Tooltip title={displayName}>
                 <a
                   style={{
@@ -271,18 +1155,28 @@ const DeviceListPage: React.FC = () => {
                   {displayName}
                 </a>
               </Tooltip>
+
+              <DeviceSnapshotPopover
+                device={r}
+                canRemoteControl={access.canRemoteControl}
+                canCapture={access.can('device:list')}
+                onOpenRemote={(id) => openRemote(id)}
+                onCaptured={() => actionRef.current?.reload()}
+              />
+
               {r.isEnterpriseMode && (
                 <Tooltip title="企业专机模式 (Device Owner)">
                   <Tag
                     color="purple"
                     icon={<SafetyCertificateOutlined />}
-                    style={{ marginInlineEnd: 0, flexShrink: 0 }}
+                    style={{ marginInlineEnd: 0, flexShrink: 0, paddingInline: 4 }}
                   >
                     DO
                   </Tag>
                 </Tooltip>
               )}
             </div>
+
             <div
               style={{
                 fontSize: 12,
@@ -290,7 +1184,7 @@ const DeviceListPage: React.FC = () => {
                 marginTop: 2,
                 display: 'flex',
                 alignItems: 'center',
-                gap: 6,
+                gap: 5,
                 minWidth: 0,
               }}
             >
@@ -311,6 +1205,45 @@ const DeviceListPage: React.FC = () => {
                 </Tag>
               )}
             </div>
+
+            {tagList.length > 0 && (
+              <div style={{ marginTop: 3, display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                {tagList.slice(0, 3).map((tag) => (
+                  <Tooltip key={tag} title={`点击按标签「${tag}」快速筛选`}>
+                    <Tag
+                      color={activeFilters.tag === tag ? 'processing' : 'default'}
+                      style={{
+                        marginInlineEnd: 0,
+                        fontSize: 10.5,
+                        lineHeight: '16px',
+                        padding: '0 5px',
+                        cursor: 'pointer',
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleQuickTagFilter(tag);
+                      }}
+                    >
+                      #{tag}
+                    </Tag>
+                  </Tooltip>
+                ))}
+                {tagList.length > 3 && (
+                  <Tooltip title={tagList.slice(3).join(' / ')}>
+                    <Tag
+                      style={{
+                        marginInlineEnd: 0,
+                        fontSize: 10.5,
+                        lineHeight: '16px',
+                        padding: '0 4px',
+                      }}
+                    >
+                      +{tagList.length - 3}
+                    </Tag>
+                  </Tooltip>
+                )}
+              </div>
+            )}
           </div>
         );
       },
@@ -318,7 +1251,7 @@ const DeviceListPage: React.FC = () => {
     {
       title: '状态',
       dataIndex: 'status',
-      width: 78,
+      width: 74,
       valueType: 'select',
       valueEnum: {
         active: { text: '在役', status: 'Success' },
@@ -329,28 +1262,14 @@ const DeviceListPage: React.FC = () => {
         r.status < 0 ? <Tag color="default">已停用</Tag> : <Tag color="green">在役</Tag>,
     },
     {
-      title: '在线态',
-      dataIndex: 'online',
-      hideInTable: true,
-      valueType: 'select',
-      valueEnum: { true: { text: '在线' }, false: { text: '离线' } },
-    },
-    {
-      title: '企业模式',
-      dataIndex: 'enterpriseMode',
-      hideInTable: true,
-      valueType: 'select',
-      valueEnum: { true: { text: '企业专机 (DO)' }, false: { text: '标准模式' } },
-    },
-    {
       title: '分组',
       dataIndex: 'groupId',
-      width: 108,
+      width: 104,
       valueType: 'select',
       valueEnum: groupValueEnum,
       render: (_, r) =>
         r.groupName ? (
-          <Tag color="blue" className="pm-tag-ellipsis" style={{ maxWidth: 92, marginInlineEnd: 0 }}>
+          <Tag color="blue" className="pm-tag-ellipsis" style={{ maxWidth: 90, marginInlineEnd: 0 }}>
             {r.groupName}
           </Tag>
         ) : (
@@ -360,7 +1279,7 @@ const DeviceListPage: React.FC = () => {
     {
       title: '归属人 / 微信号',
       dataIndex: 'ownerName',
-      width: 162,
+      width: 158,
       search: false,
       render: (_, r) => {
         const effectiveOwner = r.ownerName?.trim() || r.mcmsCustodianName?.trim() || '';
@@ -465,16 +1384,16 @@ const DeviceListPage: React.FC = () => {
       },
     },
     {
-      title: '今日 / 本月流量',
-      width: 196,
+      title: '今日流量',
+      dataIndex: 'todayTraffic',
+      width: 146,
       search: false,
+      sorter: true,
+      sortOrder: sortState.field === 'todayTraffic' ? sortState.order : null,
       render: (_, r) => {
         const todayMetered = Math.max(r.todayCellularBytes || 0, r.todayProxyBytes || 0);
         const todayMain = (r.todayAgentBytes || 0) > 0 ? r.todayAgentBytes || 0 : todayMetered;
-        const monthMetered = Math.max(r.monthCellularBytes || 0, r.monthProxyBytes || 0);
-        const monthMain = (r.monthAgentBytes || 0) > 0 ? r.monthAgentBytes || 0 : monthMetered;
         const dailyLimit = r.effectiveDailyQuotaMb ?? r.dailyQuotaMb ?? 0;
-        const monthLimit = r.effectiveMonthlyQuotaMb ?? r.monthlyQuotaMb ?? 0;
 
         const quotaMenuItems = [
           {
@@ -511,12 +1430,6 @@ const DeviceListPage: React.FC = () => {
                     {formatBytes(r.todayCellularBytes ?? 0)}
                     {dailyLimit > 0 ? `（限额 ${formatSizeMB(dailyLimit)}）` : '（不限额）'}
                   </div>
-                  <div style={{ marginTop: 4 }}>
-                    <b>本月</b>：Agent 总 {formatBytes(r.monthAgentBytes ?? 0)} / 4G 代理{' '}
-                    {formatBytes(r.monthProxyBytes ?? 0)} / 蜂窝{' '}
-                    {formatBytes(r.monthCellularBytes ?? 0)}
-                    {monthLimit > 0 ? `（限额 ${formatSizeMB(monthLimit)}）` : '（不限额）'}
-                  </div>
                   {r.quotaBypassPeriod && (
                     <div style={{ marginTop: 4, color: '#fde68a' }}>
                       当前临时解封周期：{r.quotaBypassPeriod}
@@ -529,20 +1442,10 @@ const DeviceListPage: React.FC = () => {
               }
             >
               <div>
-                <div>
-                  <span style={{ color: '#64748b' }}>今日 </span>
-                  <b className="pm-mono">{formatBytes(todayMain)}</b>
-                  {dailyLimit > 0 && (
-                    <span style={{ color: '#94a3b8' }}> / {formatSizeMB(dailyLimit)}</span>
-                  )}
-                </div>
-                <div style={{ color: '#475569' }}>
-                  <span style={{ color: '#64748b' }}>本月 </span>
-                  <span className="pm-mono">{formatBytes(monthMain)}</span>
-                  {monthLimit > 0 && (
-                    <span style={{ color: '#94a3b8' }}> / {formatSizeMB(monthLimit)}</span>
-                  )}
-                </div>
+                <b className="pm-mono">{formatBytes(todayMain)}</b>
+                {dailyLimit > 0 && (
+                  <div style={{ color: '#94a3b8', fontSize: 11 }}>/ {formatSizeMB(dailyLimit)}</div>
+                )}
               </div>
             </Tooltip>
             {(r.quotaExceeded || r.quotaBypassPeriod) && (
@@ -550,12 +1453,12 @@ const DeviceListPage: React.FC = () => {
                 {r.quotaExceeded ? (
                   <Tooltip title={r.quotaReason || '已达日/月流量上限，4G 代理已自动暂停保护'}>
                     <Tag color="error" icon={<StopOutlined />} style={{ marginInlineEnd: 0 }}>
-                      超额熔断
+                      熔断
                     </Tag>
                   </Tooltip>
                 ) : (
                   <Tag color="gold" icon={<UnlockOutlined />} style={{ marginInlineEnd: 0 }}>
-                    已解封({r.quotaBypassPeriod})
+                    解封
                   </Tag>
                 )}
                 {access.canEditDevice && (
@@ -564,9 +1467,9 @@ const DeviceListPage: React.FC = () => {
                       type="link"
                       size="small"
                       loading={quotaBypassingId === r.id}
-                      style={{ padding: 0, height: 20, fontSize: 12 }}
+                      style={{ padding: 0, height: 18, fontSize: 11.5 }}
                     >
-                      解封/恢复
+                      调整
                     </Button>
                   </Dropdown>
                 )}
@@ -577,8 +1480,43 @@ const DeviceListPage: React.FC = () => {
       },
     },
     {
+      title: '本月流量',
+      dataIndex: 'monthTraffic',
+      width: 120,
+      search: false,
+      sorter: true,
+      sortOrder: sortState.field === 'monthTraffic' ? sortState.order : null,
+      render: (_, r) => {
+        const monthMetered = Math.max(r.monthCellularBytes || 0, r.monthProxyBytes || 0);
+        const monthMain = (r.monthAgentBytes || 0) > 0 ? r.monthAgentBytes || 0 : monthMetered;
+        const monthLimit = r.effectiveMonthlyQuotaMb ?? r.monthlyQuotaMb ?? 0;
+
+        return (
+          <Tooltip
+            title={
+              <div style={{ fontSize: 12 }}>
+                <b>本月</b>：Agent 总 {formatBytes(r.monthAgentBytes ?? 0)} / 4G 代理{' '}
+                {formatBytes(r.monthProxyBytes ?? 0)} / 蜂窝{' '}
+                {formatBytes(r.monthCellularBytes ?? 0)}
+                {monthLimit > 0 ? `（限额 ${formatSizeMB(monthLimit)}）` : '（不限额）'}
+              </div>
+            }
+          >
+            <div style={{ fontSize: 12 }}>
+              <span className="pm-mono" style={{ fontWeight: 500 }}>
+                {formatBytes(monthMain)}
+              </span>
+              {monthLimit > 0 && (
+                <div style={{ color: '#94a3b8', fontSize: 11 }}>/ {formatSizeMB(monthLimit)}</div>
+              )}
+            </div>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: '网络与 4G 代理',
-      dataIndex: 'publicIp',
+      key: 'networkProxyCol',
       width: 205,
       search: false,
       render: (_, r) => (
@@ -614,7 +1552,7 @@ const DeviceListPage: React.FC = () => {
                     }
                   />
                 </Tooltip>
-                <Tooltip title="⚡ 快速实测 4G 出口">
+                <Tooltip title="快速实测 4G 出口">
                   <Button
                     type="text"
                     size="small"
@@ -630,9 +1568,9 @@ const DeviceListPage: React.FC = () => {
           <div style={{ color: '#475569', marginTop: 2 }} className="pm-mono pm-nowrap-code">
             {r.publicIp || '-'}
           </div>
-          {r.publicIpLocation && (
+          {(r.publicIpLocation || r.carrier) && (
             <div
-              title={r.publicIpLocation}
+              title={[r.carrier, r.publicIpLocation].filter(Boolean).join(' · ')}
               style={{
                 color: '#94a3b8',
                 fontSize: 11,
@@ -641,29 +1579,57 @@ const DeviceListPage: React.FC = () => {
                 whiteSpace: 'nowrap',
               }}
             >
-              {r.publicIpLocation}
+              {[r.carrier, r.publicIpLocation].filter(Boolean).join(' · ')}
             </div>
           )}
         </div>
       ),
     },
     {
-      title: '电量 / 内存 / Agent',
-      width: 152,
+      title: '电量 / 内存',
+      dataIndex: 'batteryLevel',
+      width: 110,
       search: false,
+      sorter: true,
+      sortOrder: sortState.field === 'batteryLevel' ? sortState.order : null,
+      render: (_, r) => {
+        const isLow = r.batteryLevel != null && r.batteryLevel > 0 && r.batteryLevel <= 20;
+        return (
+          <div style={{ fontSize: 12 }}>
+            <div style={{ color: isLow ? '#ea580c' : undefined }}>
+              <b>{r.batteryLevel != null ? `${r.batteryLevel}%` : '-'}</b>
+              {r.isCharging ? ' ⚡' : ''}
+            </div>
+            <div style={{ color: '#64748b', fontSize: 11 }}>
+              {r.memoryUsedMb ? `${r.memoryUsedMb}MB` : '-'}
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      title: 'Agent 版本',
+      dataIndex: 'agentVersionCode',
+      width: 116,
+      search: false,
+      sorter: true,
+      sortOrder: sortState.field === 'agentVersionCode' ? sortState.order : null,
       render: (_, r) => (
         <div style={{ fontSize: 12 }}>
-          <div>
-            电量: <b>{r.batteryLevel != null ? `${r.batteryLevel}%` : '-'}</b>
-            {r.isCharging ? ' ⚡' : ''}
-          </div>
-          <div style={{ color: '#64748b' }}>
-            v{r.agentVersionName || '-'}
-            {r.memoryUsedMb ? ` · ${r.memoryUsedMb}MB` : ''}
-            {r.agentChannel === 'manual' && (
-              <Tag color="orange" style={{ marginLeft: 4, fontSize: 10 }}>
+          <div className="pm-mono">v{r.agentVersionName || '-'}</div>
+          <div style={{ marginTop: 2 }}>
+            {r.agentChannel === 'manual' ? (
+              <Tag color="orange" style={{ marginInlineEnd: 0, fontSize: 10 }}>
                 手动/熔断
               </Tag>
+            ) : r.agentChannel === 'beta' ? (
+              <Tag color="purple" style={{ marginInlineEnd: 0, fontSize: 10 }}>
+                beta
+              </Tag>
+            ) : (
+              <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                {r.agentChannel || 'stable'}
+              </Typography.Text>
             )}
           </div>
         </div>
@@ -672,7 +1638,7 @@ const DeviceListPage: React.FC = () => {
     {
       title: 'MCMS 资产台账',
       dataIndex: 'mcmsStatus',
-      width: 132,
+      width: 126,
       valueType: 'select',
       valueEnum: {
         unbound: { text: '未关联台账' },
@@ -710,8 +1676,15 @@ const DeviceListPage: React.FC = () => {
     },
     {
       title: '远程通道',
-      width: 118,
-      search: false,
+      dataIndex: 'remoteChannel',
+      width: 114,
+      valueType: 'select',
+      valueEnum: {
+        any: { text: '任一远控就绪' },
+        accessibility: { text: '无障碍已开' },
+        adb: { text: 'WebADB 监听中' },
+        none: { text: '远控未就绪' },
+      },
       render: (_, r) => (
         <Space size={4} wrap>
           <Tag color={r.adbdListening ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
@@ -728,8 +1701,10 @@ const DeviceListPage: React.FC = () => {
     {
       title: '最近心跳',
       dataIndex: 'lastHeartbeatAt',
-      width: 102,
+      width: 100,
       search: false,
+      sorter: true,
+      sortOrder: sortState.field === 'lastHeartbeatAt' ? sortState.order : null,
       render: (_, r) => (
         <Tooltip title={r.lastHeartbeatAt || '-'}>
           <span style={{ fontSize: 12, color: '#64748b', whiteSpace: 'nowrap' }}>
@@ -743,101 +1718,229 @@ const DeviceListPage: React.FC = () => {
       valueType: 'option',
       width: 176,
       fixed: unpinTableFixed ? undefined : 'right',
-      render: (_, r) => [
-        <Space key="ops" size={2}>
-          <Button
-            type="link"
-            size="small"
-            style={{ paddingInline: 2 }}
-            icon={<EyeOutlined />}
-            onClick={() => openDetail(r.id)}
-          >
-            详情
-          </Button>
-          {access.canRemoteControl && (
+      render: (_, r) => {
+        const canCmd = access.can('device:command');
+        const canSnap = access.can('device:list');
+        const rowMenuItems: MenuProps['items'] = [
+          {
+            type: 'group',
+            label: '直达详情分栏',
+            children: [
+              {
+                key: 'tab-logs',
+                label: '实时日志',
+                icon: <FileTextOutlined />,
+                onClick: () => openDetail(r.id, 'logs'),
+              },
+              {
+                key: 'tab-apps',
+                label: '已装应用',
+                icon: <AppstoreOutlined />,
+                onClick: () => openDetail(r.id, 'apps'),
+              },
+              {
+                key: 'tab-recordings',
+                label: '录屏归档',
+                icon: <VideoCameraOutlined />,
+                onClick: () => openDetail(r.id, 'recordings'),
+              },
+              {
+                key: 'tab-telemetry',
+                label: '流量与电量趋势',
+                icon: <LineChartOutlined />,
+                onClick: () => openDetail(r.id, 'telemetry'),
+              },
+            ],
+          },
+          { type: 'divider' },
+          {
+            type: 'group',
+            label: '单机快捷指令',
+            children: [
+              {
+                key: 'cmd-ring',
+                label: '响铃找机',
+                icon: <BellOutlined />,
+                disabled: !canCmd,
+                onClick: () => handleSingleCommand(r, 'ring', '响铃找机'),
+              },
+              {
+                key: 'cmd-refresh-ip',
+                label: '刷新公网 IP',
+                icon: <GlobalOutlined />,
+                disabled: !canCmd,
+                onClick: () => handleSingleCommand(r, 'refresh_ip', '刷新公网 IP'),
+              },
+              {
+                key: 'cmd-locate',
+                label: '精确定位',
+                icon: <EnvironmentOutlined />,
+                disabled: !canCmd,
+                onClick: () => handleSingleCommand(r, 'locate', '精确定位'),
+              },
+              {
+                key: 'cmd-snapshot',
+                label: '抓拍当前画面',
+                icon: <CameraOutlined />,
+                disabled: !canSnap || !r.isOnline,
+                onClick: async () => {
+                  await captureDeviceSnapshot(r.id, { maxWidth: 360, quality: 55 });
+                  message.success(`已向「${r.name || `设备 #${r.id}`}」下发抓拍画面指令`);
+                  window.setTimeout(() => actionRef.current?.reload(), 1500);
+                },
+              },
+              {
+                key: 'cmd-apps',
+                label: '拉取已装应用',
+                icon: <SyncOutlined />,
+                disabled: !canCmd,
+                onClick: async () => {
+                  await queryDeviceApps(r.id);
+                  message.success(`已向「${r.name || `设备 #${r.id}`}」下发拉取应用清单指令`);
+                },
+              },
+              {
+                key: 'cmd-lock',
+                label: '远程立即锁屏',
+                icon: <LockOutlined />,
+                disabled: !canCmd,
+                onClick: () => handleSingleCommand(r, 'lock_screen', '远程立即锁屏'),
+              },
+            ],
+          },
+          { type: 'divider' },
+          {
+            type: 'group',
+            label: '档案与限流管控',
+            children: [
+              {
+                key: 'edit',
+                label: '编辑设备信息',
+                icon: <EditOutlined />,
+                disabled: !access.canEditDevice,
+                onClick: () => openEditModal(r),
+              },
+              {
+                key: 'quota-bypass-today',
+                label: '解除今日限流',
+                icon: <UnlockOutlined />,
+                disabled: !access.canEditDevice,
+                onClick: () => handleQuotaBypass(r, 'today'),
+              },
+              {
+                key: 'quota-bypass-month',
+                label: '解除本月限流',
+                icon: <UnlockOutlined />,
+                disabled: !access.canEditDevice,
+                onClick: () => handleQuotaBypass(r, 'month'),
+              },
+              {
+                key: 'quota-bypass-clear',
+                label: '恢复自动限流',
+                icon: <StopOutlined />,
+                disabled: !access.canEditDevice,
+                onClick: () => handleQuotaBypass(r, 'clear'),
+              },
+            ],
+          },
+          { type: 'divider' },
+          ...(r.status < 0
+            ? [
+                {
+                  key: 'reactivate',
+                  label: '重新启用设备',
+                  icon: <CheckCircleOutlined />,
+                  disabled: !access.canDeleteDevice,
+                  onClick: async () => {
+                    await reactivateDevice(r.id);
+                    message.success('设备已重新启用');
+                    refreshTableAndSummary();
+                  },
+                },
+              ]
+            : []),
+          {
+            key: 'delete',
+            label: '停用 / 删除',
+            icon: <DeleteOutlined />,
+            danger: true,
+            disabled: !access.canDeleteDevice,
+            onClick: () => {
+              setDeleteTarget(r);
+              setDeleteMode('disable');
+              setDeleteConfirmText('');
+            },
+          },
+        ];
+
+        return [
+          <Space key="ops" size={2}>
             <Button
               type="link"
               size="small"
               style={{ paddingInline: 2 }}
-              icon={<DesktopOutlined />}
-              onClick={() => openRemote(r.id)}
+              icon={<EyeOutlined />}
+              onClick={() => openDetail(r.id)}
             >
-              远控
+              详情
             </Button>
-          )}
-          <Dropdown
-            menu={{
-              items: [
-                {
-                  key: 'edit',
-                  label: '编辑信息',
-                  icon: <EditOutlined />,
-                  disabled: !access.canEditDevice,
-                  onClick: () => openEditModal(r),
-                },
-                {
-                  type: 'divider' as const,
-                },
-                {
-                  key: 'quota-bypass-today',
-                  label: '解除今日限流',
-                  icon: <UnlockOutlined />,
-                  disabled: !access.canEditDevice,
-                  onClick: () => handleQuotaBypass(r, 'today'),
-                },
-                {
-                  key: 'quota-bypass-month',
-                  label: '解除本月限流',
-                  icon: <UnlockOutlined />,
-                  disabled: !access.canEditDevice,
-                  onClick: () => handleQuotaBypass(r, 'month'),
-                },
-                {
-                  key: 'quota-bypass-clear',
-                  label: '恢复限流',
-                  icon: <StopOutlined />,
-                  disabled: !access.canEditDevice,
-                  onClick: () => handleQuotaBypass(r, 'clear'),
-                },
-                {
-                  type: 'divider' as const,
-                },
-                ...(r.status < 0
-                  ? [
-                      {
-                        key: 'reactivate',
-                        label: '重新启用设备',
-                        onClick: async () => {
-                          await reactivateDevice(r.id);
-                          message.success('设备已重新启用');
-                          actionRef.current?.reload();
-                        },
-                      },
-                    ]
-                  : []),
-                {
-                  key: 'delete',
-                  label: '停用 / 删除',
-                  icon: <DeleteOutlined />,
-                  danger: true,
-                  disabled: !access.canDeleteDevice,
-                  onClick: () => {
-                    setDeleteTarget(r);
-                    setDeleteMode('disable');
-                    setDeleteConfirmText('');
-                  },
-                },
-              ],
-            }}
-          >
-            <Button type="link" size="small" style={{ paddingInline: 2 }}>
-              更多
-            </Button>
-          </Dropdown>
-        </Space>,
-      ],
+            {access.canRemoteControl && (
+              <Button
+                type="link"
+                size="small"
+                style={{ paddingInline: 2 }}
+                icon={<DesktopOutlined />}
+                onClick={() => openRemote(r.id)}
+              >
+                远控
+              </Button>
+            )}
+            <Dropdown menu={{ items: rowMenuItems }} trigger={['click']}>
+              <Button type="link" size="small" style={{ paddingInline: 2 }}>
+                更多
+              </Button>
+            </Dropdown>
+          </Space>,
+        ];
+      },
     },
   ];
+
+  const csvExportButton =
+    selectedRowKeys.length > 0 ? (
+      <Dropdown
+        key="export-csv"
+        menu={{
+          items: [
+            {
+              key: 'selected',
+              label: `导出已选 ${selectedRowKeys.length} 台设备 CSV`,
+              icon: <DownloadOutlined />,
+              onClick: () => handleExportCsv('selected'),
+            },
+            {
+              key: 'filtered',
+              label: `导出当前筛选全部 ${tableTotal} 台 CSV`,
+              icon: <DownloadOutlined />,
+              onClick: () => handleExportCsv('filtered'),
+            },
+          ],
+        }}
+      >
+        <Button icon={<DownloadOutlined />} loading={exportingCsv}>
+          导出 CSV 台账 <DownOutlined />
+        </Button>
+      </Dropdown>
+    ) : (
+      <Button
+        key="export-csv"
+        icon={<DownloadOutlined />}
+        loading={exportingCsv}
+        onClick={() => handleExportCsv('filtered')}
+      >
+        导出 CSV 台账
+      </Button>
+    );
 
   return (
     <PageContainer title="业务手机列表">
@@ -845,7 +1948,7 @@ const DeviceListPage: React.FC = () => {
         <Alert
           type="warning"
           showIcon
-          style={{ marginBottom: 16 }}
+          style={{ marginBottom: 12 }}
           message={`检测到 ${duplicates.length} 组疑似重复设备（IMEI 或序列号相同）`}
           description="建议合并重复记录以保留最新在线通道及历史流量数据。"
           action={
@@ -861,56 +1964,151 @@ const DeviceListPage: React.FC = () => {
         />
       )}
 
+      <DeviceStatusPillsBar
+        summary={summary}
+        loading={summaryLoading}
+        starredCount={starredIds.length}
+        activePill={activePill}
+        hasActiveFilters={hasActiveFilters}
+        onSelectPill={handleSelectPill}
+        onClearFilters={handleClearFilters}
+        extraTag={
+          deviceIdFilter ? (
+            <Tag
+              color="processing"
+              closable
+              style={{ marginInlineEnd: 0 }}
+              onClose={() => {
+                setDeviceIdFilter(undefined);
+                deviceIdFilterRef.current = undefined;
+                formRef.current?.submit();
+              }}
+            >
+              定位设备 #{deviceIdFilter}
+            </Tag>
+          ) : undefined
+        }
+      />
+
       <ProTable<API.Device>
         actionRef={actionRef}
+        formRef={formRef}
         rowKey="id"
         size="middle"
-        scroll={{ x: 1680 }}
+        scroll={{ x: 1880 }}
         search={{ defaultCollapsed: true, labelWidth: 'auto' }}
+        form={{ initialValues: initialParsed.filters }}
+        params={tableExtraParams}
+        onReset={() => {
+          handleClearFilters();
+        }}
+        onChange={(_pagination, _filters, sorter) => {
+          const single = Array.isArray(sorter) ? sorter[0] : sorter;
+          const rawField =
+            single && single.order
+              ? typeof single.field === 'string'
+                ? single.field
+                : typeof single.columnKey === 'string'
+                ? single.columnKey
+                : undefined
+              : undefined;
+          const order: SortOrder = single && single.order ? single.order : null;
+          const next: SortState =
+            rawField && order ? { field: rawField, order } : { field: undefined, order: null };
+          const prev = sortStateRef.current;
+          if (prev.field !== next.field || prev.order !== next.order) {
+            setSortState(next);
+            sortStateRef.current = next;
+          }
+        }}
         rowSelection={{
           selectedRowKeys,
+          preserveSelectedRowKeys: true,
           onChange: (keys) => setSelectedRowKeys(keys as number[]),
         }}
         tableAlertRender={({ selectedRowKeys: keys, onCleanSelected }) => (
-          <Space size={12}>
+          <Space size={12} wrap>
             <span>
               已选择 <b>{keys.length}</b> 台设备
             </span>
+            {tableTotal > keys.length && (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto' }}
+                loading={selectingAllFiltered}
+                onClick={handleSelectAllFiltered}
+              >
+                全选当前筛选结果全部 {tableTotal} 台设备
+              </Button>
+            )}
             <a onClick={onCleanSelected}>取消选择</a>
           </Space>
         )}
         tableAlertOptionRender={() => (
-          <Space size={8} wrap>
-            <Button size="small" icon={<BellOutlined />} onClick={() => handleBatchCommand('ring', '响铃找机')}>
-              批量响铃
-            </Button>
-            <Button
-              size="small"
-              icon={<EnvironmentOutlined />}
-              onClick={() => handleBatchCommand('locate', '精确定位')}
-            >
-              精确定位
-            </Button>
-            <Button
-              size="small"
-              icon={<GlobalOutlined />}
-              onClick={() => handleBatchCommand('refresh_ip', '刷新公网IP')}
-            >
-              刷新公网IP
-            </Button>
+          <Space size={6} wrap>
             {access.canEditDevice && (
-              <Button size="small" icon={<SwapOutlined />} onClick={() => setBatchGroupOpen(true)}>
-                分配分组
+              <Button
+                size="small"
+                type="primary"
+                icon={<EditOutlined />}
+                onClick={() => setBatchEditOpen(true)}
+              >
+                批量改档案/配额/解封
               </Button>
             )}
-            {access.canManageProxy && (
-              <Button size="small" type="primary" onClick={handleBatchAssignProxy}>
-                批量开专属代理端口
-              </Button>
+
+            {(access.canViewProxy || access.canManageProxy) && (
+              <Dropdown menu={{ items: proxyBatchMenu }} trigger={['click']}>
+                <Button size="small" icon={<GlobalOutlined />}>
+                  4G 代理批量管理 <DownOutlined />
+                </Button>
+              </Dropdown>
+            )}
+
+            {canBatchDeploy && (
+              <Dropdown menu={{ items: deployBatchMenu }} trigger={['click']}>
+                <Button size="small" icon={<AppstoreAddOutlined />}>
+                  APK / 壁纸 / 企业策略 <DownOutlined />
+                </Button>
+              </Dropdown>
+            )}
+
+            {(access.can('device:command') || access.canEditDevice) && (
+              <Dropdown menu={{ items: opsBatchMenu }} trigger={['click']}>
+                <Button size="small" icon={<ThunderboltOutlined />}>
+                  远程运维指令 <DownOutlined />
+                </Button>
+              </Dropdown>
+            )}
+
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              loading={exportingCsv}
+              onClick={() => handleExportCsv('selected')}
+            >
+              导出已选 CSV
+            </Button>
+
+            {access.canDeleteDevice && (
+              <Dropdown menu={{ items: lifecycleBatchMenu }} trigger={['click']}>
+                <Button size="small" danger icon={<DeleteOutlined />}>
+                  生命周期 <DownOutlined />
+                </Button>
+              </Dropdown>
             )}
           </Space>
         )}
         toolBarRender={() => [
+          <Button
+            key="quick-jump"
+            icon={<SearchOutlined />}
+            onClick={() => openDeviceQuickJump()}
+          >
+            快速找机 (Ctrl+K)
+          </Button>,
+          csvExportButton,
           <Button
             key="wall"
             icon={<AppstoreOutlined />}
@@ -930,20 +2128,79 @@ const DeviceListPage: React.FC = () => {
           ),
         ]}
         request={async (params) => {
-          const { current, pageSize, ...rest } = params;
+          const {
+            current,
+            pageSize,
+            __sortField: _ignoredSortField,
+            __sortOrder: _ignoredSortOrder,
+            __deviceId: _ignoredDeviceId,
+            __starredKey: _ignoredStarredKey,
+            ...rest
+          } = params as Record<string, any>;
+          const cleanFilters: FilterRecord = {};
+          FORM_FILTER_KEYS.forEach((key) => {
+            const raw = rest[key];
+            if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+              cleanFilters[key] = String(raw).trim();
+            }
+          });
+          setActiveFilters(cleanFilters);
+
+          // Use controlled sortStateRef as the single source of truth for sorting
+          const resolvedSort: SortState =
+            sortStateRef.current.field && sortStateRef.current.order
+              ? sortStateRef.current
+              : { field: undefined, order: null };
+
+          // Sync URL query params bidirectionally
+          const nextSearch = buildUrlSearch({
+            filters: cleanFilters,
+            deviceId: deviceIdFilterRef.current,
+            starredOnly: starredOnlyRef.current,
+            sort: resolvedSort,
+          });
+          if (nextSearch !== location.search) {
+            lastSyncedSearchRef.current = nextSearch;
+            history.replace({ pathname: location.pathname, search: nextSearch });
+          }
+
+          // Build API query object
+          const query: Record<string, any> = { ...cleanFilters };
+          if (deviceIdFilterRef.current) {
+            query.deviceId = deviceIdFilterRef.current;
+            if (!query.status) query.status = 'all';
+          }
+          if (starredOnlyRef.current) {
+            if (starredIdsRef.current.length === 0) {
+              lastQueryParamsRef.current = { ...query, deviceIds: '' };
+              setTableTotal(0);
+              return { data: [], total: 0, success: true };
+            }
+            query.deviceIds = starredIdsRef.current.join(',');
+            if (!query.status) query.status = 'all';
+          }
+          if (resolvedSort.field && resolvedSort.order) {
+            query.sortField = resolvedSort.field;
+            query.sortOrder = resolvedSort.order;
+          }
+
+          lastQueryParamsRef.current = query;
+
           const res = await listDevices({
             page: current || 1,
             pageSize: pageSize || 20,
-            ...rest,
+            ...query,
           });
           const items = Array.isArray(res) ? res : res?.list || [];
           const total = Array.isArray(res) ? res.length : res?.total ?? items.length;
+          setTableTotal(total);
           return { data: items, total, success: true };
         }}
         columns={columns}
         pagination={{ defaultPageSize: 20, showSizeChanger: true }}
       />
 
+      {/* 单机编辑弹窗 */}
       <WorkspaceModalForm
         title={`编辑设备信息${editingDevice ? ` (#${editingDevice.id})` : ''}`}
         open={editOpen}
@@ -971,7 +2228,7 @@ const DeviceListPage: React.FC = () => {
           message.success('设备信息已保存，将在下一次心跳热同步至手机');
           setEditOpen(false);
           setEditingDevice(null);
-          actionRef.current?.reload();
+          refreshTableAndSummary();
           return true;
         }}
       >
@@ -985,7 +2242,10 @@ const DeviceListPage: React.FC = () => {
           name="groupId"
           label="所属分组"
           colProps={{ xs: 24, sm: 12 }}
-          options={groups.map((g) => ({ label: g.name, value: g.id }))}
+          options={[
+            { label: '未分组', value: 0 },
+            ...groups.map((g) => ({ label: g.name, value: g.id })),
+          ]}
         />
         <ProFormText
           name="assetCode"
@@ -1105,31 +2365,17 @@ const DeviceListPage: React.FC = () => {
         </Col>
       </WorkspaceModalForm>
 
-      <Modal
-        title={`批量分配分组（已选 ${selectedRowKeys.length} 台设备）`}
-        open={batchGroupOpen}
-        onCancel={() => setBatchGroupOpen(false)}
-        onOk={handleBatchAssignGroup}
-        width="min(480px, 94vw)"
-        centered
-        destroyOnClose
-      >
-        <Select
-          style={{ width: '100%', marginTop: 8 }}
-          placeholder="选择目标设备分组"
-          value={targetGroupId}
-          onChange={setTargetGroupId}
-          options={groups.map((g) => ({ label: g.name, value: g.id }))}
-        />
-      </Modal>
-
+      {/* 单机停用/永久删除弹窗 */}
       <Modal
         title={`停用或永久删除设备：${deleteTarget?.name || ''}`}
         open={!!deleteTarget}
         onCancel={() => setDeleteTarget(null)}
         onOk={handleConfirmDelete}
         confirmLoading={deleting}
-        okButtonProps={{ danger: deleteMode === 'permanent' }}
+        okButtonProps={{
+          danger: deleteMode === 'permanent',
+          disabled: deleteMode === 'permanent' && deleteConfirmText.trim() !== 'DELETE',
+        }}
         okText={deleteMode === 'permanent' ? '确认永久删除' : '确认停用'}
         width="min(520px, 94vw)"
         centered
@@ -1166,6 +2412,7 @@ const DeviceListPage: React.FC = () => {
         )}
       </Modal>
 
+      {/* 重复设备合并弹窗 */}
       <WorkspaceModal
         title="重复设备合并管理"
         subtitle={`共检测到 ${duplicates.length} 组疑似重复设备，可保留主设备并合并其余历史数据`}
@@ -1174,6 +2421,7 @@ const DeviceListPage: React.FC = () => {
         footer={null}
         defaultWidth="min(860px, 94vw)"
         allowFullscreen
+        destroyOnClose
       >
         {duplicates.map((grp, idx) => (
           <Alert
@@ -1240,6 +2488,67 @@ const DeviceListPage: React.FC = () => {
           />
         ))}
       </WorkspaceModal>
+
+      {/* 全能批量管控弹窗组 */}
+      <BatchEditProfileModal
+        open={batchEditOpen}
+        deviceIds={selectedRowKeys}
+        groups={groups}
+        onClose={() => setBatchEditOpen(false)}
+        onSuccess={refreshTableAndSummary}
+      />
+
+      <BatchOtaPushModal
+        open={batchOtaOpen}
+        deviceIds={selectedRowKeys}
+        onClose={() => setBatchOtaOpen(false)}
+        onSuccess={refreshTableAndSummary}
+      />
+
+      <BatchWallpaperModal
+        open={batchWallpaperOpen}
+        deviceIds={selectedRowKeys}
+        onClose={() => setBatchWallpaperOpen(false)}
+      />
+
+      <BatchEnterprisePolicyModal
+        open={batchPolicyOpen}
+        deviceIds={selectedRowKeys}
+        onClose={() => setBatchPolicyOpen(false)}
+        onSuccess={refreshTableAndSummary}
+      />
+
+      <BatchProxyTestModal
+        open={batchProxyTestOpen}
+        deviceIds={selectedRowKeys}
+        onClose={() => setBatchProxyTestOpen(false)}
+        onSelectPassedOnly={(passedIds) => setSelectedRowKeys(passedIds)}
+        onExportPassedProxies={(passedIds) => {
+          setBatchProxyTestOpen(false);
+          openProxyExportForDevices(passedIds);
+        }}
+        onTested={() => actionRef.current?.reload()}
+      />
+
+      <BatchLifecycleModal
+        open={batchLifecycleOpen}
+        deviceIds={selectedRowKeys}
+        initialAction={batchLifecycleAction}
+        onClose={() => setBatchLifecycleOpen(false)}
+        onSuccess={() => {
+          setSelectedRowKeys([]);
+          refreshTableAndSummary();
+        }}
+      />
+
+      <ProxyBatchExportModal
+        open={proxyExportOpen}
+        onClose={() => setProxyExportOpen(false)}
+        ports={proxyExportPorts}
+        host={proxyHost}
+        policy={proxyPolicy}
+        selectedDeviceIds={proxyExportDeviceIds}
+      />
 
       {workspaceModals}
     </PageContainer>

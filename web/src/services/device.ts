@@ -1,7 +1,137 @@
-import { apiDelete, apiGet, apiPost, apiPut, getToken } from './api';
+import { history } from '@umijs/max';
+import { message } from 'antd';
+import { apiDelete, apiGet, apiPost, apiPut, clearToken, getToken } from './api';
+
+function normalizeDeviceQueryParams(params?: Record<string, any>): Record<string, any> | undefined {
+  if (!params) return undefined;
+  const out: Record<string, any> = {};
+  Object.entries(params).forEach(([k, v]) => {
+    if (v === undefined || v === null || v === '') return;
+    if (k === 'deviceIds' && Array.isArray(v)) {
+      const joined = v.map((item) => String(item).trim()).filter(Boolean).join(',');
+      if (joined) out[k] = joined;
+      return;
+    }
+    out[k] = v;
+  });
+  return out;
+}
 
 export function listDevices(params?: Record<string, any>) {
-  return apiGet<API.PageData<API.Device>>('/api/v1/devices', params);
+  return apiGet<API.PageData<API.Device>>('/api/v1/devices', normalizeDeviceQueryParams(params));
+}
+
+export function getDeviceListSummary(options?: { silent?: boolean }) {
+  return apiGet<API.DeviceListSummary>('/api/v1/devices/summary', undefined, options);
+}
+
+export function getFilteredDeviceIds(params?: Record<string, any>) {
+  return apiGet<API.FilteredDeviceIdsResult>(
+    '/api/v1/devices/ids',
+    normalizeDeviceQueryParams(params),
+  );
+}
+
+export function batchUpdateDevices(payload: API.BatchUpdateDevicesPayload) {
+  return apiPost<API.BatchUpdateDevicesResult>('/api/v1/devices/batch-update', payload);
+}
+
+export function batchDeviceLifecycle(payload: API.BatchLifecyclePayload) {
+  return apiPost<API.BatchOperationResult>('/api/v1/devices/batch-lifecycle', payload);
+}
+
+export function batchUpdateEnterprisePolicy(payload: API.BatchEnterprisePolicyPayload) {
+  return apiPost<API.BatchEnterprisePolicyResult>(
+    '/api/v1/devices/batch-enterprise-policy',
+    payload,
+  );
+}
+
+export async function exportDevicesCsv(
+  params?: Record<string, any>,
+): Promise<{ filename: string }> {
+  const normalized = normalizeDeviceQueryParams(params);
+  const sp = new URLSearchParams();
+  if (normalized) {
+    Object.entries(normalized).forEach(([k, v]) => {
+      if (v === undefined || v === null || v === '') return;
+      if (Array.isArray(v)) {
+        v.forEach((item) => sp.append(k, String(item)));
+      } else {
+        sp.append(k, String(v));
+      }
+    });
+  }
+  const qs = sp.toString();
+  const fullUrl = `/api/v1/devices/export${qs ? `?${qs}` : ''}`;
+
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const resp = await fetch(fullUrl, {
+    method: 'GET',
+    headers,
+  });
+
+  if (resp.status === 401) {
+    clearToken();
+    const pathname = window.location.pathname;
+    if (pathname !== '/login' && pathname !== '/setup') {
+      history.push('/login');
+    }
+    const errMsg = '登录已过期，请重新登录';
+    message.warning(errMsg);
+    throw new Error(errMsg);
+  }
+
+  if (!resp.ok) {
+    let errMsg = `导出设备台账失败 (HTTP ${resp.status})`;
+    try {
+      const json: any = await resp.json();
+      if (json?.message) {
+        errMsg = String(json.message);
+      }
+    } catch {
+      // keep fallback error message
+    }
+    message.error(errMsg);
+    throw new Error(errMsg);
+  }
+
+  const blob = await resp.blob();
+  const cd = resp.headers.get('content-disposition') || '';
+  const utf8Match = cd.match(/filename\*=UTF-8''([^;\n]+)/i);
+  const plainMatch = cd.match(/filename="?([^";\n]+)"?/i);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const fallbackFilename = `phonemanager-devices-${now.getFullYear()}${pad(
+    now.getMonth() + 1,
+  )}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(
+    now.getSeconds(),
+  )}.csv`;
+  const rawName = utf8Match?.[1] || plainMatch?.[1];
+  let filename = fallbackFilename;
+  if (rawName) {
+    try {
+      filename = decodeURIComponent(rawName.trim());
+    } catch {
+      filename = rawName.trim();
+    }
+  }
+
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(objUrl);
+
+  return { filename };
 }
 
 export function getDeviceWall(params?: Record<string, any>) {
@@ -48,8 +178,8 @@ export function buildDeviceSnapshotUrl(item: API.DeviceWallItem, bustKey?: numbe
   return `${base}${sep}${sp.toString()}`;
 }
 
-export function getDeviceById(id: number | string) {
-  return apiGet<API.Device>(`/api/v1/devices/${id}`);
+export function getDeviceById(id: number | string, options?: { silent?: boolean }) {
+  return apiGet<API.Device>(`/api/v1/devices/${id}`, undefined, options);
 }
 
 export function updateDevice(id: number | string, data: Partial<API.Device>) {

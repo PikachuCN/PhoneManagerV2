@@ -19,21 +19,25 @@ import DeviceDetailContent from './DeviceDetailContent';
 export interface DeviceDetailModalProps {
   deviceId: number | string | null;
   open: boolean;
+  initialTab?: string;
   onClose: () => void;
   onOpenRemote?: (deviceId: number | string) => void;
+  onDeviceLoaded?: (device: API.Device) => void;
   onUpdated?: () => void;
 }
 
 const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
   deviceId,
   open,
+  initialTab = 'overview',
   onClose,
   onOpenRemote,
+  onDeviceLoaded,
   onUpdated,
 }) => {
   const access = useAccess();
   const [device, setDevice] = useState<API.Device | null>(null);
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useState(initialTab || 'overview');
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
@@ -41,12 +45,22 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
       return;
     }
     setDevice(null);
-    setActiveTab('overview');
   }, [open, deviceId]);
 
-  const handleDeviceLoaded = useCallback((dev: API.Device) => {
-    setDevice(dev);
-  }, []);
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    setActiveTab(initialTab || 'overview');
+  }, [open, deviceId, initialTab]);
+
+  const handleDeviceLoaded = useCallback(
+    (dev: API.Device) => {
+      setDevice(dev);
+      onDeviceLoaded?.(dev);
+    },
+    [onDeviceLoaded],
+  );
 
   const sendCmd = async (cmd: string, label: string) => {
     if (!deviceId) return;
@@ -59,6 +73,7 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
       open={open && deviceId != null}
       onCancel={onClose}
       footer={null}
+      destroyOnClose
       defaultWidth="min(1260px, 94vw)"
       allowFullscreen
       title={
