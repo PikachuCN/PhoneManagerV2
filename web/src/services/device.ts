@@ -138,3 +138,47 @@ export function resetDeviceSecret(id: number | string) {
     `/api/v1/devices/${id}/reset-secret`,
   );
 }
+
+// ======================== 手机端原生后台录屏档案 ========================
+
+export function listDeviceRecordings(
+  id: number | string,
+  params?: Record<string, any>,
+  options?: { silent?: boolean },
+) {
+  return apiGet<API.DeviceRecordingPageData>(`/api/v1/devices/${id}/recordings`, params, options);
+}
+
+export function startDeviceRecording(
+  id: number | string,
+  payload?: API.StartDeviceRecordingPayload,
+) {
+  return apiPost<API.DeviceRecording>(`/api/v1/devices/${id}/recordings/start`, payload || {});
+}
+
+export function stopDeviceRecording(id: number | string, recordingUid?: string) {
+  return apiPost(`/api/v1/devices/${id}/recordings/stop`, recordingUid ? { recordingUid } : {});
+}
+
+export function syncDeviceRecordingCloud(id: number | string, recId: number | string) {
+  return apiPost<API.DeviceRecording>(`/api/v1/devices/${id}/recordings/${recId}/sync-cloud`);
+}
+
+export function deleteDeviceRecording(id: number | string, recId: number | string) {
+  return apiDelete(`/api/v1/devices/${id}/recordings/${recId}`);
+}
+
+export function buildDeviceRecordingStreamUrl(
+  id: number | string,
+  recId: number | string,
+  download = false,
+  source?: 'local',
+): string {
+  const sp = new URLSearchParams();
+  const token = getToken();
+  if (token) sp.set('token', token);
+  if (download) sp.set('download', '1');
+  if (source) sp.set('source', source);
+  const qs = sp.toString();
+  return `/api/v1/devices/${id}/recordings/${recId}/stream${qs ? `?${qs}` : ''}`;
+}

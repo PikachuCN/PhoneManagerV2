@@ -14,6 +14,8 @@
 -keep public class com.mcms.phonemanager.agent.core.PackageEventReceiver
 -keep public class com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
 -keep public class com.mcms.phonemanager.agent.enterprise.EnterpriseAdminReceiver
+-keep public class com.mcms.phonemanager.agent.projection.ProjectionConsentActivity
+-keep public class com.mcms.phonemanager.agent.projection.ScreenProjectionService
 
 # OkHttp3 & Okio standard keep rules
 -dontwarn okhttp3.**

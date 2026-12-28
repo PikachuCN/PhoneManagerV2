@@ -13,9 +13,20 @@ import (
 
 // Stream type first-byte discriminators over Smux v2 streams.
 const (
-	StreamProxyTCP   byte = 0x01 // Server -> Agent: [0x01][netPolicy:1B][hostLen:1B][hostUTF8][port:uint16 BE]
-	StreamLocalADB   byte = 0x02 // Server -> Agent: [0x02][port:uint16 BE]
-	StreamControlRPC byte = 0x03 // Agent -> Server: persistent JSON control stream ([uint32 BE len][UTF-8 JSON])
+	StreamProxyTCP        byte = 0x01 // Server -> Agent: [0x01][netPolicy:1B][hostLen:1B][hostUTF8][port:uint16 BE]
+	StreamLocalADB        byte = 0x02 // Server -> Agent: [0x02][port:uint16 BE]
+	StreamControlRPC      byte = 0x03 // Agent -> Server: persistent JSON control stream ([uint32 BE len][UTF-8 JSON])
+	StreamMediaProjection byte = 0x04 // Agent -> Server: MediaProjection H.264 stream ([flags:1B][ptsUs:int64 BE][len:uint32 BE][payload])
+)
+
+// MediaProjection 0x04 stream frame flags & safety cap.
+const (
+	MaxProjectionFrameSize = 4 * 1024 * 1024 // 4 MiB safety cap per frame
+
+	ProjFlagDelta  byte = 0x00 // H.264 Delta P-frame
+	ProjFlagConfig byte = 0x01 // H.264 Codec Config (SPS+PPS)
+	ProjFlagIDR    byte = 0x02 // H.264 IDR Keyframe
+	ProjFlagMeta   byte = 0x03 // UTF-8 JSON metadata {width,height,screenWidth,screenHeight,fps,bitrate}
 )
 
 // Network routing policies sent on PROXY_TCP stream open.
@@ -40,18 +51,23 @@ const MaxControlFrameSize = 16 * 1024 * 1024 // 16 MiB safety cap
 
 // Control RPC message type constants.
 const (
-	MsgHeartbeat       = "heartbeat"
-	MsgHeartbeatAck    = "heartbeat_ack"
-	MsgCommand         = "command"
-	MsgCommandAck      = "command_ack"
-	MsgLogs            = "logs"
-	MsgAccSessionStart = "acc_session_start"
-	MsgAccSessionStop  = "acc_session_stop"
-	MsgAccFrame        = "acc_frame"
-	MsgAccTree         = "acc_tree"
-	MsgAccCmd          = "acc_cmd"
-	MsgAccState        = "acc_state"
-	MsgSnapshotResult  = "snapshot_result"
+	MsgHeartbeat        = "heartbeat"
+	MsgHeartbeatAck     = "heartbeat_ack"
+	MsgCommand          = "command"
+	MsgCommandAck       = "command_ack"
+	MsgLogs             = "logs"
+	MsgAccSessionStart  = "acc_session_start"
+	MsgAccSessionStop   = "acc_session_stop"
+	MsgAccFrame         = "acc_frame"
+	MsgAccTree          = "acc_tree"
+	MsgAccCmd           = "acc_cmd"
+	MsgAccState         = "acc_state"
+	MsgSnapshotResult   = "snapshot_result"
+	MsgProjSessionStart = "proj_session_start"
+	MsgProjSessionStop  = "proj_session_stop"
+	MsgProjRequestIDR   = "proj_request_idr"
+	MsgProjState        = "proj_state"
+	MsgRecordStatus     = "record_status"
 )
 
 // ControlMessage is the JSON envelope transported over the 0x03 CONTROL_RPC stream.

@@ -163,6 +163,7 @@ func DefaultRemoteConfigs() []model.AgentRemoteConfig {
 		{GroupID: 0, CfgKey: "ui.showHardwareIds", Value: "true", ValueType: "bool", Description: "客户端首页是否展示 IMEI / SN / UUID 硬件标识"},
 		{GroupID: 0, CfgKey: "accessibility.maxFps", Value: "5", ValueType: "int", Description: "无障碍远控截屏默认最高帧率（1~15）"},
 		{GroupID: 0, CfgKey: "accessibility.webpQuality", Value: "65", ValueType: "int", Description: "无障碍远控 WebP 截屏压缩质量（20~95）"},
+		{GroupID: 0, CfgKey: "projection.autoConfirm", Value: "true", ValueType: "bool", Description: "发起原生投屏或后台录屏 15 秒受控窗口期内，是否允许无障碍自动确认系统投屏弹窗"},
 		{GroupID: 0, CfgKey: "notification.titleTemplate", Value: "PhoneManager · {mode}", ValueType: "string", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{ownerName}/{wechatAccount}/{todayTraffic}/{mode}/{status}/{network}/{publicIp}/{version}）"},
 		{GroupID: 0, CfgKey: "notification.bodyTemplate", Value: "{status} · {network}", ValueType: "string", Description: "Agent 下拉通知栏第二行状态文案模板（支持 {ownerName}/{wechatAccount}/{todayTraffic} 等变量，空字段自动折叠分隔符）"},
 		{GroupID: 0, CfgKey: "notification.channelName", Value: "PhoneManager 企业托管服务", ValueType: "string", Description: "Android 系统通知渠道显示名称（支持热更新）"},

@@ -701,6 +701,9 @@ object AgentConfig {
     fun isShowHardwareIds(context: Context?): Boolean =
         getRemoteBool(context, "ui.showHardwareIds", true)
 
+    fun isProjectionAutoConfirmEnabled(context: Context?): Boolean =
+        getRemoteBool(context, "projection.autoConfirm", true)
+
     /**
      * Caches a detected public IP while enforcing `PublicIPPreference`:
      * once a valid globally routable public IP is cached, never overwrite it with a private/CGNAT IP.

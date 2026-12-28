@@ -105,3 +105,32 @@ type DeviceCommand struct {
 	CreatedAt   time.Time  `json:"createdAt"`
 	UpdatedAt   time.Time  `json:"updatedAt"`
 }
+
+// DeviceRecording stores metadata for background on-device MP4 screen recordings uploaded to the server.
+type DeviceRecording struct {
+	ID                uint       `gorm:"primaryKey" json:"id"`
+	RecordingUID      string     `gorm:"size:64;uniqueIndex;not null" json:"recordingUid"`
+	DeviceID          uint       `gorm:"index:idx_rec_dev_time;not null" json:"deviceId"`
+	GroupID           uint       `gorm:"index;default:0" json:"groupId"`
+	Status            string     `gorm:"size:32;index;not null" json:"status"` // pending | recording | uploading | ready | failed
+	TriggerSource     string     `gorm:"size:32;default:'console'" json:"triggerSource"`
+	TargetDurationSec int        `json:"targetDurationSec"`
+	DurationSec       int        `json:"durationSec"`
+	Width             int        `json:"width"`
+	Height            int        `json:"height"`
+	BitrateKbps       int        `json:"bitrateKbps"`
+	FileName          string     `gorm:"size:255" json:"fileName"`
+	FilePath          string     `gorm:"size:500" json:"-"`
+	FileSize          int64      `json:"fileSize"`
+	Sha256            string     `gorm:"size:64" json:"sha256"`
+	CloudObjectKey    string     `gorm:"size:500" json:"cloudObjectKey"`
+	CloudSyncStatus   string     `gorm:"size:32" json:"cloudSyncStatus"` // "" | uploading | synced | failed
+	CloudSyncError    string     `gorm:"size:500" json:"cloudSyncError"`
+	CloudSyncedAt     *time.Time `json:"cloudSyncedAt"`
+	ErrorMessage      string     `gorm:"size:500" json:"errorMessage"`
+	CreatedBy         string     `gorm:"size:64" json:"createdBy"`
+	StartedAt         time.Time  `json:"startedAt"`
+	FinishedAt        *time.Time `json:"finishedAt"`
+	CreatedAt         time.Time  `gorm:"index:idx_rec_dev_time;index" json:"createdAt"`
+	UpdatedAt         time.Time  `json:"updatedAt"`
+}

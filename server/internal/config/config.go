@@ -82,6 +82,7 @@ type RetentionConfig struct {
 	AuditLogDays      int `yaml:"auditLogDays"`
 	OpenApiLogDays    int `yaml:"openApiLogDays"`
 	ProxyLogDays      int `yaml:"proxyLogDays"`
+	RecordingDays     int `yaml:"recordingDays"`
 }
 
 // Default returns a Config populated with sensible production defaults.
@@ -122,6 +123,7 @@ func Default() *Config {
 			AuditLogDays:      90,
 			OpenApiLogDays:    30,
 			ProxyLogDays:      14,
+			RecordingDays:     7,
 		},
 	}
 }
@@ -187,7 +189,7 @@ func Load(configPath string) (*Config, error) {
 	if strings.TrimSpace(cfg.Server.DataDir) == "" {
 		cfg.Server.DataDir = "./data"
 	}
-	for _, sub := range []string{"", "apks", "wallpapers", "backups"} {
+	for _, sub := range []string{"", "apks", "wallpapers", "backups", "recordings"} {
 		dir := filepath.Join(cfg.Server.DataDir, sub)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return nil, fmt.Errorf("create data dir %s: %w", dir, err)
@@ -363,6 +365,11 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("PM_AMAP_KEY")); v != "" {
 		cfg.AMap.Key = v
+	}
+	if raw := strings.TrimSpace(os.Getenv("PM_RETENTION_RECORDING_DAYS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			cfg.Retention.RecordingDays = n
+		}
 	}
 
 	if v := strings.TrimSpace(os.Getenv("PM_SETUP_TOKEN")); v != "" {

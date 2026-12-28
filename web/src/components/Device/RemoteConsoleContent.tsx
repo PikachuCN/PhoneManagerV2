@@ -10,9 +10,10 @@ import {
   ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
+import type { Adb } from '@yume-chan/adb';
 import { useAccess } from '@umijs/max';
 import { Alert, Badge, Button, InputNumber, Space, Tabs, Tooltip, Typography, message } from 'antd';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ApkInstallView from '@/components/WebAdb/ApkInstallView';
 import FileManagerView from '@/components/WebAdb/FileManagerView';
 import ScrcpyView from '@/components/WebAdb/ScrcpyView';
@@ -21,6 +22,7 @@ import ShellView from '@/components/WebAdb/ShellView';
 import { useRemoteWebAdb } from '@/hooks/useRemoteWebAdb';
 import AccessibilityView from '@/pages/Device/RemoteConsole/AccessibilityView';
 import { getDeviceById, sendDeviceCommand } from '@/services/device';
+import { AGENT_PACKAGE, execAdbShell } from '@/utils/webadb/deviceInfoCollector';
 
 export interface RemoteConsoleContentProps {
   deviceId: number | string;
@@ -34,6 +36,8 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
   const access = useAccess();
   const [adbPort, setAdbPort] = useState<number>(5555);
   const [enablingAdb, setEnablingAdb] = useState(false);
+  const [device, setDevice] = useState<API.Device | null>(null);
+  const grantedProjAdbRef = useRef<Adb | null>(null);
 
   const remoteAdb = useRemoteWebAdb(deviceId || '');
 
@@ -41,6 +45,7 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
     if (!deviceId) return;
     try {
       const dev = await getDeviceById(deviceId);
+      setDevice(dev);
       onDeviceLoaded?.(dev);
       if (dev.adbdPort && dev.adbdPort > 0) {
         setAdbPort(dev.adbdPort);
@@ -51,6 +56,14 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
   useEffect(() => {
     loadDevice();
   }, [loadDevice]);
+
+  // 远程 WebADB 成功连接后，静默为存量在线设备补齐 PROJECT_MEDIA 免弹窗投屏权限（失败忽略不影响主流程）
+  useEffect(() => {
+    const adb = remoteAdb.adb;
+    if (!remoteAdb.connected || !adb || grantedProjAdbRef.current === adb) return;
+    grantedProjAdbRef.current = adb;
+    execAdbShell(adb, `appops set ${AGENT_PACKAGE} PROJECT_MEDIA allow`).catch(() => {});
+  }, [remoteAdb.connected, remoteAdb.adb]);
 
   const handleEnableRemoteWebAdb = async () => {
     if (!deviceId) return;
@@ -185,7 +198,12 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
                         <span>Scrcpy 实时投屏</span>
                       </Space>
                     ),
-                    children: <ScrcpyView adb={remoteAdb.adb} />,
+                    children: (
+                      <ScrcpyView
+                        adb={remoteAdb.adb}
+                        deviceName={device?.name || `device_${deviceId}`}
+                      />
+                    ),
                   },
                   {
                     key: 'shell',
@@ -283,10 +301,15 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
       label: (
         <Space size={6}>
           <MobileOutlined />
-          <span>无障碍远程桌面（免 ADB 永驻兜底）</span>
+          <span>无障碍远程桌面（免 ADB 高清 H.264 / WebP）</span>
         </Space>
       ),
-      children: <AccessibilityView deviceId={deviceId} />,
+      children: (
+        <AccessibilityView
+          deviceId={deviceId}
+          deviceName={device?.name || `device_${deviceId}`}
+        />
+      ),
     });
   }
 

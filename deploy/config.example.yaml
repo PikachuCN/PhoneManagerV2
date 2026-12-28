@@ -21,7 +21,7 @@ server:
   tunnelTlsKey: ""
   # Gin 运行模式：release | debug | test
   ginMode: "release"
-  # 运行数据目录（存放 SQLite 数据库、上传/同步的 APK、壁纸、备份、设备墙快照 snapshots/、
+  # 运行数据目录（存放 SQLite 数据库、上传/同步的 APK、壁纸、备份、远程录屏 recordings/、设备墙快照 snapshots/、
   #               离线 IP 归属地数据库 geo/[country.mmdb, GeoLite2-ASN.mmdb, qqwry.dat] 与 .jwt_secret）
   dataDir: "./data"
 
@@ -79,6 +79,8 @@ retention:
   auditLogDays: 90
   openApiLogDays: 30
   proxyLogDays: 14
+  # 手机端后台远程录屏 MP4 归档默认保留天数（对应环境变量 PM_RETENTION_RECORDING_DAYS，到期自动删文件并删记录，0 表示关闭自动清理）
+  recordingDays: 7
 
 setup:
   # 可选：首次部署 /setup 向导防抢注口令（对应环境变量 PM_SETUP_TOKEN；公网暴露端口部署时强烈建议设置）

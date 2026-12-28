@@ -202,3 +202,22 @@ func TestDeriveWebAuthnFromURL(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigRecordingRetentionAndDirectoryCreation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PM_DATA_DIR", dir)
+	t.Setenv("PM_RETENTION_RECORDING_DAYS", "14")
+
+	cfg, err := config.Load("")
+	if err != nil {
+		t.Fatalf("config.Load failed: %v", err)
+	}
+	if cfg.Retention.RecordingDays != 14 {
+		t.Fatalf("expected RecordingDays=14 from PM_RETENTION_RECORDING_DAYS, got %d", cfg.Retention.RecordingDays)
+	}
+	recDir := filepath.Join(dir, "recordings")
+	fi, err := os.Stat(recDir)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("expected recordings directory created at %s, err=%v", recDir, err)
+	}
+}

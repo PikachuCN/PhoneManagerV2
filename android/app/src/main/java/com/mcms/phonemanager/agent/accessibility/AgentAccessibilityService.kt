@@ -19,6 +19,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.mcms.phonemanager.agent.core.DeviceInfoCollector
 import com.mcms.phonemanager.agent.core.OemKeepAliveHelper
 import com.mcms.phonemanager.agent.core.RingLogBuffer
+import com.mcms.phonemanager.agent.projection.ProjectionAutoConfirmMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -130,6 +131,15 @@ class AgentAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastOtaClickMs: Long = 0L
 
+    // Strictly gated MediaProjection consent auto-confirm state (independent from otaArmedPackage)
+    @Volatile
+    private var projectionAutoConfirmArmed = false
+    @Volatile
+    private var projectionArmExpireMs: Long = 0L
+    @Volatile
+    private var lastProjectionClickMs: Long = 0L
+    private var projectionTimeoutJob: Job? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef.set(this)
@@ -140,6 +150,7 @@ class AgentAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         stopRemoteSession()
         disarmOtaAutoConfirm()
+        disarmProjectionAutoConfirm()
         instanceRef.compareAndSet(this, null)
         RingLogBuffer.w("Accessibility", "AgentAccessibilityService unbound")
         return super.onUnbind(intent)
@@ -148,6 +159,7 @@ class AgentAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         stopRemoteSession()
         disarmOtaAutoConfirm()
+        disarmProjectionAutoConfirm()
         instanceRef.compareAndSet(this, null)
         scope.cancel()
         screenshotExecutor.shutdownNow()
@@ -160,14 +172,32 @@ class AgentAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        val armedPkg = otaArmedPackage ?: return
         val now = System.currentTimeMillis()
+        val fgPkg = event.packageName?.toString()
+
+        // 1. Strictly gated 15s MediaProjection auto-confirm window (trusted SystemUI / PermissionController only)
+        if (projectionAutoConfirmArmed) {
+            if (now > projectionArmExpireMs) {
+                disarmProjectionAutoConfirm()
+            } else {
+                val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null }
+                val rootPkg = activeRoot?.packageName?.toString()
+                if (activeRoot != null) recycleCompat(activeRoot)
+                if (ProjectionAutoConfirmMatcher.isTrustedProjectionPackage(fgPkg) ||
+                    ProjectionAutoConfirmMatcher.isTrustedProjectionPackage(rootPkg)
+                ) {
+                    tryHandleProjectionDialog(now)
+                }
+            }
+        }
+
+        // 2. Strictly gated OTA package installer auto-confirm window
+        val armedPkg = otaArmedPackage ?: return
         if (now > otaArmExpireMs) {
             disarmOtaAutoConfirm()
             return
         }
-        val fgPkg = event.packageName?.toString() ?: return
-        if (fgPkg !in TRUSTED_INSTALLER_PACKAGES) return
+        if (fgPkg == null || fgPkg !in TRUSTED_INSTALLER_PACKAGES) return
         if (now - lastOtaClickMs < 1500L) return
 
         val root = rootInActiveWindow ?: return
@@ -180,6 +210,20 @@ class AgentAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
         } finally {
             recycleCompat(root)
+        }
+    }
+
+    private fun hasActiveAutoConfirmWindow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val otaActive = otaArmedPackage != null && nowMs <= otaArmExpireMs
+        val projActive = projectionAutoConfirmArmed && nowMs <= projectionArmExpireMs
+        return otaActive || projActive
+    }
+
+    private fun syncMonitorServiceInfo() {
+        if (hasActiveAutoConfirmWindow()) {
+            applyOtaMonitorServiceInfo()
+        } else {
+            applyIdleServiceInfo()
         }
     }
 
@@ -214,7 +258,7 @@ class AgentAccessibilityService : AccessibilityService() {
     fun armOtaAutoConfirm(targetPackageName: String, timeoutMs: Long = 45_000L) {
         otaArmedPackage = targetPackageName
         otaArmExpireMs = System.currentTimeMillis() + timeoutMs
-        applyOtaMonitorServiceInfo()
+        syncMonitorServiceInfo()
         RingLogBuffer.i("Accessibility", "Armed gated OTA auto-confirm for $targetPackageName (${timeoutMs / 1000}s)")
         scope.launch {
             delay(timeoutMs + 500L)
@@ -228,8 +272,48 @@ class AgentAccessibilityService : AccessibilityService() {
         if (otaArmedPackage != null) {
             otaArmedPackage = null
             otaArmExpireMs = 0L
-            applyIdleServiceInfo()
-            RingLogBuffer.i("Accessibility", "Disarmed OTA auto-confirm (back to idle eventTypes=0)")
+            syncMonitorServiceInfo()
+            RingLogBuffer.i("Accessibility", "Disarmed OTA auto-confirm (idle=${!hasActiveAutoConfirmWindow()})")
+        }
+    }
+
+    /**
+     * Strictly gates MediaProjection consent auto-confirm to trusted SystemUI / PermissionController
+     * dialogs for a bounded time window (default 15s). Automatically restores `eventTypes = 0`
+     * upon positive confirmation click or timeout without clobbering [otaArmedPackage].
+     */
+    fun armProjectionAutoConfirm(timeoutMs: Long = 15_000L) {
+        val clampedMs = timeoutMs.coerceIn(1_000L, 30_000L)
+        projectionAutoConfirmArmed = true
+        projectionArmExpireMs = System.currentTimeMillis() + clampedMs
+        lastProjectionClickMs = 0L
+        syncMonitorServiceInfo()
+        RingLogBuffer.i("Accessibility", "Armed gated MediaProjection auto-confirm (${clampedMs / 1000}s)")
+
+        projectionTimeoutJob?.cancel()
+        projectionTimeoutJob = scope.launch {
+            delay(clampedMs + 300L)
+            if (projectionAutoConfirmArmed && System.currentTimeMillis() >= projectionArmExpireMs) {
+                disarmProjectionAutoConfirm()
+            }
+        }
+        // Proactive check in case the system dialog is already visible
+        scope.launch {
+            delay(250L)
+            if (projectionAutoConfirmArmed) {
+                tryHandleProjectionDialog(System.currentTimeMillis())
+            }
+        }
+    }
+
+    fun disarmProjectionAutoConfirm() {
+        projectionTimeoutJob?.cancel()
+        projectionTimeoutJob = null
+        if (projectionAutoConfirmArmed) {
+            projectionAutoConfirmArmed = false
+            projectionArmExpireMs = 0L
+            syncMonitorServiceInfo()
+            RingLogBuffer.i("Accessibility", "Disarmed MediaProjection auto-confirm (idle=${!hasActiveAutoConfirmWindow()})")
         }
     }
 
@@ -283,9 +367,7 @@ class AgentAccessibilityService : AccessibilityService() {
         captureJob = null
         frameEmitter = null
         lastFrameHash = 0L
-        if (otaArmedPackage == null) {
-            applyIdleServiceInfo()
-        }
+        syncMonitorServiceInfo()
         RingLogBuffer.i("Accessibility", "Remote session stopped (zero-idle restored)")
     }
 
@@ -309,8 +391,10 @@ class AgentAccessibilityService : AccessibilityService() {
         frameEmitter?.onAccState(state)
     }
 
+    fun isRemoteSessionActive(): Boolean = sessionActive
+
     /** Executes an incoming `acc_cmd` JSON payload from the Go Accessibility WS Gateway. */
-    fun handleCommand(cmd: JSONObject): JSONObject {
+    fun handleCommand(cmd: JSONObject, fallbackEmitter: FrameEmitter? = null): JSONObject {
         val action = cmd.optString("action", cmd.optString("type", "")).lowercase()
         val res = JSONObject().put("action", action)
         try {
@@ -359,7 +443,7 @@ class AgentAccessibilityService : AccessibilityService() {
                 }
                 "dump_tree", "get_tree", "tree" -> {
                     val tree = dumpUiTree()
-                    frameEmitter?.onAccTree(tree)
+                    (frameEmitter ?: fallbackEmitter)?.onAccTree(tree)
                     res.put("ok", true)
                     res.put("tree", tree)
                 }
@@ -822,6 +906,137 @@ class AgentAccessibilityService : AccessibilityService() {
             recycleCompat(child)
         }
         return null
+    }
+
+    private fun tryHandleProjectionDialog(now: Long) {
+        if (!projectionAutoConfirmArmed || now > projectionArmExpireMs) {
+            disarmProjectionAutoConfirm()
+            return
+        }
+        if (now - lastProjectionClickMs < 350L) return
+
+        val trustedRoots = ArrayList<AccessibilityNodeInfo>(4)
+        val allNodes = ArrayList<AccessibilityNodeInfo>(64)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        try {
+            try {
+                val allWindows = windows
+                if (allWindows != null) {
+                    for (win in allWindows) {
+                        val r = win.root ?: continue
+                        if (ProjectionAutoConfirmMatcher.isTrustedProjectionPackage(r.packageName?.toString())) {
+                            trustedRoots.add(r)
+                        } else {
+                            recycleCompat(r)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            if (trustedRoots.isEmpty()) {
+                val activeRoot = rootInActiveWindow
+                if (activeRoot != null) {
+                    if (ProjectionAutoConfirmMatcher.isTrustedProjectionPackage(activeRoot.packageName?.toString())) {
+                        trustedRoots.add(activeRoot)
+                    } else {
+                        recycleCompat(activeRoot)
+                    }
+                }
+            }
+
+            if (trustedRoots.isEmpty()) return
+
+            val snapshots = ArrayList<ProjectionAutoConfirmMatcher.UiNodeSnapshot>(64)
+            for (root in trustedRoots) {
+                queue.addLast(root)
+            }
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 220) {
+                val cur = queue.removeFirst()
+                visited++
+                val idx = allNodes.size
+                allNodes.add(cur)
+                if (cur.isVisibleToUser) {
+                    snapshots.add(
+                        ProjectionAutoConfirmMatcher.UiNodeSnapshot(
+                            index = idx,
+                            viewId = cur.viewIdResourceName,
+                            text = cur.text?.toString(),
+                            contentDesc = cur.contentDescription?.toString(),
+                            clickable = cur.isClickable,
+                            enabled = cur.isEnabled
+                        )
+                    )
+                }
+                for (i in 0 until cur.childCount) {
+                    cur.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+
+            val decision = ProjectionAutoConfirmMatcher.decideDialogAction(snapshots)
+            if (decision.kind == ProjectionAutoConfirmMatcher.ActionKind.NONE ||
+                decision.targetIndex !in allNodes.indices
+            ) {
+                return
+            }
+
+            val targetNode = allNodes[decision.targetIndex]
+            val clicked = clickNodeOrAncestor(targetNode)
+            if (clicked) {
+                lastProjectionClickMs = now
+                when (decision.kind) {
+                    ProjectionAutoConfirmMatcher.ActionKind.OPEN_SPINNER -> {
+                        RingLogBuffer.i("Accessibility", "Projection auto-confirm: opened Android 14/15 single-app spinner")
+                    }
+                    ProjectionAutoConfirmMatcher.ActionKind.SELECT_ENTIRE_SCREEN -> {
+                        RingLogBuffer.i("Accessibility", "Projection auto-confirm: selected 'Entire screen' option")
+                    }
+                    ProjectionAutoConfirmMatcher.ActionKind.CLICK_CONFIRM -> {
+                        RingLogBuffer.i("Accessibility", "Projection auto-confirm: clicked positive confirm button -> disarming")
+                        disarmProjectionAutoConfirm()
+                    }
+                    ProjectionAutoConfirmMatcher.ActionKind.NONE -> Unit
+                }
+            }
+        } catch (e: Exception) {
+            RingLogBuffer.w("Accessibility", "Projection auto-confirm error: ${e.message}")
+        } finally {
+            for (node in allNodes) {
+                recycleCompat(node)
+            }
+            while (queue.isNotEmpty()) {
+                recycleCompat(queue.removeFirst())
+            }
+        }
+    }
+
+    private fun clickNodeOrAncestor(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable && node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        var parent = node.parent
+        var hops = 0
+        while (parent != null && hops < 3) {
+            if (parent.isClickable && parent.isEnabled && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                recycleCompat(parent)
+                return true
+            }
+            val next = parent.parent
+            recycleCompat(parent)
+            parent = next
+            hops++
+        }
+        if (parent != null) {
+            recycleCompat(parent)
+        }
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        return if (!rect.isEmpty) {
+            performTap(rect.exactCenterX().toDouble(), rect.exactCenterY().toDouble(), normalized = false)
+        } else {
+            false
+        }
     }
 
     private fun tryClickInstallerConfirm(root: AccessibilityNodeInfo, armedPkg: String): Boolean {

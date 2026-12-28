@@ -533,6 +533,7 @@ func wiredRemoteConfigCatalog() []remoteConfigCatalogItem {
 		{Key: "ui.showHardwareIds", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "客户端首页是否展示 IMEI / SN / UUID 硬件标识"},
 		{Key: "accessibility.maxFps", ValueType: "int", DefaultValue: "5", WiredSince: "2.0.0", Description: "无障碍远控截屏默认最高帧率（1~15）"},
 		{Key: "accessibility.webpQuality", ValueType: "int", DefaultValue: "65", WiredSince: "2.0.0", Description: "无障碍远控 WebP 截屏压缩质量（20~95）"},
+		{Key: "projection.autoConfirm", ValueType: "bool", DefaultValue: "true", WiredSince: "2.4.0", Description: "发起原生投屏或后台录屏 15 秒受控窗口期内，是否允许无障碍自动确认系统投屏弹窗"},
 		{Key: "notification.titleTemplate", ValueType: "string", DefaultValue: "PhoneManager · {mode}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{ownerName}/{wechatAccount}/{todayTraffic}/{mode}/{status}/{network}/{publicIp}/{version}）"},
 		{Key: "notification.bodyTemplate", ValueType: "string", DefaultValue: "{status} · {network}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第二行状态文案模板（支持 {ownerName}/{wechatAccount}/{todayTraffic} 等变量，空字段自动折叠分隔符）"},
 		{Key: "notification.channelName", ValueType: "string", DefaultValue: "PhoneManager 企业托管服务", WiredSince: "2.2.0", Description: "Android 系统通知渠道显示名称（支持热更新）"},

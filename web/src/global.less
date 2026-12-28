@@ -536,6 +536,28 @@ body,
   z-index: 3;
 }
 
+@keyframes pmRecPulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7);
+  }
+  50% {
+    opacity: 0.45;
+    box-shadow: 0 0 0 6px rgba(239, 68, 68, 0);
+  }
+}
+
+.pm-rec-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  animation: pmRecPulse 1.2s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
 /* 滚动条精细化 */
 ::-webkit-scrollbar {
   width: 6px;

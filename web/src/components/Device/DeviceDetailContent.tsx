@@ -15,6 +15,7 @@ import {
   SyncOutlined,
   ThunderboltOutlined,
   UnlockOutlined,
+  VideoCameraOutlined,
   WarningOutlined,
   WechatOutlined,
 } from '@ant-design/icons';
@@ -55,6 +56,7 @@ import {
   YAxis,
 } from 'recharts';
 import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
+import DeviceRecordingsTab from './DeviceRecordingsTab';
 import {
   getDeviceAppEvents,
   getDeviceApps,
@@ -1287,6 +1289,16 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                 </Col>
               </Row>
             ),
+          },
+          {
+            key: 'recordings',
+            label: (
+              <Space size={4}>
+                <VideoCameraOutlined />
+                <span>远程录屏档案</span>
+              </Space>
+            ),
+            children: <DeviceRecordingsTab deviceId={deviceId} device={device} />,
           },
           {
             key: 'logs',

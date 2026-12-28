@@ -34,6 +34,7 @@ class NioProxyEngine(
         const val STREAM_TYPE_PROXY_TCP: Byte = 0x01
         const val STREAM_TYPE_LOCAL_ADB: Byte = 0x02
         const val STREAM_TYPE_CONTROL_RPC: Byte = 0x03
+        const val STREAM_TYPE_MEDIA_PROJECTION: Byte = 0x04
 
         const val REPLY_OK: Byte = 0x00
         const val REPLY_GENERAL_ERROR: Byte = 0x01

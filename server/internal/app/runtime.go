@@ -27,6 +27,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/store"
 	"github.com/phonemanager/phonemanager-server/internal/tunnel"
 	"github.com/phonemanager/phonemanager-server/internal/worker"
+	"github.com/xtaci/smux"
 )
 
 // SwitchableHandler is a lock-free concurrent HTTP handler switcher backed by atomic.Pointer.
@@ -385,6 +386,9 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	hub.OnAccMessage = func(sess *tunnel.AgentSession, msg *tunnel.ControlMessage) {
 		accHub.HandleAgentMessage(sess, msg)
 	}
+	hub.OnProjectionStream = func(sess *tunnel.AgentSession, stream *smux.Stream) {
+		accHub.HandleProjectionStream(sess, stream)
+	}
 	hub.OnSnapshot = func(sess *tunnel.AgentSession, payload json.RawMessage) {
 		snapshotStore.HandleSnapshotResult(sess.DeviceID, payload)
 	}
@@ -413,6 +417,9 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		PhoneProbes:   phoneProbes,
 		BoundHTTPAddr: opts.BoundHTTPAddr,
 	})
+	hub.OnRecordStatus = func(sess *tunnel.AgentSession, payload json.RawMessage) {
+		_, _ = apiSrv.ApplyAgentRecordStatus(sess.DeviceID, sess.DeviceUUID, payload, false)
+	}
 
 	// Optional raw TCP+TLS direct tunnel listener
 	if cfg.Server.TunnelTLSAddr != "" {

@@ -20,8 +20,13 @@ import com.mcms.phonemanager.agent.AgentApp
 import com.mcms.phonemanager.agent.R
 import com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
+import com.mcms.phonemanager.agent.projection.ProjectionProtocol
+import com.mcms.phonemanager.agent.projection.RecordingUploader
+import com.mcms.phonemanager.agent.projection.ScreenProjectionService
 import com.mcms.phonemanager.agent.tunnel.CellularNetworkBinder
 import com.mcms.phonemanager.agent.tunnel.NioProxyEngine
+import com.mcms.phonemanager.agent.tunnel.SmuxSession
+import com.mcms.phonemanager.agent.tunnel.SmuxStream
 import com.mcms.phonemanager.agent.tunnel.TunnelClient
 import com.mcms.phonemanager.agent.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -313,6 +318,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
         ensureForegroundNotification(overrideStatus = "正在启动托管服务...")
         registerNotifDismissReceiver()
+        ScreenProjectionService.cleanupOrphanRecordings(this)
 
         val httpClient = AgentApp.httpClient()
         cellularBinder = CellularNetworkBinder(this).apply {
@@ -406,6 +412,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         RingLogBuffer.w("CoreSvc", "CoreManageService destroying")
         heartbeatJob?.cancel()
         AgentAccessibilityService.getInstance()?.stopRemoteSession()
+        ScreenProjectionService.requestStopStreaming(this)
         RingFinder.stop()
         if (isKeepAliveCoordinatorReady()) {
             keepAliveCoordinator.stop()
@@ -487,6 +494,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     private fun handleUnbind() {
         heartbeatJob?.cancel()
         AgentAccessibilityService.getInstance()?.stopRemoteSession()
+        ScreenProjectionService.requestStopStreaming(this)
         tunnelClient.stop()
         TrafficStatsTracker.clearServerQuotaState(this)
         if (isProxyEngineReady()) {
@@ -674,6 +682,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         } else {
             heartbeatJob?.cancel()
             AgentAccessibilityService.getInstance()?.stopRemoteSession()
+            // Tunnel disconnect stops ONLY live streaming; ongoing local MP4 recording continues!
+            ScreenProjectionService.onTunnelDisconnected()
         }
     }
 
@@ -718,6 +728,9 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             "acc_session_start" -> handleAccSessionStart(payload)
             "acc_session_stop" -> handleAccSessionStop()
             "acc_cmd" -> handleAccCommand(payload)
+            "proj_session_start" -> handleProjSessionStart(payload)
+            "proj_session_stop" -> handleProjSessionStop()
+            "proj_request_idr" -> handleProjRequestIdr()
             else -> RingLogBuffer.d("CoreSvc", "Unhandled control message type=$type")
         }
     }
@@ -1003,6 +1016,38 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                         tunnelClient.reconnectNow()
                         message = "reconnecting"
                     }
+                    "start_screen_record" -> {
+                        val spec = ProjectionProtocol.parseRecordSpec(payload)
+                        if (spec == null) {
+                            success = false
+                            message = "缺少有效的 recordingUid 参数"
+                        } else {
+                            val (accepted, detail) = ScreenProjectionService.requestStartRecording(
+                                this@CoreManageService,
+                                spec
+                            )
+                            success = accepted
+                            message = detail
+                            data = JSONObject().put("recordingUid", spec.recordingUid)
+                            if (!accepted) {
+                                RecordingUploader.reportStatus(
+                                    context = this@CoreManageService,
+                                    payload = ProjectionProtocol.buildRecordStatusJson(
+                                        recordingUid = spec.recordingUid,
+                                        status = "failed",
+                                        targetDurationSec = spec.durationSec,
+                                        error = detail
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    "stop_screen_record" -> {
+                        val uid = payload.optString("recordingUid", "").trim()
+                        val stopped = ScreenProjectionService.requestStopRecording(this@CoreManageService, uid)
+                        message = if (stopped) "screen recording stop requested" else "no active recording matched"
+                        data = JSONObject().put("stopped", stopped).put("recordingUid", uid)
+                    }
                     "heartbeat", "ping" -> {
                         sendHeartbeatNow()
                         message = "pong"
@@ -1189,16 +1234,54 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             )
             return
         }
-        val result = acc.handleCommand(payload)
+        val result = acc.handleCommand(payload, fallbackEmitter = accEmitter)
         if (!result.optBoolean("ok", true)) {
             tunnelClient.sendControlMessage(
                 "acc_state",
                 payload = JSONObject()
                     .put("enabled", true)
-                    .put("streaming", true)
+                    .put("streaming", acc.isRemoteSessionActive())
                     .put("message", result.optString("error", "command failed"))
             )
         }
+    }
+
+    // --- MediaProjection H.264 Streaming & Native Recording Bridge ---
+
+    fun openMediaProjectionStream(listener: SmuxSession.StreamListener? = null): SmuxStream? {
+        if (!isTunnelClientReady()) return null
+        return tunnelClient.openMediaProjectionStream(listener)
+    }
+
+    fun sendProjectionState(statePayload: JSONObject) {
+        if (!isTunnelClientReady()) return
+        serviceScope.launch {
+            tunnelClient.sendControlMessage("proj_state", payload = statePayload)
+        }
+    }
+
+    fun sendRecordStatusOverTunnel(statusPayload: JSONObject): Boolean {
+        if (!isTunnelClientReady() || !tunnelClient.isConnected()) return false
+        val uid = statusPayload.optString("recordingUid", "")
+        return tunnelClient.sendControlMessage("record_status", id = uid, payload = statusPayload)
+    }
+
+    private fun handleProjSessionStart(payload: JSONObject) {
+        val spec = ProjectionProtocol.parseStreamSpec(payload)
+        RingLogBuffer.i(
+            "Projection",
+            "Received proj_session_start (maxWidth=${spec.maxWidth}, maxFps=${spec.maxFps}, bitrate=${spec.bitrateBps}, autoConfirm=${spec.autoConfirm})"
+        )
+        ScreenProjectionService.requestStartStreaming(this, spec)
+    }
+
+    private fun handleProjSessionStop() {
+        RingLogBuffer.i("Projection", "Received proj_session_stop")
+        ScreenProjectionService.requestStopStreaming(this)
+    }
+
+    private fun handleProjRequestIdr() {
+        ScreenProjectionService.requestIdrKeyframe()
     }
 
     // --- Foreground Notification & System Monitors ---

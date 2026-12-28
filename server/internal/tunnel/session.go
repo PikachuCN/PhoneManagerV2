@@ -141,6 +141,11 @@ func (s *AgentSession) handleIncomingStream(stream *smux.Stream) {
 			}
 			s.dispatchControlMessage(msg)
 		}
+	case StreamMediaProjection:
+		if s.hub.OnProjectionStream != nil {
+			s.hub.OnProjectionStream(s, stream)
+		}
+		return
 	default:
 		// Unknown client-opened stream type; close immediately.
 		return
@@ -192,7 +197,14 @@ func (s *AgentSession) dispatchControlMessage(msg *ControlMessage) {
 		if s.hub.OnLogs != nil {
 			s.hub.OnLogs(s, msg.Payload)
 		}
-	case MsgAccFrame, MsgAccTree, MsgAccState:
+	case MsgAccFrame, MsgAccTree, MsgAccState, MsgProjState:
+		if s.hub.OnAccMessage != nil {
+			s.hub.OnAccMessage(s, msg)
+		}
+	case MsgRecordStatus:
+		if s.hub.OnRecordStatus != nil {
+			s.hub.OnRecordStatus(s, msg.Payload)
+		}
 		if s.hub.OnAccMessage != nil {
 			s.hub.OnAccMessage(s, msg)
 		}

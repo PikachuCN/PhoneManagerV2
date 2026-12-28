@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"io/fs"
 	"net/http"
 	"path"
@@ -21,6 +22,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/tunnel"
 	"github.com/phonemanager/phonemanager-server/internal/worker"
 	"github.com/phonemanager/phonemanager-server/webdist"
+	"github.com/xtaci/smux"
 	"gorm.io/gorm"
 )
 
@@ -123,7 +125,7 @@ func NewServer(deps Dependencies) *Server {
 		probes = netdiag.NewPhoneProbeStore()
 	}
 
-	return &Server{
+	srv := &Server{
 		cfg:           deps.Cfg,
 		buildInfo:     deps.BuildInfo,
 		startedAt:     time.Now().UTC(),
@@ -147,6 +149,21 @@ func NewServer(deps Dependencies) *Server {
 		phoneProbes:   probes,
 		boundHTTPAddr: deps.BoundHTTPAddr,
 	}
+
+	if deps.Hub != nil {
+		if deps.Hub.OnProjectionStream == nil && deps.AccHub != nil {
+			deps.Hub.OnProjectionStream = func(sess *tunnel.AgentSession, stream *smux.Stream) {
+				deps.AccHub.HandleProjectionStream(sess, stream)
+			}
+		}
+		if deps.Hub.OnRecordStatus == nil {
+			deps.Hub.OnRecordStatus = func(sess *tunnel.AgentSession, payload json.RawMessage) {
+				_, _ = srv.ApplyAgentRecordStatus(sess.DeviceID, sess.DeviceUUID, payload, false)
+			}
+		}
+	}
+
+	return srv
 }
 
 // AuthenticateAgent exposes device credential verification for raw TLS TCP tunnel listeners.
@@ -195,6 +212,8 @@ func (s *Server) Router() *gin.Engine {
 		agent.GET("/apk-download/:id", s.handleAgentApkDownload)
 		agent.GET("/wallpaper-download/:id", s.handleAgentWallpaperDownload)
 		agent.POST("/command-ack", s.handleAgentCommandAck)
+		agent.POST("/recordings/upload", s.handleAgentUploadRecording)
+		agent.POST("/recordings/status", s.handleAgentRecordingStatus)
 	}
 
 	// ---- External OpenAPI (/api/open/v1/*, X-Access-Key + X-Secret-Key) ----
@@ -263,6 +282,14 @@ func (s *Server) Router() *gin.Engine {
 			// Dual-channel Remote Control WebSockets
 			devs.GET("/:id/webadb/ws", s.RequirePerm("device:webadb:remote"), s.handleDeviceWebAdbWS)
 			devs.GET("/:id/accessibility/ws", s.RequirePerm("device:accessibility:control"), s.handleDeviceAccessibilityWS)
+
+			// Background Screen Recordings
+			devs.GET("/:id/recordings", s.RequirePerm("device:list"), s.handleListDeviceRecordings)
+			devs.POST("/:id/recordings/start", s.RequirePerm("device:accessibility:control", "device:command"), s.handleStartDeviceRecording)
+			devs.POST("/:id/recordings/stop", s.RequirePerm("device:accessibility:control", "device:command"), s.handleStopDeviceRecording)
+			devs.GET("/:id/recordings/:recId/stream", s.RequirePerm("device:list"), s.handleStreamDeviceRecording)
+			devs.POST("/:id/recordings/:recId/sync-cloud", s.RequirePerm("device:command", "ota:push"), s.handleSyncDeviceRecordingCloud)
+			devs.DELETE("/:id/recordings/:recId", s.RequirePerm("device:delete", "device:command"), s.handleDeleteDeviceRecording)
 		}
 
 		// Device Groups

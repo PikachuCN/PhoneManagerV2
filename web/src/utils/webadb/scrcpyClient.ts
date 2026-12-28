@@ -151,7 +151,7 @@ export async function startScrcpy(
 
   if (typeof VideoDecoder !== 'undefined') {
     const renderer = WebGLVideoFrameRenderer.isSupported
-      ? new WebGLVideoFrameRenderer(canvas)
+      ? new WebGLVideoFrameRenderer(canvas, true)
       : new BitmapVideoFrameRenderer(canvas);
     decoder = new WebCodecsVideoDecoder({ codec: metadata.codec, renderer });
   } else {

@@ -441,6 +441,90 @@ func (s *Service) shouldAutoUploadCloud() bool {
 	return cfg.Enabled && cfg.AutoUploadOnImport && validateStorageConfigReady(&cfg) == nil
 }
 
+// IsCloudStorageEnabled reports whether S3/R2/OSS cloud storage is enabled and validly configured.
+func (s *Service) IsCloudStorageEnabled() bool {
+	cfg := s.getStorageConfigRaw()
+	return cfg.Enabled && validateStorageConfigReady(&cfg) == nil
+}
+
+// ShouldAutoUploadMedia reports whether uploaded media (e.g. screen recordings) should be auto-synced to cloud storage.
+func (s *Service) ShouldAutoUploadMedia() bool {
+	return s.shouldAutoUploadCloud()
+}
+
+// ShouldDeleteRemoteCloudObject reports whether deleting a local archive should also delete its remote cloud object.
+func (s *Service) ShouldDeleteRemoteCloudObject() bool {
+	cfg := s.getStorageConfigRaw()
+	return cfg.Enabled && cfg.DeleteRemoteOnReleaseDelete && validateStorageConfigReady(&cfg) == nil
+}
+
+// UploadMediaFileToCloud uploads an arbitrary local media file (such as an MP4 screen recording)
+// using the configured pure-Go AWS SigV4 S3/R2/OSS client to <keyPrefix>/<subFolder>/<fileName>.
+func (s *Service) UploadMediaFileToCloud(ctx context.Context, localPath, subFolder, fileName, shaHex, contentType string) (string, error) {
+	cfg := s.getStorageConfigRaw()
+	if !cfg.Enabled {
+		return "", errors.New("云存储加速尚未启用，请先配置并启用 OSS / R2")
+	}
+	if err := validateStorageConfigReady(&cfg); err != nil {
+		return "", err
+	}
+	fi, err := os.Stat(localPath)
+	if err != nil || fi.IsDir() {
+		return "", errors.New("本地媒体文件不存在，无法同步至云存储")
+	}
+
+	shaHex = strings.ToLower(strings.TrimSpace(shaHex))
+	if len(shaHex) != 64 {
+		computed, cErr := computeFileSHA256(localPath)
+		if cErr != nil {
+			return "", fmt.Errorf("计算媒体文件 SHA-256 失败: %w", cErr)
+		}
+		shaHex = computed
+	}
+
+	cleanSub := strings.Trim(path.Clean("/"+strings.ReplaceAll(strings.TrimSpace(subFolder), "\\", "/")), "/")
+	if cleanSub == "." {
+		cleanSub = ""
+	}
+	cleanName := sanitizeFileName(fileName)
+	if cleanName == "" {
+		cleanName = "media.bin"
+	}
+	relKey := cleanName
+	if cleanSub != "" {
+		relKey = cleanSub + "/" + cleanName
+	}
+	objKey := buildObjectKey(cfg.KeyPrefix, relKey)
+
+	f, err := os.Open(localPath)
+	if err != nil {
+		return "", fmt.Errorf("打开本地媒体文件失败: %w", err)
+	}
+	defer f.Close()
+
+	if strings.TrimSpace(contentType) == "" {
+		contentType = "application/octet-stream"
+	}
+	client := &http.Client{Timeout: 5 * time.Minute}
+	if err := s3PutObject(ctx, client, &cfg, objKey, f, fi.Size(), shaHex, contentType); err != nil {
+		return "", fmt.Errorf("上传媒体文件至云存储失败: %w", err)
+	}
+	return objKey, nil
+}
+
+// ResolveCloudObjectURL resolves a public CDN or SigV4 presigned GET URL for an arbitrary cloud object key.
+func (s *Service) ResolveCloudObjectURL(objectKey string) string {
+	objectKey = strings.TrimLeft(strings.TrimSpace(objectKey), "/")
+	if objectKey == "" {
+		return ""
+	}
+	cfg := s.getStorageConfigRaw()
+	if !cfg.Enabled || validateStorageConfigReady(&cfg) != nil {
+		return ""
+	}
+	return buildCloudDownloadURL(&cfg, objectKey, time.Now().UTC())
+}
+
 // ======================== Pure-Go AWS SigV4 Implementation ========================
 
 func buildObjectKey(prefix, relKey string) string {

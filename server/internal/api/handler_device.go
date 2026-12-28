@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -473,6 +474,15 @@ func (s *Server) hardDeleteDevice(deviceID uint) error {
 	if s.snapshots != nil {
 		s.snapshots.Delete(deviceID)
 	}
+	var recs []model.DeviceRecording
+	if err := s.db.Select("id", "file_path").Where("device_id = ?", deviceID).Find(&recs).Error; err == nil {
+		recDir := s.recordingsDir()
+		for _, rec := range recs {
+			if rec.FilePath != "" && isPathWithinDir(recDir, rec.FilePath) {
+				_ = os.Remove(rec.FilePath)
+			}
+		}
+	}
 	return s.db.Transaction(func(tx *gorm.DB) error {
 		tx.Where("device_id = ?", deviceID).Delete(&model.DeviceProxyPort{})
 		tx.Where("device_id = ?", deviceID).Delete(&model.DeviceStatusSnapshot{})
@@ -483,6 +493,7 @@ func (s *Server) hardDeleteDevice(deviceID uint) error {
 		tx.Where("device_id = ?", deviceID).Delete(&model.OtaTask{})
 		tx.Where("device_id = ?", deviceID).Delete(&model.WallpaperTask{})
 		tx.Where("device_id = ?", deviceID).Delete(&model.DeviceCommand{})
+		tx.Where("device_id = ?", deviceID).Delete(&model.DeviceRecording{})
 		tx.Where("device_id = ?", deviceID).Delete(&model.AlertHistory{})
 		tx.Where("device_id = ?", deviceID).Delete(&model.ProxyAccessLog{})
 		return tx.Delete(&model.Device{}, deviceID).Error
@@ -660,6 +671,10 @@ func (s *Server) mergeDevicesInternal(survivorID, loserID uint, adoptUUID string
 		tx.Model(&model.OtaTask{}).Where("device_id = ?", loserID).Update("device_id", survivorID)
 		tx.Model(&model.WallpaperTask{}).Where("device_id = ?", loserID).Update("device_id", survivorID)
 		tx.Model(&model.DeviceCommand{}).Where("device_id = ?", loserID).Update("device_id", survivorID)
+		tx.Model(&model.DeviceRecording{}).Where("device_id = ?", loserID).Updates(map[string]any{
+			"device_id": survivorID,
+			"group_id":  survivor.GroupID,
+		})
 		tx.Model(&model.AlertHistory{}).Where("device_id = ?", loserID).Update("device_id", survivorID)
 		tx.Model(&model.ProxyAccessLog{}).Where("device_id = ?", loserID).Update("device_id", survivorID)
 

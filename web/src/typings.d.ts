@@ -448,6 +448,46 @@ declare namespace API {
     receivedAt?: string;
   }
 
+  export interface DeviceRecording {
+    id: number;
+    recordingUid: string;
+    deviceId: number;
+    groupId?: number;
+    status: 'pending' | 'recording' | 'uploading' | 'ready' | 'failed' | string;
+    triggerSource?: string;
+    targetDurationSec: number;
+    durationSec: number;
+    width: number;
+    height: number;
+    bitrateKbps: number;
+    fileName?: string;
+    fileSize: number;
+    sha256?: string;
+    cloudObjectKey?: string;
+    cloudSyncStatus?: '' | 'uploading' | 'synced' | 'failed' | string;
+    cloudSyncError?: string;
+    cloudSyncedAt?: string;
+    errorMessage?: string;
+    createdBy?: string;
+    startedAt?: string;
+    finishedAt?: string;
+    createdAt: string;
+    updatedAt?: string;
+  }
+
+  export interface DeviceRecordingPageData extends PageData<DeviceRecording> {
+    activeRecording?: DeviceRecording | null;
+  }
+
+  export interface StartDeviceRecordingPayload {
+    durationSec?: number;
+    maxWidth?: number;
+    maxFps?: number;
+    bitrateKbps?: number;
+    autoConfirm?: boolean;
+    triggerSource?: string;
+  }
+
   export interface EnrollmentToken {
     id: number;
     name: string;

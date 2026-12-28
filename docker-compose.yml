@@ -77,8 +77,10 @@ services:
       PM_GITHUB_REPO: ${PM_GITHUB_REPO:-PikachuCN/PhoneManagerV2}
       PM_GITHUB_TOKEN: ${PM_GITHUB_TOKEN:-}
       PM_AMAP_KEY: ${PM_AMAP_KEY:-}
+      # 手机后台录屏归档自动保留天数（默认 7 天，0 表示不自动清理）
+      PM_RETENTION_RECORDING_DAYS: ${PM_RETENTION_RECORDING_DAYS:-7}
     volumes:
-      # 持久化 SQLite 数据库、JWT 密钥、APK 版本包、壁纸与备份文件
+      # 持久化 SQLite 数据库、JWT 密钥、APK 版本包、壁纸、远程录屏 (/app/data/recordings) 与备份文件
       - ./data:/app/data
       # 如需自定义 config.yaml，可取消下行注释并挂载
       # - ./deploy/config.yaml:/app/config.yaml:ro
@@ -192,6 +194,7 @@ services:
       PM_GITHUB_REPO: ${PM_GITHUB_REPO:-PikachuCN/PhoneManagerV2}
       PM_GITHUB_TOKEN: ${PM_GITHUB_TOKEN:-}
       PM_AMAP_KEY: ${PM_AMAP_KEY:-}
+      PM_RETENTION_RECORDING_DAYS: ${PM_RETENTION_RECORDING_DAYS:-7}
     volumes:
       - ./data:/app/data
       - pm_gradle_cache:/home/phonemanager/.gradle

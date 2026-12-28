@@ -8,9 +8,10 @@
 
 ```text
 管理员浏览器 ──(HTTPS/WSS)────► Go 一体化服务端 (:5000) ◄══(WSS /api/v1/agent/tunnel + Smux v2)══► Android Agent
-业务代理端   ──(SOCKS5/HTTP)──► Go 代理网关 (:10000-19999 专属端口池 / :1080 统一路由)             ├── Stream 0x01 PROXY_TCP ──► 4G/5G Cellular SocketChannel
-外部系统/MCMS ──(OpenAPI)─────► Go /api/open/v1/*                                                  ├── Stream 0x02 LOCAL_ADB ──► 127.0.0.1:5555 (adbd)
-                                                                                                   └── Stream 0x03 CONTROL   ──► 心跳 / 指令 / 日志 / 无障碍远控
+业务代理端   ──(SOCKS5/HTTP)──► Go 代理网关 (:10000-19999 专属端口池 / :1080 统一路由)             ├── Stream 0x01 PROXY_TCP        ──► 4G/5G Cellular SocketChannel
+外部系统/MCMS ──(OpenAPI)─────► Go /api/open/v1/*                                                  ├── Stream 0x02 LOCAL_ADB        ──► 127.0.0.1:5555 (adbd)
+                                                                                                   ├── Stream 0x03 CONTROL_RPC      ──► 心跳 / 指令 / 日志 / 无障碍远控 / 投屏录屏信令
+                                                                                                   └── Stream 0x04 MEDIA_PROJECTION ──► 原生 H.264 30fps 高清视频流 (免 ADB)
 ```
 
 ---
@@ -250,6 +251,37 @@ Agent 建立 Smux 会话后立即主动打开 `sid = 3` 奇数流，首字节写
 | `acc_tree` | Agent -> Server | 精简 UI 节点树快照 JSON（`{width, height, nodes:[...]}`） |
 | `acc_state` | Agent -> Server | 无障碍服务状态反馈（`{enabled, streaming, adbdPort, message}`） |
 | `snapshot_result` | Agent -> Server | 响应 `capture_snapshot` 指令回传的单帧轻量设备墙缩略图（`{format:"webp", width, height, data:"<b64>", ts, error?}`，无需维持连续远控流） |
+| `proj_session_start` | Server -> Agent | 首个管理员切换至「高清投屏 (H.264)」时下发（`{maxWidth, maxFps, bitrate, autoConfirm}`），唤醒按需 `ScreenProjectionService` |
+| `proj_session_stop` | Server -> Agent | 全部 H.264 观察者切回 WebP 或断开时下发（`{}`），停止 H.264 推流；若无进行中的后台录屏则立即销毁投屏服务 |
+| `proj_request_idr` | Server -> Agent | 后加入的 H.264 观察者接入或弱网丢帧恢复时下发（`{}`），请求硬件编码器立即生成一帧 IDR 关键帧 |
+| `proj_state` | Agent -> Server | 投屏/授权状态回报（`{active, streaming, recording, recordingUid, width, height, screenWidth, screenHeight, fps, bitrate, fallback, reason, message}`）；授权被拒/超时上报 `fallback:"webp"` 引导前端自动降级 |
+| `record_status` | Agent -> Server | 手机端原生后台录屏状态同步（`{recordingUid, status:"recording"|"uploading"|"ready"|"failed", durationSec, targetDurationSec, fileSize, width, height, bitrateKbps, error}`） |
+
+**远程命令（`commandType`）扩展 — 手机后台原生录屏**：
+
+| `commandType` | `payload` 字段 | 说明 |
+| :--- | :--- | :--- |
+| `start_screen_record` | `{recordingUid, durationSec, maxWidth, maxFps, bitrate, autoConfirm}` | 启动手机端原生硬件 H.264 + `MediaMuxer` 后台 MP4 录屏（`durationSec` 范围 `5..300` 秒，`bitrate` 单位 bps）；录制完成后自动走系统默认网络（WiFi 优先）上传并清理临时文件 |
+| `stop_screen_record` | `{recordingUid}` | 提前终止正在进行的后台录屏，立即安全封装 MP4 并回传服务端 |
+
+### 4.4 `0x04` — `MEDIA_PROJECTION`（免 ADB 原生高清 H.264 视频流，Agent -> Server）
+
+当设备收到 `proj_session_start` 并完成 `MediaProjection` 授权后，Agent 主动打开一条 Smux 奇数流，首字节写入 `0x04`，随后连续发送长度前缀帧包：
+
+```text
++------+------------+--------------------+------------------------+--------------------+
+| 0x04 | flags (1B) | ptsUs (int64 BE)   | payloadLen (uint32 BE) | payload (N bytes)  |
++------+------------+--------------------+------------------------+--------------------+
+  流首B  ◄──────────── 循环每帧 13 字节帧头 + payload（单帧上限 4 MiB）──────────────►
+```
+
+- **`flags` 枚举定义**：
+  - `0x00`（`ProjFlagDelta`）：H.264 Annex-B 增量 P 帧；客户端发送前检查 Smux 发送窗口，弱网拥塞时主动丢弃 P 帧并在恢复后请求 IDR 关键帧，杜绝延迟堆积与 OOM；
+  - `0x01`（`ProjFlagConfig`）：H.264 Annex-B 编解码器配置帧（`SPS + PPS`，对应 `MediaCodec.BUFFER_FLAG_CODEC_CONFIG`）；服务端自动缓存最新配置帧供后加入观察者秒开；
+  - `0x02`（`ProjFlagIDR`）：H.264 Annex-B IDR 关键帧（对应 `MediaCodec.BUFFER_FLAG_KEY_FRAME`）；
+  - `0x03`（`ProjFlagMeta`）：UTF-8 JSON 元数据帧（`{"width":720,"height":1600,"screenWidth":1080,"screenHeight":2400,"fps":30,"bitrate":2000000}`），服务端自动缓存并在新观察者加入时最先补发，用于前端坐标精确映射与 UI 控件树叠层对齐。
+- **单帧大小上限**：`4 MiB`（`4194304` 字节），超过上限服务端立即关闭异常视频流以防内存滥用。
+- **流隔离特性**：隧道闪断仅停止实时 `0x04` 推流，不影响同一硬件编码器正在进行的本地后台 `.mp4` 录制。
 
 ---
 
@@ -341,7 +373,46 @@ curl -x "http://bizuser__dev-SJ-2026-0001:secret123@proxy.example.com:1080" http
 | 通道 | WebSocket 端点 | 认证与权限 | 传输内容 |
 | :--- | :--- | :--- | :--- |
 | **远程 WebADB / Scrcpy** | `wss://<host>/api/v1/devices/:id/webadb/ws?token=<jwt>&port=5555` | JWT + `device:webadb:remote` + 分组数据范围 | 原始二进制 ADB 帧，直通手机 `LOCAL_ADB` 流，浏览器 `@yume-chan/adb` 直接完成密钥握手、60fps Scrcpy 投屏与 Shell |
-| **无障碍远程桌面** | `wss://<host>/api/v1/devices/:id/accessibility/ws?token=<jwt>` | JWT + `device:accessibility:control` + 分组数据范围 | JSON 控制消息与 WebP 画面帧；首名管理员进入时自动触发 `acc_session_start`，全部退出时立即发送 `acc_session_stop` 恢复 0 开销静默 |
+| **无障碍 / 高清投屏远程桌面** | `wss://<host>/api/v1/devices/:id/accessibility/ws?token=<jwt>&mode=webp|h264&maxWidth=720&maxFps=30&bitrate=2000000&autoConfirm=true` | JWT + `device:accessibility:control` + 分组数据范围 | 双引擎复用同一 WebSocket：文本 JSON 承载触控/控件树/`acc_frame`/`proj_state`/`record_status` 及动态模式切换（`proj_session_start/stop`、`acc_session_start/stop`）；二进制帧以首字节区分 H.264 视频包与原始 WebP 帧。WebP 与 H.264 订阅计数完全独立，互不干扰 |
+
+### 6.1 浏览器 WebSocket H.264 二进制封包格式（魔数 `0x48`）
+
+服务端在收到 Agent `0x04 MEDIA_PROJECTION` 帧后，向所有订阅 `h264` 模式的浏览器观察者广播 WebSocket `BinaryMessage`：
+
+```text
++-------------+------------+--------------------+--------------------+
+| 0x48 ('H')  | flags (1B) | ptsUs (int64 BE)   | payload (N bytes)  |
++-------------+------------+--------------------+--------------------+
+      1B           1B              8B                  N bytes
+```
+
+- 首字节为 `0x48`（ASCII `'H'`）时按 H.264 MediaProjection 协议解析（`flags` 含义与 Smux `0x04` 一致：`0x03` 元数据 JSON、`0x01` SPS/PPS、`0x02` IDR、`0x00` Delta）；否则按既有原始 WebP 图片帧解析。
+- 新加入的 `h264` 观察者在收到实时帧之前，服务端保证严格按序补发缓存的最新 `0x03` 元数据帧与 `0x01` SPS/PPS 帧，并向手机下发 `proj_request_idr` 触发秒出首帧。
+- 若手机端因权限拒绝或超时上报 `proj_state`（含 `fallback: "webp"`），服务端原样透传给观察者且**不强制断开 WebSocket**，浏览器可立即平滑切回 WebP 截屏引擎。
+
+### 6.2 手机端原生后台录屏与归档 REST 接口
+
+**Agent 侧接口**（均校验 `X-Device-UUID` + `X-Device-Secret`）：
+
+| 方法与路径 | 说明 |
+| :--- | :--- |
+| `POST /api/v1/agent/recordings/upload` | `multipart/form-data`（上限 `60 MiB`），字段：`file`（MP4 二进制）、`recordingUid`、`durationSec`、`width`、`height`、`bitrateKbps`、`sha256`（可选）。服务端校验 ISO BMFF `ftyp` 文件头与可选 SHA-256 后原子落盘至 `{DataDir}/recordings/`，更新任务为 `ready` 并广播 `record_status`；若启用云存储自动上传则后台异步同步至 `<keyPrefix>/recordings/<deviceId>/<fileName>` |
+| `POST /api/v1/agent/recordings/status` | JSON 回报录屏进度或失败原因（`{recordingUid, status, durationSec, targetDurationSec, fileSize, width, height, bitrateKbps, error}`），与隧道 `0x03 record_status` 复用同一状态机 |
+
+**管理后台接口**（JWT + RBAC 权限码 + `DataScope` 分组行级隔离）：
+
+| 方法与路径 | 所需权限 | 说明 |
+| :--- | :--- | :--- |
+| `GET /api/v1/devices/:id/recordings` | `device:list` | 按 `id DESC` 倒序分页查询设备录屏档案（自动收割超时僵尸任务），返回 `{list, total, page, pageSize, activeRecording}` |
+| `POST /api/v1/devices/:id/recordings/start` | `device:accessibility:control` 或 `device:command` | 下发 `start_screen_record`（参数 `durationSec`: `5..300` 默认 `60`、`maxWidth`: `360..1080` 默认 `720`、`maxFps`: `15..30` 默认 `24`、`bitrateKbps`: `500..6000` 默认 `2000`、`autoConfirm`: 默认读取热配置 `projection.autoConfirm`、`triggerSource`）；防单机并发双录（冲突返回 `409`） |
+| `POST /api/v1/devices/:id/recordings/stop` | `device:accessibility:control` 或 `device:command` | 下发 `stop_screen_record`（可选 `recordingUid`）提前封装并回传 |
+| `GET /api/v1/devices/:id/recordings/:recId/stream` | `device:list` | 支持 Header JWT 或 `?token=<jwt>`；已同步 OSS/R2 且未传 `?source=local` 时 `302` 跳转云链接；本地文件经路径穿越防护与 `http.ServeContent` 原生支持 HTTP `Range`（`206 Partial Content`）拖动播放，`?download=1` 返回附件下载 |
+| `POST /api/v1/devices/:id/recordings/:recId/sync-cloud` | `device:command` 或 `ota:push` | 手动同步录屏 MP4 至已配置的 OSS/R2/COS/S3 存储桶 |
+| `DELETE /api/v1/devices/:id/recordings/:recId` | `device:delete` 或 `device:command` | 删除数据库记录、本地磁盘 `.mp4` 文件及（若开启远端删除）云存储对象 |
+
+**自动清理与热配置基线**：
+- 服务端默认保留最近 `7` 天录屏归档（`retention.recordingDays` / `PM_RETENTION_RECORDING_DAYS`），定时清理与单机/全局手动清理均严格执行**先删磁盘 `.mp4` 文件再删数据库记录**，避免磁盘孤儿文件堆积。
+- 全局远程热配置新增 `projection.autoConfirm`（`bool`，默认 `"true"`），控制发起投屏或后台录屏 15 秒受控窗口期内是否允许无障碍自动放行系统授权弹窗。
 
 ---
 

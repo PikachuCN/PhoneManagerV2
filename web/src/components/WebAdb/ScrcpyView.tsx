@@ -8,6 +8,7 @@ import {
   SettingOutlined,
   SoundOutlined,
   StopOutlined,
+  VideoCameraOutlined,
 } from '@ant-design/icons';
 import type { Adb } from '@yume-chan/adb';
 import {
@@ -27,7 +28,9 @@ import {
   message,
 } from 'antd';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { formatRecordDuration, useCanvasRecorder } from '@/hooks/useCanvasRecorder';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { formatBytes } from '@/utils/format';
 import {
   KeyCode,
   MotionAction,
@@ -38,13 +41,21 @@ import {
 interface Props {
   adb: Adb;
   autoStart?: boolean;
+  deviceName?: string;
 }
 
-const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
+const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => {
   const { isNarrowScreen } = useResponsiveLayout();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const handleRef = useRef<ScrcpyClientHandle | null>(null);
   const mouseDownRef = useRef(false);
+
+  const recorder = useCanvasRecorder(
+    canvasRef,
+    deviceName ? `${deviceName}_scrcpy` : 'scrcpy',
+  );
+  const stopRecorderRef = useRef(recorder.stop);
+  stopRecorderRef.current = recorder.stop;
 
   const [running, setRunning] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -62,6 +73,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
   const [bitrateMbps, setBitrateMbps] = useState(4);
 
   const stop = useCallback(async () => {
+    stopRecorderRef.current();
     const h = handleRef.current;
     handleRef.current = null;
     if (h) {
@@ -324,7 +336,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
             </span>
           </Space>
           {running && (
-            <Space size={4} wrap>
+            <Space size={6} wrap>
               <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
                 {deviceSize.w}×{deviceSize.h}
               </Tag>
@@ -335,6 +347,50 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false }) => {
                 <Tag color="purple" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
                   {decoderName}
                 </Tag>
+              )}
+              {recorder.recording ? (
+                <Tooltip
+                  title={`正在录制本地画布（${formatBytes(recorder.bytesRecorded)} · .${recorder.fileExt}），点击停止并自动下载`}
+                >
+                  <Button
+                    size="small"
+                    type="primary"
+                    danger
+                    icon={<StopOutlined />}
+                    onClick={() => recorder.stop()}
+                    style={{
+                      height: 22,
+                      paddingInline: 8,
+                      fontSize: 11,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
+                  >
+                    <span className="pm-rec-dot" style={{ width: 6, height: 6, background: '#fff' }} />
+                    <span>
+                      停止保存 {formatRecordDuration(recorder.durationSec)}
+                    </span>
+                  </Button>
+                </Tooltip>
+              ) : (
+                <Tooltip
+                  title={
+                    recorder.supported
+                      ? `在浏览器端即看即录当前画面直存本地电脑（.${recorder.fileExt}），零服务端磁盘占用`
+                      : '当前浏览器不支持 MediaRecorder 画布录屏'
+                  }
+                >
+                  <Button
+                    size="small"
+                    icon={<VideoCameraOutlined />}
+                    disabled={!recorder.supported}
+                    onClick={() => recorder.start()}
+                    style={{ height: 22, paddingInline: 8, fontSize: 11 }}
+                  >
+                    本地录屏
+                  </Button>
+                </Tooltip>
               )}
             </Space>
           )}

@@ -299,6 +299,31 @@ class TunnelClient(
         }
     }
 
+    /**
+     * Opens a new client-initiated odd Smux v2 stream and writes the 1-byte `0x04`
+     * (`STREAM_TYPE_MEDIA_PROJECTION`) header for live H.264 Annex-B streaming.
+     *
+     * Returns `null` if the tunnel is not connected or the stream header write fails.
+     */
+    fun openMediaProjectionStream(listener: SmuxSession.StreamListener? = null): SmuxStream? {
+        val sess = activeSession ?: return null
+        if (!isConnected() || sess.isClosed()) return null
+        var stream: SmuxStream? = null
+        return try {
+            stream = sess.openStream(listener)
+            stream.writeBlocking(byteArrayOf(NioProxyEngine.STREAM_TYPE_MEDIA_PROJECTION), 0, 1, timeoutMs = 5_000L)
+            RingLogBuffer.i("Tunnel", "Opened MEDIA_PROJECTION (0x04) stream sid=${stream.id}")
+            stream
+        } catch (e: Exception) {
+            RingLogBuffer.w("Tunnel", "openMediaProjectionStream failed: ${e.message}")
+            try {
+                stream?.close()
+            } catch (_: Exception) {
+            }
+            null
+        }
+    }
+
     private fun isCellularFailoverEnabled(): Boolean {
         return try {
             AgentConfig.isTunnelCellularFailoverEnabled(context)

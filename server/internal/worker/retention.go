@@ -3,6 +3,8 @@ package worker
 import (
 	"context"
 	"log"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/phonemanager/phonemanager-server/internal/config"
@@ -21,9 +23,38 @@ type PurgeStats struct {
 	AlertHistories  int64 `json:"alertHistories"`
 	AuditLogs       int64 `json:"auditLogs"`
 	OpenApiLogs     int64 `json:"openApiLogs"`
+	Recordings      int64 `json:"recordings"`
 }
 
-// PurgeDeviceData deletes historical telemetry/logs for one device older than retentionDays (0 = all history).
+// deleteRecordingsWithFiles removes local .mp4 files on disk first and then deletes matching DeviceRecording rows.
+func deleteRecordingsWithFiles(db *gorm.DB, query *gorm.DB) int64 {
+	var totalDeleted int64
+	for {
+		var batch []model.DeviceRecording
+		if err := query.Session(&gorm.Session{}).
+			Select("id", "file_path").
+			Order("id ASC").
+			Limit(200).
+			Find(&batch).Error; err != nil || len(batch) == 0 {
+			break
+		}
+		ids := make([]uint, 0, len(batch))
+		for _, rec := range batch {
+			if p := strings.TrimSpace(rec.FilePath); p != "" {
+				_ = os.Remove(p)
+			}
+			ids = append(ids, rec.ID)
+		}
+		res := db.Where("id IN ?", ids).Delete(&model.DeviceRecording{})
+		totalDeleted += res.RowsAffected
+		if res.RowsAffected == 0 || len(batch) < 200 {
+			break
+		}
+	}
+	return totalDeleted
+}
+
+// PurgeDeviceData deletes historical telemetry/logs/recordings for one device older than retentionDays (0 = all history).
 func PurgeDeviceData(db *gorm.DB, deviceID uint, retentionDays int) (*PurgeStats, error) {
 	stats := &PurgeStats{}
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
@@ -33,6 +64,7 @@ func PurgeDeviceData(db *gorm.DB, deviceID uint, retentionDays int) (*PurgeStats
 	qAppEv := db.Where("device_id = ?", deviceID)
 	qProxy := db.Where("device_id = ?", deviceID)
 	qAlert := db.Where("device_id = ?", deviceID)
+	qRec := db.Model(&model.DeviceRecording{}).Where("device_id = ?", deviceID)
 
 	if retentionDays > 0 {
 		qSnap = qSnap.Where("report_time < ?", cutoff)
@@ -40,6 +72,7 @@ func PurgeDeviceData(db *gorm.DB, deviceID uint, retentionDays int) (*PurgeStats
 		qAppEv = qAppEv.Where("event_time < ?", cutoff)
 		qProxy = qProxy.Where("created_at < ?", cutoff)
 		qAlert = qAlert.Where("created_at < ?", cutoff)
+		qRec = qRec.Where("created_at < ?", cutoff)
 	}
 
 	stats.StatusSnapshots = qSnap.Delete(&model.DeviceStatusSnapshot{}).RowsAffected
@@ -47,10 +80,11 @@ func PurgeDeviceData(db *gorm.DB, deviceID uint, retentionDays int) (*PurgeStats
 	stats.AppEvents = qAppEv.Delete(&model.DeviceAppEvent{}).RowsAffected
 	stats.ProxyLogs = qProxy.Delete(&model.ProxyAccessLog{}).RowsAffected
 	stats.AlertHistories = qAlert.Delete(&model.AlertHistory{}).RowsAffected
+	stats.Recordings = deleteRecordingsWithFiles(db, qRec)
 	return stats, nil
 }
 
-// PurgeGlobalData deletes historical rows older than retentionDays across all log/time-series tables.
+// PurgeGlobalData deletes historical rows older than retentionDays across all log/time-series/recording tables.
 func PurgeGlobalData(db *gorm.DB, retentionDays int) (*PurgeStats, error) {
 	stats := &PurgeStats{}
 	cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
@@ -63,6 +97,7 @@ func PurgeGlobalData(db *gorm.DB, retentionDays int) (*PurgeStats, error) {
 		stats.AlertHistories = db.Where("created_at < ?", cutoff).Delete(&model.AlertHistory{}).RowsAffected
 		stats.AuditLogs = db.Where("created_at < ?", cutoff).Delete(&model.SysAuditLog{}).RowsAffected
 		stats.OpenApiLogs = db.Where("created_at < ?", cutoff).Delete(&model.OpenApiLog{}).RowsAffected
+		stats.Recordings = deleteRecordingsWithFiles(db, db.Model(&model.DeviceRecording{}).Where("created_at < ?", cutoff))
 	} else {
 		stats.StatusSnapshots = db.Where("1 = 1").Delete(&model.DeviceStatusSnapshot{}).RowsAffected
 		stats.DeviceLogs = db.Where("1 = 1").Delete(&model.DeviceLog{}).RowsAffected
@@ -71,6 +106,7 @@ func PurgeGlobalData(db *gorm.DB, retentionDays int) (*PurgeStats, error) {
 		stats.AlertHistories = db.Where("1 = 1").Delete(&model.AlertHistory{}).RowsAffected
 		stats.AuditLogs = db.Where("1 = 1").Delete(&model.SysAuditLog{}).RowsAffected
 		stats.OpenApiLogs = db.Where("1 = 1").Delete(&model.OpenApiLog{}).RowsAffected
+		stats.Recordings = deleteRecordingsWithFiles(db, db.Model(&model.DeviceRecording{}).Where("1 = 1"))
 	}
 	return stats, nil
 }
@@ -92,6 +128,9 @@ func RunRetentionCleanup(db *gorm.DB, cfg config.RetentionConfig) {
 	}
 	if cfg.AuditLogDays > 0 {
 		db.Where("created_at < ?", now.AddDate(0, 0, -cfg.AuditLogDays)).Delete(&model.SysAuditLog{})
+	}
+	if cfg.RecordingDays > 0 {
+		deleteRecordingsWithFiles(db, db.Model(&model.DeviceRecording{}).Where("created_at < ?", now.AddDate(0, 0, -cfg.RecordingDays)))
 	}
 }
 

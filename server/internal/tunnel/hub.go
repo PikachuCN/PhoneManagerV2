@@ -32,13 +32,15 @@ type Hub struct {
 	tlsClose sync.Once
 
 	// Lifecycle and Control RPC callbacks wired by the application layer
-	OnConnect    func(sess *AgentSession)
-	OnDisconnect func(sess *AgentSession)
-	OnHeartbeat  func(sess *AgentSession, payload json.RawMessage) (any, error)
-	OnCommandAck func(sess *AgentSession, payload json.RawMessage)
-	OnLogs       func(sess *AgentSession, payload json.RawMessage)
-	OnAccMessage func(sess *AgentSession, msg *ControlMessage)
-	OnSnapshot   func(sess *AgentSession, payload json.RawMessage)
+	OnConnect          func(sess *AgentSession)
+	OnDisconnect       func(sess *AgentSession)
+	OnHeartbeat        func(sess *AgentSession, payload json.RawMessage) (any, error)
+	OnCommandAck       func(sess *AgentSession, payload json.RawMessage)
+	OnLogs             func(sess *AgentSession, payload json.RawMessage)
+	OnAccMessage       func(sess *AgentSession, msg *ControlMessage)
+	OnSnapshot         func(sess *AgentSession, payload json.RawMessage)
+	OnProjectionStream func(sess *AgentSession, stream *smux.Stream)
+	OnRecordStatus     func(sess *AgentSession, payload json.RawMessage)
 }
 
 func NewHub() *Hub {

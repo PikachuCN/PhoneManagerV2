@@ -159,7 +159,8 @@ export async function runUsbProvisionWorkflow(
     await execAdbShell(adb, `dumpsys deviceidle whitelist +${AGENT_PACKAGE}`);
     await execAdbShell(adb, `appops set ${AGENT_PACKAGE} RUN_IN_BACKGROUND allow`);
     await execAdbShell(adb, `appops set ${AGENT_PACKAGE} RUN_ANY_IN_BACKGROUND allow`);
-    onLog({ step: '预授权限与省电白名单', status: 'success', detail: '运行时权限与 Doze 白名单配置完成' });
+    await execAdbShell(adb, `appops set ${AGENT_PACKAGE} PROJECT_MEDIA allow`);
+    onLog({ step: '预授权限与省电白名单', status: 'success', detail: '运行时权限、Doze 白名单与免弹窗投屏授权配置完成' });
   }
 
   if (options.enableAccessibility) {

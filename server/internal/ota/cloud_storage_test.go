@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -387,5 +388,77 @@ func TestCloudStorageVirtualHostedStylePresignURL(t *testing.T) {
 	}
 	if parsed.Query().Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" || parsed.Query().Get("X-Amz-Signature") == "" {
 		t.Fatalf("missing SigV4 query params: %s", u)
+	}
+}
+
+func TestUploadMediaFileToCloudSigV4Lifecycle(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(config.DatabaseConfig{Driver: "sqlite", DSN: filepath.Join(dir, "media_s3.db")})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer st.Close()
+	_ = st.Seed()
+
+	mock, s3Srv := newMockS3Server(t, "AKIA_MEDIA", "SECRET_MEDIA_999", "auto")
+	defer s3Srv.Close()
+
+	svc := ota.NewService(st.DB, nil, filepath.Join(dir, "apks"))
+	svc.SetDataDir(dir)
+	_, err = svc.SaveStorageConfig(ota.OtaStorageConfig{
+		Enabled:                     true,
+		Provider:                    "r2",
+		Endpoint:                    s3Srv.URL,
+		Region:                      "auto",
+		Bucket:                      "pm-media-bucket",
+		AccessKeyID:                 "AKIA_MEDIA",
+		SecretAccessKey:             "SECRET_MEDIA_999",
+		KeyPrefix:                   "pm/assets",
+		ForcePathStyle:              true,
+		AccessMode:                  "presigned",
+		PresignExpireSeconds:        900,
+		AutoUploadOnImport:          true,
+		DeleteRemoteOnReleaseDelete: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveStorageConfig failed: %v", err)
+	}
+
+	mp4Data := []byte{0x00, 0x00, 0x00, 0x14, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0, 'm', 'p', '4', '1', 1, 2, 3, 4}
+	localPath := filepath.Join(dir, "sample.mp4")
+	if err := os.WriteFile(localPath, mp4Data, 0o644); err != nil {
+		t.Fatalf("write local mp4: %v", err)
+	}
+
+	objKey, err := svc.UploadMediaFileToCloud(context.Background(), localPath, "recordings/42", "dev42-rec1.mp4", "", "video/mp4")
+	if err != nil {
+		t.Fatalf("UploadMediaFileToCloud failed: %v", err)
+	}
+	if objKey != "pm/assets/recordings/42/dev42-rec1.mp4" {
+		t.Fatalf("unexpected media objectKey: %q", objKey)
+	}
+
+	signedURL := svc.ResolveCloudObjectURL(objKey)
+	if !strings.Contains(signedURL, "X-Amz-Signature=") {
+		t.Fatalf("expected presigned URL, got %q", signedURL)
+	}
+	resp, err := http.Get(signedURL)
+	if err != nil {
+		t.Fatalf("GET presigned media failed: %v", err)
+	}
+	gotBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(gotBytes, mp4Data) {
+		t.Fatalf("presigned media GET mismatch: status=%d len=%d", resp.StatusCode, len(gotBytes))
+	}
+
+	if err := svc.DeleteCloudObject(context.Background(), objKey); err != nil {
+		t.Fatalf("DeleteCloudObject failed: %v", err)
+	}
+	mock.mu.Lock()
+	left := len(mock.objects)
+	mock.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("expected 0 remaining objects after DeleteCloudObject, got %d", left)
 	}
 }

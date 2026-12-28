@@ -175,6 +175,7 @@ func AllModels() []any {
 		&model.OpenApiLog{},
 		&model.McmsSyncLog{},
 		&model.DeviceCommand{},
+		&model.DeviceRecording{},
 	}
 }
 
