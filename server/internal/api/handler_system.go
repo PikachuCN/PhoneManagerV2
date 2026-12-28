@@ -19,15 +19,20 @@ import (
 // ======================== Dashboard & System ========================
 
 func (s *Server) handleSystemVersion(c *gin.Context) {
+	brand := s.bootstrapSiteView()
 	OK(c, gin.H{
-		"name":          "PhoneManager v2",
-		"version":       s.buildInfo.Version,
-		"commit":        s.buildInfo.Commit,
-		"buildTime":     s.buildInfo.BuildTime,
-		"goVersion":     runtime.Version(),
-		"dbDriver":      s.store.Driver,
-		"uptimeSec":     int64(time.Since(s.startedAt).Seconds()),
-		"setupRequired": false,
+		"name":                 "PhoneManager v2",
+		"version":              s.buildInfo.Version,
+		"commit":               s.buildInfo.Commit,
+		"buildTime":            s.buildInfo.BuildTime,
+		"goVersion":            runtime.Version(),
+		"dbDriver":             s.store.Driver,
+		"uptimeSec":            int64(time.Since(s.startedAt).Seconds()),
+		"setupRequired":        false,
+		"siteName":             brand.SiteName,
+		"siteSubtitle":         brand.SiteSubtitle,
+		"siteFooter":           brand.SiteFooter,
+		"loginShowApkDownload": brand.LoginShowApkDownload,
 	})
 }
 

@@ -198,15 +198,16 @@ type HeartbeatAckPayload struct {
 
 // HeartbeatProcessor handles incoming Agent heartbeats, logs, command acks, and app list diffs.
 type HeartbeatProcessor struct {
-	db          *gorm.DB
-	otaSvc      *ota.Service
-	cfgCache    *RemoteConfigCache
-	quotaGuard  *TrafficQuotaGuard
-	seqGuard    *HeartbeatSeqGuard
-	geocoder    *Geocoder
-	ipIntel     *IPIntelService
-	geo         *netiputil.GeoResolver
-	externalURL string
+	db            *gorm.DB
+	otaSvc        *ota.Service
+	cfgCache      *RemoteConfigCache
+	quotaGuard    *TrafficQuotaGuard
+	seqGuard      *HeartbeatSeqGuard
+	geocoder      *Geocoder
+	ipIntel       *IPIntelService
+	geo           *netiputil.GeoResolver
+	externalURLMu sync.RWMutex
+	externalURL   string
 }
 
 func NewHeartbeatProcessor(db *gorm.DB, otaSvc *ota.Service, cfgCache *RemoteConfigCache, geocoder *Geocoder, ipIntel *IPIntelService, externalURL string) *HeartbeatProcessor {
@@ -218,8 +219,21 @@ func NewHeartbeatProcessor(db *gorm.DB, otaSvc *ota.Service, cfgCache *RemoteCon
 		seqGuard:    NewHeartbeatSeqGuard(),
 		geocoder:    geocoder,
 		ipIntel:     ipIntel,
-		externalURL: externalURL,
+		externalURL: strings.TrimRight(strings.TrimSpace(externalURL), "/"),
 	}
+}
+
+// SetExternalURL safely updates the server external URL used when dispatching background OTA commands.
+func (p *HeartbeatProcessor) SetExternalURL(u string) {
+	p.externalURLMu.Lock()
+	p.externalURL = strings.TrimRight(strings.TrimSpace(u), "/")
+	p.externalURLMu.Unlock()
+}
+
+func (p *HeartbeatProcessor) getExternalURL() string {
+	p.externalURLMu.RLock()
+	defer p.externalURLMu.RUnlock()
+	return p.externalURL
 }
 
 // SetQuotaGuard attaches a shared TrafficQuotaGuard instance.
@@ -392,7 +406,7 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 		if !justFailed {
 			var latestDev model.Device
 			if err := p.db.First(&latestDev, dev.ID).Error; err == nil {
-				p.otaSvc.EnsureAutoUpgradeForDevice(&latestDev, p.externalURL)
+				p.otaSvc.EnsureAutoUpgradeForDevice(&latestDev, p.getExternalURL())
 			}
 		}
 	}
@@ -430,7 +444,7 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 		}).Error
 	}
 	if p.otaSvc != nil {
-		pendingCmds = append(pendingCmds, p.otaSvc.PendingCommandsForDevice(dev.ID, p.externalURL)...)
+		pendingCmds = append(pendingCmds, p.otaSvc.PendingCommandsForDevice(dev.ID, p.getExternalURL())...)
 	}
 
 	// Reload latest device snapshot so profile reflects updated geo/phoneNumber/etc.

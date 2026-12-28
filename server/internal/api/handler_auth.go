@@ -51,14 +51,19 @@ func (s *Server) handleBootstrapStatus(c *gin.Context) {
 		latestVer = rel.VersionName
 	}
 
+	brand := s.bootstrapSiteView()
 	OK(c, gin.H{
 		"initialized":          true,
 		"setupRequired":        false,
 		"setupTokenRequired":   false,
-		"passkeyEnabled":       s.passkeys != nil,
+		"passkeyEnabled":       s.getPasskeys() != nil,
 		"hasAgentApk":          hasApk,
 		"latestApkVersion":     latestVer,
 		"latestApkDownloadUrl": "/api/v1/agent/download-latest",
+		"siteName":             brand.SiteName,
+		"siteSubtitle":         brand.SiteSubtitle,
+		"siteFooter":           brand.SiteFooter,
+		"loginShowApkDownload": brand.LoginShowApkDownload,
 	})
 }
 
@@ -169,12 +174,13 @@ func (s *Server) handleDeleteMyPasskey(c *gin.Context) {
 }
 
 func (s *Server) handlePasskeyRegisterBegin(c *gin.Context) {
-	if s.passkeys == nil {
+	passkeys := s.getPasskeys()
+	if passkeys == nil {
 		ServerError(c, "WebAuthn 未启用")
 		return
 	}
 	ua := getUserAccess(c)
-	sessionID, options, err := s.passkeys.BeginRegistration(ua.User.ID)
+	sessionID, options, err := passkeys.BeginRegistration(ua.User.ID)
 	if err != nil {
 		ServerError(c, "初始化 Passkey 注册失败: "+err.Error())
 		return
@@ -186,7 +192,8 @@ func (s *Server) handlePasskeyRegisterBegin(c *gin.Context) {
 }
 
 func (s *Server) handlePasskeyRegisterFinish(c *gin.Context) {
-	if s.passkeys == nil {
+	passkeys := s.getPasskeys()
+	if passkeys == nil {
 		ServerError(c, "WebAuthn 未启用")
 		return
 	}
@@ -201,7 +208,7 @@ func (s *Server) handlePasskeyRegisterFinish(c *gin.Context) {
 		return
 	}
 
-	pk, err := s.passkeys.FinishRegistration(ua.User.ID, sessionID, name, c.Request)
+	pk, err := passkeys.FinishRegistration(ua.User.ID, sessionID, name, c.Request)
 	if err != nil {
 		BadRequest(c, "完成 Passkey 注册失败: "+err.Error())
 		return
@@ -210,7 +217,8 @@ func (s *Server) handlePasskeyRegisterFinish(c *gin.Context) {
 }
 
 func (s *Server) handlePasskeyLoginBegin(c *gin.Context) {
-	if s.passkeys == nil {
+	passkeys := s.getPasskeys()
+	if passkeys == nil {
 		ServerError(c, "WebAuthn 未启用")
 		return
 	}
@@ -218,7 +226,7 @@ func (s *Server) handlePasskeyLoginBegin(c *gin.Context) {
 		Username string `json:"username"`
 	}
 	_ = c.ShouldBindJSON(&req)
-	sessionID, options, err := s.passkeys.BeginLogin(strings.TrimSpace(req.Username))
+	sessionID, options, err := passkeys.BeginLogin(strings.TrimSpace(req.Username))
 	if err != nil {
 		BadRequest(c, "初始化 Passkey 登录失败: "+err.Error())
 		return
@@ -230,7 +238,8 @@ func (s *Server) handlePasskeyLoginBegin(c *gin.Context) {
 }
 
 func (s *Server) handlePasskeyLoginFinish(c *gin.Context) {
-	if s.passkeys == nil {
+	passkeys := s.getPasskeys()
+	if passkeys == nil {
 		ServerError(c, "WebAuthn 未启用")
 		return
 	}
@@ -242,7 +251,7 @@ func (s *Server) handlePasskeyLoginFinish(c *gin.Context) {
 		BadRequest(c, "缺少 sessionId")
 		return
 	}
-	user, err := s.passkeys.FinishLogin(sessionID, c.Request)
+	user, err := passkeys.FinishLogin(sessionID, c.Request)
 	if err != nil {
 		Unauthorized(c, fmt.Sprintf("Passkey 验证失败: %v", err))
 		return

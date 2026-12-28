@@ -36,6 +36,28 @@ type ConfigMeta struct {
 	DBFromConfigFile     bool
 	ExternalURLFromEnv   bool
 	ExternalURLFromFile  bool
+	FieldSources         map[string]string // e.g. "site.externalUrl" -> "default" | "config.yaml" | "setup.yaml" | "env:PM_..."
+}
+
+// SetFieldSource records the startup provenance of a tracked configuration field.
+func (m *ConfigMeta) SetFieldSource(key, source string) {
+	if m == nil || key == "" || source == "" {
+		return
+	}
+	if m.FieldSources == nil {
+		m.FieldSources = make(map[string]string)
+	}
+	m.FieldSources[key] = source
+}
+
+// FieldSource returns the recorded startup provenance of key, or "default".
+func (m *ConfigMeta) FieldSource(key string) string {
+	if m != nil && m.FieldSources != nil {
+		if src, ok := m.FieldSources[key]; ok && src != "" {
+			return src
+		}
+	}
+	return "default"
 }
 
 // PersistedSetup represents the initialization state persisted to {DataDir}/setup.yaml.
@@ -66,9 +88,10 @@ type PersistedAuth struct {
 }
 
 type PersistedSocks5 struct {
-	Enabled     *bool  `yaml:"enabled,omitempty"`
-	UnifiedAddr string `yaml:"unifiedAddr,omitempty"`
-	PublicHost  string `yaml:"publicHost,omitempty"`
+	Enabled          *bool  `yaml:"enabled,omitempty"`
+	UnifiedAddr      string `yaml:"unifiedAddr,omitempty"`
+	PublicHost       string `yaml:"publicHost,omitempty"`
+	StickyTTLSeconds int    `yaml:"stickyTtlSeconds,omitempty"`
 }
 
 // SetupFilePath returns the canonical path to setup.yaml inside dataDir.
@@ -123,6 +146,9 @@ func SavePersistedSetup(dataDir string, ps *PersistedSetup) error {
 	copyPS.Auth.RPDisplayName = strings.TrimSpace(copyPS.Auth.RPDisplayName)
 	copyPS.Socks5.UnifiedAddr = strings.TrimSpace(copyPS.Socks5.UnifiedAddr)
 	copyPS.Socks5.PublicHost = strings.TrimSpace(copyPS.Socks5.PublicHost)
+	if copyPS.Socks5.StickyTTLSeconds < 0 {
+		copyPS.Socks5.StickyTTLSeconds = 0
+	}
 
 	body, err := yaml.Marshal(&copyPS)
 	if err != nil {
@@ -185,15 +211,19 @@ func ApplyPersistedSetup(cfg *Config, ps *PersistedSetup) {
 	}
 	if ext := strings.TrimRight(strings.TrimSpace(ps.Server.ExternalURL), "/"); ext != "" {
 		cfg.Server.ExternalURL = ext
+		cfg.Meta.SetFieldSource("site.externalUrl", "setup.yaml")
 	}
 	if rpID := strings.TrimSpace(ps.Auth.RPID); rpID != "" {
 		cfg.Auth.RPID = rpID
+		cfg.Meta.SetFieldSource("auth.rpId", "setup.yaml")
 	}
 	if rpOrigin := strings.TrimRight(strings.TrimSpace(ps.Auth.RPOrigin), "/"); rpOrigin != "" {
 		cfg.Auth.RPOrigin = rpOrigin
+		cfg.Meta.SetFieldSource("auth.rpOrigin", "setup.yaml")
 	}
 	if rpName := strings.TrimSpace(ps.Auth.RPDisplayName); rpName != "" {
 		cfg.Auth.RPDisplayName = rpName
+		cfg.Meta.SetFieldSource("auth.rpDisplayName", "setup.yaml")
 	}
 	if ps.Socks5.Enabled != nil {
 		cfg.Socks5.Enabled = *ps.Socks5.Enabled
@@ -203,6 +233,11 @@ func ApplyPersistedSetup(cfg *Config, ps *PersistedSetup) {
 	}
 	if host := strings.TrimSpace(ps.Socks5.PublicHost); host != "" {
 		cfg.Socks5.PublicHost = host
+		cfg.Meta.SetFieldSource("site.socks5PublicHost", "setup.yaml")
+	}
+	if ps.Socks5.StickyTTLSeconds > 0 {
+		cfg.Socks5.StickyTTLSeconds = ps.Socks5.StickyTTLSeconds
+		cfg.Meta.SetFieldSource("site.socks5StickyTtlSeconds", "setup.yaml")
 	}
 }
 

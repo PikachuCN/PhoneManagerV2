@@ -1,6 +1,6 @@
 # ==============================================================================
 # PhoneManager v2 服务端配置文件示例
-# 加载优先级：非空环境变量 PM_* > {dataDir}/setup.yaml（Web 向导持久化） > 本配置文件 > 内置默认值
+# 加载优先级：后台「系统管理 -> 系统设置」（system_settings） > 非空环境变量 PM_* > {dataDir}/setup.yaml（Web 向导持久化） > 本配置文件 > 内置默认值
 # 指定路径方式：./phonemanager -config /opt/phonemanager/config.yaml 或 PM_CONFIG=...
 #
 # 首次部署初始化：
@@ -69,11 +69,17 @@ github:
   apiBase: "https://api.github.com"
 
 amap:
-  # 可选：高德地图 Web 服务 Key（用于将设备 GPS 坐标逆地理编码为省市区街道地址）
+  # 以下高德地图密钥均支持在后台「系统管理 -> 系统设置 -> 地图与定位」中可视化免重启热配置与一键测速
+  # 可选：高德地图「Web 服务」Key（对应环境变量 PM_AMAP_KEY，用于将设备 GPS 坐标逆地理编码为省市区街道地址）
   key: ""
+  # 可选：高德地图「Web 端 (JS API 2.0)」Key（对应环境变量 PM_AMAP_WEB_JS_KEY，用于设备地图矢量底图渲染）
+  webJsKey: ""
+  # 可选：高德地图「Web 端 (JS API 2.0)」安全密钥（对应环境变量 PM_AMAP_SECURITY_JS_CODE）
+  # 安全密钥仅由服务端内置 /api/v1/amap/_AMapService 安全代理注入，绝不暴露至浏览器前端
+  securityJsCode: ""
 
 retention:
-  # 历史数据自动清理保留天数
+  # 历史数据自动清理保留天数（0 表示关闭该表自动清理；亦可在后台「系统管理 -> 系统设置 -> 数据保留策略」免重启热调整）
   statusHistoryDays: 30
   deviceLogDays: 14
   auditLogDays: 90
@@ -81,6 +87,10 @@ retention:
   proxyLogDays: 14
   # 手机端后台远程录屏 MP4 归档默认保留天数（对应环境变量 PM_RETENTION_RECORDING_DAYS，到期自动删文件并删记录，0 表示关闭自动清理）
   recordingDays: 7
+  # 告警历史保留天数（对应环境变量 PM_RETENTION_ALERT_HISTORY_DAYS）
+  alertHistoryDays: 90
+  # 设备应用安装/升级/卸载变更事件保留天数（对应环境变量 PM_RETENTION_APP_EVENT_DAYS）
+  appEventDays: 90
 
 setup:
   # 可选：首次部署 /setup 向导防抢注口令（对应环境变量 PM_SETUP_TOKEN；公网暴露端口部署时强烈建议设置）

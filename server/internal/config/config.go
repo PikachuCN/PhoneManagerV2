@@ -73,7 +73,9 @@ type GitHubConfig struct {
 }
 
 type AMapConfig struct {
-	Key string `yaml:"key"`
+	Key            string `yaml:"key"`            // Web 服务逆地理编码 REST Key (PM_AMAP_KEY)
+	WebJSKey       string `yaml:"webJsKey"`       // Web 端 JS API 2.0 Key (PM_AMAP_WEB_JS_KEY)
+	SecurityJSCode string `yaml:"securityJsCode"` // Web 端 JS API 2.0 安全密钥 (PM_AMAP_SECURITY_JS_CODE)
 }
 
 type RetentionConfig struct {
@@ -83,6 +85,31 @@ type RetentionConfig struct {
 	OpenApiLogDays    int `yaml:"openApiLogDays"`
 	ProxyLogDays      int `yaml:"proxyLogDays"`
 	RecordingDays     int `yaml:"recordingDays"`
+	AlertHistoryDays  int `yaml:"alertHistoryDays"`
+	AppEventDays      int `yaml:"appEventDays"`
+}
+
+func defaultFieldSources() map[string]string {
+	return map[string]string{
+		"site.externalUrl":            "default",
+		"site.socks5PublicHost":       "default",
+		"site.socks5StickyTtlSeconds": "default",
+		"map.amapWebJsKey":            "default",
+		"map.amapSecurityJsCode":      "default",
+		"map.amapRestKey":             "default",
+		"auth.jwtExpireHours":         "default",
+		"auth.rpId":                   "default",
+		"auth.rpOrigin":               "default",
+		"auth.rpDisplayName":          "default",
+		"retention.statusHistoryDays": "default",
+		"retention.deviceLogDays":     "default",
+		"retention.proxyLogDays":      "default",
+		"retention.auditLogDays":      "default",
+		"retention.openApiLogDays":    "default",
+		"retention.recordingDays":     "default",
+		"retention.alertHistoryDays":  "default",
+		"retention.appEventDays":      "default",
+	}
 }
 
 // Default returns a Config populated with sensible production defaults.
@@ -124,6 +151,11 @@ func Default() *Config {
 			OpenApiLogDays:    30,
 			ProxyLogDays:      14,
 			RecordingDays:     7,
+			AlertHistoryDays:  90,
+			AppEventDays:      90,
+		},
+		Meta: ConfigMeta{
+			FieldSources: defaultFieldSources(),
 		},
 	}
 }
@@ -163,10 +195,36 @@ func Load(configPath string) (*Config, error) {
 				Driver *string `yaml:"driver"`
 				DSN    *string `yaml:"dsn"`
 			} `yaml:"database"`
+			Auth struct {
+				TokenExpireHours *int    `yaml:"tokenExpireHours"`
+				RPID             *string `yaml:"rpId"`
+				RPOrigin         *string `yaml:"rpOrigin"`
+				RPDisplayName    *string `yaml:"rpDisplayName"`
+			} `yaml:"auth"`
+			Socks5 struct {
+				PublicHost       *string `yaml:"publicHost"`
+				StickyTTLSeconds *int    `yaml:"stickyTtlSeconds"`
+			} `yaml:"socks5"`
+			AMap struct {
+				Key            *string `yaml:"key"`
+				WebJSKey       *string `yaml:"webJsKey"`
+				SecurityJSCode *string `yaml:"securityJsCode"`
+			} `yaml:"amap"`
+			Retention struct {
+				StatusHistoryDays *int `yaml:"statusHistoryDays"`
+				DeviceLogDays     *int `yaml:"deviceLogDays"`
+				AuditLogDays      *int `yaml:"auditLogDays"`
+				OpenApiLogDays    *int `yaml:"openApiLogDays"`
+				ProxyLogDays      *int `yaml:"proxyLogDays"`
+				RecordingDays     *int `yaml:"recordingDays"`
+				AlertHistoryDays  *int `yaml:"alertHistoryDays"`
+				AppEventDays      *int `yaml:"appEventDays"`
+			} `yaml:"retention"`
 		}
 		if yaml.Unmarshal(raw, &probe) == nil {
 			if probe.Server.ExternalURL != nil && strings.TrimSpace(*probe.Server.ExternalURL) != "" {
 				fileExtURLExplicit = true
+				cfg.Meta.SetFieldSource("site.externalUrl", "config.yaml")
 			}
 			drv := ""
 			if probe.Database.Driver != nil {
@@ -178,6 +236,57 @@ func Load(configPath string) (*Config, error) {
 			}
 			if (drv != "" && drv != "sqlite" && drv != "sqlite3") || (dsn != "" && dsn != defaultSQLiteDSN) {
 				fileDBExplicit = true
+			}
+			if probe.Auth.TokenExpireHours != nil && *probe.Auth.TokenExpireHours > 0 {
+				cfg.Meta.SetFieldSource("auth.jwtExpireHours", "config.yaml")
+			}
+			if probe.Auth.RPID != nil && strings.TrimSpace(*probe.Auth.RPID) != "" {
+				cfg.Meta.SetFieldSource("auth.rpId", "config.yaml")
+			}
+			if probe.Auth.RPOrigin != nil && strings.TrimSpace(*probe.Auth.RPOrigin) != "" {
+				cfg.Meta.SetFieldSource("auth.rpOrigin", "config.yaml")
+			}
+			if probe.Auth.RPDisplayName != nil && strings.TrimSpace(*probe.Auth.RPDisplayName) != "" {
+				cfg.Meta.SetFieldSource("auth.rpDisplayName", "config.yaml")
+			}
+			if probe.Socks5.PublicHost != nil && strings.TrimSpace(*probe.Socks5.PublicHost) != "" {
+				cfg.Meta.SetFieldSource("site.socks5PublicHost", "config.yaml")
+			}
+			if probe.Socks5.StickyTTLSeconds != nil && *probe.Socks5.StickyTTLSeconds > 0 {
+				cfg.Meta.SetFieldSource("site.socks5StickyTtlSeconds", "config.yaml")
+			}
+			if probe.AMap.Key != nil && strings.TrimSpace(*probe.AMap.Key) != "" {
+				cfg.Meta.SetFieldSource("map.amapRestKey", "config.yaml")
+			}
+			if probe.AMap.WebJSKey != nil && strings.TrimSpace(*probe.AMap.WebJSKey) != "" {
+				cfg.Meta.SetFieldSource("map.amapWebJsKey", "config.yaml")
+			}
+			if probe.AMap.SecurityJSCode != nil && strings.TrimSpace(*probe.AMap.SecurityJSCode) != "" {
+				cfg.Meta.SetFieldSource("map.amapSecurityJsCode", "config.yaml")
+			}
+			if probe.Retention.StatusHistoryDays != nil && *probe.Retention.StatusHistoryDays >= 0 {
+				cfg.Meta.SetFieldSource("retention.statusHistoryDays", "config.yaml")
+			}
+			if probe.Retention.DeviceLogDays != nil && *probe.Retention.DeviceLogDays >= 0 {
+				cfg.Meta.SetFieldSource("retention.deviceLogDays", "config.yaml")
+			}
+			if probe.Retention.ProxyLogDays != nil && *probe.Retention.ProxyLogDays >= 0 {
+				cfg.Meta.SetFieldSource("retention.proxyLogDays", "config.yaml")
+			}
+			if probe.Retention.AuditLogDays != nil && *probe.Retention.AuditLogDays >= 0 {
+				cfg.Meta.SetFieldSource("retention.auditLogDays", "config.yaml")
+			}
+			if probe.Retention.OpenApiLogDays != nil && *probe.Retention.OpenApiLogDays >= 0 {
+				cfg.Meta.SetFieldSource("retention.openApiLogDays", "config.yaml")
+			}
+			if probe.Retention.RecordingDays != nil && *probe.Retention.RecordingDays >= 0 {
+				cfg.Meta.SetFieldSource("retention.recordingDays", "config.yaml")
+			}
+			if probe.Retention.AlertHistoryDays != nil && *probe.Retention.AlertHistoryDays >= 0 {
+				cfg.Meta.SetFieldSource("retention.alertHistoryDays", "config.yaml")
+			}
+			if probe.Retention.AppEventDays != nil && *probe.Retention.AppEventDays >= 0 {
+				cfg.Meta.SetFieldSource("retention.appEventDays", "config.yaml")
 			}
 		}
 	}
@@ -233,6 +342,17 @@ func Load(configPath string) (*Config, error) {
 	cfg.Server.ExternalURL = strings.TrimRight(strings.TrimSpace(cfg.Server.ExternalURL), "/")
 	cfg.Socks5.UnifiedAddr = normalizeListenAddr(cfg.Socks5.UnifiedAddr, ":1080")
 	cfg.Socks5.PublicHost = strings.TrimSpace(cfg.Socks5.PublicHost)
+	cfg.AMap.Key = strings.TrimSpace(cfg.AMap.Key)
+	cfg.AMap.WebJSKey = strings.TrimSpace(cfg.AMap.WebJSKey)
+	cfg.AMap.SecurityJSCode = strings.TrimSpace(cfg.AMap.SecurityJSCode)
+	clampNonNegative(&cfg.Retention.StatusHistoryDays)
+	clampNonNegative(&cfg.Retention.DeviceLogDays)
+	clampNonNegative(&cfg.Retention.ProxyLogDays)
+	clampNonNegative(&cfg.Retention.AuditLogDays)
+	clampNonNegative(&cfg.Retention.OpenApiLogDays)
+	clampNonNegative(&cfg.Retention.RecordingDays)
+	clampNonNegative(&cfg.Retention.AlertHistoryDays)
+	clampNonNegative(&cfg.Retention.AppEventDays)
 
 	// Normalize database driver and default SQLite DSN inside DataDir.
 	cfg.Database.Driver = strings.ToLower(strings.TrimSpace(cfg.Database.Driver))
@@ -289,6 +409,7 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("PM_EXTERNAL_URL")); v != "" {
 		cfg.Server.ExternalURL = strings.TrimRight(v, "/")
+		cfg.Meta.SetFieldSource("site.externalUrl", "env:PM_EXTERNAL_URL")
 	}
 	if v := strings.TrimSpace(os.Getenv("PM_TUNNEL_TLS_ADDR")); v != "" {
 		cfg.Server.TunnelTLSAddr = v
@@ -324,15 +445,19 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envInt("PM_JWT_EXPIRE_HOURS"); v > 0 {
 		cfg.Auth.TokenExpireHours = v
+		cfg.Meta.SetFieldSource("auth.jwtExpireHours", "env:PM_JWT_EXPIRE_HOURS")
 	}
 	if v := strings.TrimSpace(os.Getenv("PM_WEBAUTHN_RPID")); v != "" {
 		cfg.Auth.RPID = v
+		cfg.Meta.SetFieldSource("auth.rpId", "env:PM_WEBAUTHN_RPID")
 	}
 	if v := strings.TrimSpace(os.Getenv("PM_WEBAUTHN_ORIGIN")); v != "" {
 		cfg.Auth.RPOrigin = strings.TrimRight(v, "/")
+		cfg.Meta.SetFieldSource("auth.rpOrigin", "env:PM_WEBAUTHN_ORIGIN")
 	}
 	if v := strings.TrimSpace(os.Getenv("PM_WEBAUTHN_DISPLAY_NAME")); v != "" {
 		cfg.Auth.RPDisplayName = v
+		cfg.Meta.SetFieldSource("auth.rpDisplayName", "env:PM_WEBAUTHN_DISPLAY_NAME")
 	}
 
 	if v := strings.TrimSpace(os.Getenv("PM_SOCKS5_ENABLED")); v != "" {
@@ -343,6 +468,7 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("PM_SOCKS5_PUBLIC_HOST")); v != "" {
 		cfg.Socks5.PublicHost = v
+		cfg.Meta.SetFieldSource("site.socks5PublicHost", "env:PM_SOCKS5_PUBLIC_HOST")
 	}
 	if v := envInt("PM_SOCKS5_POOL_MIN"); v > 0 {
 		cfg.Socks5.PortPoolMin = v
@@ -352,6 +478,7 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envInt("PM_SOCKS5_STICKY_TTL"); v > 0 {
 		cfg.Socks5.StickyTTLSeconds = v
+		cfg.Meta.SetFieldSource("site.socks5StickyTtlSeconds", "env:PM_SOCKS5_STICKY_TTL")
 	}
 
 	if v := strings.TrimSpace(os.Getenv("PM_GITHUB_REPO")); v != "" {
@@ -365,12 +492,24 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("PM_AMAP_KEY")); v != "" {
 		cfg.AMap.Key = v
+		cfg.Meta.SetFieldSource("map.amapRestKey", "env:PM_AMAP_KEY")
 	}
-	if raw := strings.TrimSpace(os.Getenv("PM_RETENTION_RECORDING_DAYS")); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
-			cfg.Retention.RecordingDays = n
-		}
+	if v := strings.TrimSpace(os.Getenv("PM_AMAP_WEB_JS_KEY")); v != "" {
+		cfg.AMap.WebJSKey = v
+		cfg.Meta.SetFieldSource("map.amapWebJsKey", "env:PM_AMAP_WEB_JS_KEY")
 	}
+	if v := strings.TrimSpace(os.Getenv("PM_AMAP_SECURITY_JS_CODE")); v != "" {
+		cfg.AMap.SecurityJSCode = v
+		cfg.Meta.SetFieldSource("map.amapSecurityJsCode", "env:PM_AMAP_SECURITY_JS_CODE")
+	}
+	applyNonNegEnvInt("PM_RETENTION_STATUS_HISTORY_DAYS", &cfg.Retention.StatusHistoryDays, &cfg.Meta, "retention.statusHistoryDays")
+	applyNonNegEnvInt("PM_RETENTION_DEVICE_LOG_DAYS", &cfg.Retention.DeviceLogDays, &cfg.Meta, "retention.deviceLogDays")
+	applyNonNegEnvInt("PM_RETENTION_PROXY_LOG_DAYS", &cfg.Retention.ProxyLogDays, &cfg.Meta, "retention.proxyLogDays")
+	applyNonNegEnvInt("PM_RETENTION_AUDIT_LOG_DAYS", &cfg.Retention.AuditLogDays, &cfg.Meta, "retention.auditLogDays")
+	applyNonNegEnvInt("PM_RETENTION_OPENAPI_LOG_DAYS", &cfg.Retention.OpenApiLogDays, &cfg.Meta, "retention.openApiLogDays")
+	applyNonNegEnvInt("PM_RETENTION_RECORDING_DAYS", &cfg.Retention.RecordingDays, &cfg.Meta, "retention.recordingDays")
+	applyNonNegEnvInt("PM_RETENTION_ALERT_HISTORY_DAYS", &cfg.Retention.AlertHistoryDays, &cfg.Meta, "retention.alertHistoryDays")
+	applyNonNegEnvInt("PM_RETENTION_APP_EVENT_DAYS", &cfg.Retention.AppEventDays, &cfg.Meta, "retention.appEventDays")
 
 	if v := strings.TrimSpace(os.Getenv("PM_SETUP_TOKEN")); v != "" {
 		cfg.Setup.SetupToken = v
@@ -410,6 +549,23 @@ func envInt(key string) int {
 		return 0
 	}
 	return n
+}
+
+func applyNonNegEnvInt(envKey string, dst *int, meta *ConfigMeta, fieldKey string) {
+	raw := strings.TrimSpace(os.Getenv(envKey))
+	if raw == "" {
+		return
+	}
+	if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+		*dst = n
+		meta.SetFieldSource(fieldKey, "env:"+envKey)
+	}
+}
+
+func clampNonNegative(v *int) {
+	if *v < 0 {
+		*v = 0
+	}
 }
 
 func loadOrGenerateJWTSecret(path string) (string, error) {

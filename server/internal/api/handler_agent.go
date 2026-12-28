@@ -435,7 +435,7 @@ func (s *Server) handleAgentLatestApk(c *gin.Context) {
 		return
 	}
 
-	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	baseURL := externalBaseURL(c, s.effectiveExternalURL())
 	urls := s.otaSvc.ResolveReleaseDownloadURLs(rel, baseURL)
 	OK(c, gin.H{
 		"hasUpdate":           rel.VersionCode > curCode,
@@ -485,14 +485,14 @@ func (s *Server) handleAgentDownloadLatest(c *gin.Context) {
 	rel, ok := findLocal()
 	if !ok {
 		syncCtx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
-		_, _ = s.otaSvc.SyncFromGitHubAuto(syncCtx, "auto-download", externalBaseURL(c, s.cfg.Server.ExternalURL))
+		_, _ = s.otaSvc.SyncFromGitHubAuto(syncCtx, "auto-download", externalBaseURL(c, s.effectiveExternalURL()))
 		cancel()
 		rel, ok = findLocal()
 	}
 
 	if ok && rel != nil {
 		if !forceLocal {
-			urls := s.otaSvc.ResolveReleaseDownloadURLs(rel, externalBaseURL(c, s.cfg.Server.ExternalURL))
+			urls := s.otaSvc.ResolveReleaseDownloadURLs(rel, externalBaseURL(c, s.effectiveExternalURL()))
 			if urls.IsCloudPrimary && urls.PrimaryURL != "" {
 				c.Redirect(http.StatusFound, urls.PrimaryURL)
 				return

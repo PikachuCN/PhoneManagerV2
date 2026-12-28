@@ -25,6 +25,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/remote"
 	"github.com/phonemanager/phonemanager-server/internal/socks5"
 	"github.com/phonemanager/phonemanager-server/internal/store"
+	"github.com/phonemanager/phonemanager-server/internal/syssettings"
 	"github.com/phonemanager/phonemanager-server/internal/tunnel"
 	"github.com/phonemanager/phonemanager-server/internal/worker"
 	"github.com/xtaci/smux"
@@ -236,6 +237,8 @@ type Runtime struct {
 	Store        *store.Store
 	JWT          *auth.JWTManager
 	Passkeys     *auth.PasskeyService
+	SysSettings  *syssettings.Manager
+	Geocoder     *worker.Geocoder
 	Geo          *netiputil.GeoResolver
 	Snapshots    *remote.SnapshotStore
 	Hub          *tunnel.Hub
@@ -287,8 +290,17 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		return nil, fmt.Errorf("seed base database: %w", err)
 	}
 
-	jwtMgr := auth.NewJWTManager(cfg.Auth.JWTSecret, cfg.Auth.TokenExpireHours)
-	passkeySvc, err := auth.NewPasskeyService(st.DB, cfg.Auth)
+	sysSettings, err := syssettings.NewManager(st.DB, cfg)
+	if err != nil {
+		if openedHere {
+			_ = st.Close()
+		}
+		return nil, fmt.Errorf("init system settings: %w", err)
+	}
+	eff := sysSettings.GetEffective()
+
+	jwtMgr := auth.NewJWTManager(cfg.Auth.JWTSecret, eff.Auth.JWTExpireHours)
+	passkeySvc, err := auth.NewPasskeyService(st.DB, eff.AuthConfig(cfg.Auth.JWTSecret))
 	if err != nil {
 		log.Printf("[boot] webauthn passkey disabled: %v", err)
 	}
@@ -299,10 +311,14 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	cfgCache := worker.NewRemoteConfigCache(st.DB)
 	quotaGuard := worker.NewTrafficQuotaGuard(st.DB, cfgCache)
 
+	socksCfg := cfg.Socks5
+	socksCfg.PublicHost = eff.Site.Socks5PublicHost
+	socksCfg.StickyTTLSeconds = eff.Site.Socks5StickyTTLSeconds
+
 	hub := tunnel.NewHub()
-	socksSrv := socks5.NewServer(st.DB, hub, cfg.Socks5)
+	socksSrv := socks5.NewServer(st.DB, hub, socksCfg)
 	socksSrv.SetQuotaChecker(quotaGuard)
-	portMgr := socks5.NewPortManager(st.DB, hub, socksSrv, cfg.Socks5)
+	portMgr := socks5.NewPortManager(st.DB, hub, socksSrv, socksCfg)
 	portMgr.SetGeoResolver(geoResolver)
 	portMgr.SetQuotaChecker(quotaGuard)
 
@@ -321,11 +337,11 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		quickSummary = netdiag.CollectQuickSummary(summaryCtx, netdiag.SummaryOptions{
 			RawHTTPAddr:       cfg.Server.HttpAddr,
 			BoundHTTPAddr:     opts.BoundHTTPAddr,
-			ExternalURL:       cfg.Server.ExternalURL,
+			ExternalURL:       eff.Site.ExternalURL,
 			Socks5Enabled:     cfg.Socks5.Enabled,
 			Socks5UnifiedAddr: cfg.Socks5.UnifiedAddr,
 			Socks5BoundAddr:   socksSrv.Addr(),
-			Socks5PublicHost:  cfg.Socks5.PublicHost,
+			Socks5PublicHost:  eff.Site.Socks5PublicHost,
 			Socks5PortPoolMin: cfg.Socks5.PortPoolMin,
 			Socks5PortPoolMax: cfg.Socks5.PortPoolMax,
 			TunnelTLSAddr:     cfg.Server.TunnelTLSAddr,
@@ -333,12 +349,14 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		summaryCancel()
 	}
 
-	effectiveExternalURL := strings.TrimRight(strings.TrimSpace(cfg.Server.ExternalURL), "/")
-	if effectiveExternalURL == "" || netdiag.IsLoopbackHost(effectiveExternalURL) {
-		if quickSummary.RecommendedURL != "" {
-			effectiveExternalURL = quickSummary.RecommendedURL
+	resolveEffectiveURL := func(configured string) string {
+		u := strings.TrimRight(strings.TrimSpace(configured), "/")
+		if (u == "" || netdiag.IsLoopbackHost(u)) && quickSummary.RecommendedURL != "" {
+			return quickSummary.RecommendedURL
 		}
+		return u
 	}
+	effectiveExternalURL := resolveEffectiveURL(eff.Site.ExternalURL)
 
 	webAdbGW := remote.NewWebAdbGateway(st.DB, hub)
 	accHub := remote.NewAccessibilityHub(st.DB, hub)
@@ -355,7 +373,8 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	}
 
 	mcmsSvc := mcms.NewSyncService(st.DB)
-	geocoder := worker.NewGeocoder(st.DB, cfg.AMap.Key)
+	geocoder := worker.NewGeocoder(st.DB, eff.Map.AMapRestKey)
+	geocoder.SetAPIKey(eff.Map.AMapRestKey)
 	ipIntel := worker.NewIPIntelService(st.DB)
 	hbProc := worker.NewHeartbeatProcessor(st.DB, otaSvc, cfgCache, geocoder, ipIntel, effectiveExternalURL)
 	hbProc.SetGeoResolver(geoResolver)
@@ -402,6 +421,8 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		Store:         st,
 		JWT:           jwtMgr,
 		Passkeys:      passkeySvc,
+		SysSettings:   sysSettings,
+		Geocoder:      geocoder,
 		Hub:           hub,
 		SocksSrv:      socksSrv,
 		PortMgr:       portMgr,
@@ -436,6 +457,10 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	if !opts.SkipBackgroundSched {
 		sched = worker.NewScheduler(st.DB, cfg, alertEval, geocoder, ipIntel, mcmsSvc)
 		sched.SetOtaService(otaSvc, effectiveExternalURL)
+		sched.SetRetentionProvider(func() (config.RetentionConfig, bool) {
+			cur := sysSettings.GetEffective()
+			return cur.RetentionConfig(), cur.Retention.AutoCleanupEnabled
+		})
 		sched.Start()
 
 		cleanupCtx, cancel := context.WithCancel(context.Background())
@@ -454,11 +479,29 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		}()
 	}
 
+	// Register zero-restart in-process hot-reload hooks across all runtime components.
+	sysSettings.OnChange(func(next syssettings.EffectiveSettings) {
+		jwtMgr.SetExpireHours(next.Auth.JWTExpireHours)
+		if err := apiSrv.ReloadPasskeys(next.AuthConfig(cfg.Auth.JWTSecret)); err != nil {
+			log.Printf("[settings] hot reload passkey service failed: %v", err)
+		}
+		socksSrv.SetDefaultStickyTTL(time.Duration(next.Site.Socks5StickyTTLSeconds) * time.Second)
+		nextExt := resolveEffectiveURL(next.Site.ExternalURL)
+		otaSvc.SetExternalURL(nextExt)
+		hbProc.SetExternalURL(nextExt)
+		if sched != nil {
+			sched.SetExternalURL(nextExt)
+		}
+		geocoder.SetAPIKey(next.Map.AMapRestKey)
+	})
+
 	return &Runtime{
 		Cfg:                    cfg,
 		Store:                  st,
 		JWT:                    jwtMgr,
 		Passkeys:               passkeySvc,
+		SysSettings:            sysSettings,
+		Geocoder:               geocoder,
 		Geo:                    geoResolver,
 		Snapshots:              snapshotStore,
 		Hub:                    hub,

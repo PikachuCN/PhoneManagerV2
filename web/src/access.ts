@@ -36,6 +36,7 @@ export default function access(initialState: { currentUser?: API.CurrentUser } |
     canManageConfig: canAny('config:manage', 'backup:manage', 'device:edit'),
     canManageMcms: can('mcms:manage'),
     canManageOpenApi: can('openapi:manage'),
+    canManageSystemSettings: can('system:settings'),
     canManageUser: can('user:manage'),
     canManageRole: can('role:manage'),
     canManageAlert: can('alert:manage'),

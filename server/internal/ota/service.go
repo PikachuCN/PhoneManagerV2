@@ -33,6 +33,7 @@ type Service struct {
 	hub            *tunnel.Hub
 	apkDir         string
 	dataDir        string
+	externalURLMu  sync.RWMutex
 	externalURL    string
 	defaultRepo    string
 	defaultToken   string
@@ -85,7 +86,16 @@ func (s *Service) SetDataDir(dir string) {
 
 // SetExternalURL stores the server's external base URL for background auto-OTA download links.
 func (s *Service) SetExternalURL(u string) {
+	s.externalURLMu.Lock()
 	s.externalURL = strings.TrimRight(strings.TrimSpace(u), "/")
+	s.externalURLMu.Unlock()
+}
+
+// getExternalURL safely reads the current external base URL.
+func (s *Service) getExternalURL() string {
+	s.externalURLMu.RLock()
+	defer s.externalURLMu.RUnlock()
+	return s.externalURL
 }
 
 // SetLocalBuildHook injects a custom local build runner for automated unit tests.

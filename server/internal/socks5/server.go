@@ -56,6 +56,21 @@ func (s *Server) SetQuotaChecker(q QuotaChecker) {
 	}
 }
 
+// SetDefaultStickyTTL hot-updates the default sticky session TTL on the unified smart router.
+func (s *Server) SetDefaultStickyTTL(d time.Duration) {
+	if s.router != nil {
+		s.router.SetDefaultStickyTTL(d)
+	}
+}
+
+// DefaultStickyTTL returns the current default sticky session TTL on the unified smart router.
+func (s *Server) DefaultStickyTTL() time.Duration {
+	if s.router != nil {
+		return s.router.DefaultStickyTTL()
+	}
+	return time.Duration(s.cfg.StickyTTLSeconds) * time.Second
+}
+
 // Start begins listening on cfg.UnifiedAddr (if enabled).
 func (s *Server) Start() error {
 	if !s.cfg.Enabled || strings.TrimSpace(s.cfg.UnifiedAddr) == "" {

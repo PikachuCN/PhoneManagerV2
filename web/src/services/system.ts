@@ -51,7 +51,32 @@ export function uploadGeoDb(kind: 'country' | 'asn' | 'qqwry', file: File) {
 }
 
 export function purgeSystemData(payload: { confirm: string; retentionDays?: number }) {
-  return apiPost('/api/v1/system/purge', payload);
+  return apiPost<API.PurgeStats>('/api/v1/system/purge', payload);
+}
+
+// System Settings & Map Config
+export function getSystemSettings() {
+  return apiGet<API.SystemSettingsResponse>('/api/v1/system/settings');
+}
+
+export function updateSystemSettings(data: API.SystemSettingsUpdatePayload) {
+  return apiPut<API.SystemSettingsResponse>('/api/v1/system/settings', data);
+}
+
+export function resetSystemSettings(data: API.SystemSettingsResetPayload) {
+  return apiPost<API.SystemSettingsResponse>('/api/v1/system/settings/reset', data);
+}
+
+export function testAMapGeocode(data?: API.AMapTestPayload) {
+  return apiPost<API.AMapTestResult>('/api/v1/system/settings/test-amap', data ?? {});
+}
+
+export function runRetentionCleanupNow() {
+  return apiPost<API.PurgeStats>('/api/v1/system/settings/run-retention', {});
+}
+
+export function getMapClientConfig(silent = true) {
+  return apiGet<API.MapClientConfig>('/api/v1/system/map-config', undefined, { silent });
 }
 
 // Users

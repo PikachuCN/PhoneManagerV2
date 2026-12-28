@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -22,22 +23,40 @@ type Claims struct {
 // JWTManager signs and validates JWT Bearer tokens.
 type JWTManager struct {
 	secret      []byte
-	expireHours int
+	expireHours atomic.Int64
 }
 
 func NewJWTManager(secret string, expireHours int) *JWTManager {
 	if expireHours <= 0 {
 		expireHours = 72
 	}
-	return &JWTManager{
-		secret:      []byte(secret),
-		expireHours: expireHours,
+	m := &JWTManager{
+		secret: []byte(secret),
 	}
+	m.expireHours.Store(int64(expireHours))
+	return m
+}
+
+// SetExpireHours atomically updates the token lifetime (in hours) for newly issued JWTs.
+func (m *JWTManager) SetExpireHours(hours int) {
+	if hours <= 0 {
+		hours = 72
+	}
+	m.expireHours.Store(int64(hours))
+}
+
+// ExpireHours returns the current token lifetime in hours.
+func (m *JWTManager) ExpireHours() int {
+	h := int(m.expireHours.Load())
+	if h <= 0 {
+		return 72
+	}
+	return h
 }
 
 func (m *JWTManager) Generate(userID uint, username string, isSuperAdmin bool) (string, time.Time, error) {
 	now := time.Now().UTC()
-	exp := now.Add(time.Duration(m.expireHours) * time.Hour)
+	exp := now.Add(time.Duration(m.ExpireHours()) * time.Hour)
 	claims := Claims{
 		UserID:       userID,
 		Username:     username,

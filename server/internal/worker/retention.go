@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/phonemanager/phonemanager-server/internal/config"
@@ -111,40 +112,51 @@ func PurgeGlobalData(db *gorm.DB, retentionDays int) (*PurgeStats, error) {
 	return stats, nil
 }
 
-// RunRetentionCleanup executes scheduled batched cleanup according to RetentionConfig.
-func RunRetentionCleanup(db *gorm.DB, cfg config.RetentionConfig) {
+// RunRetentionCleanup executes scheduled batched cleanup according to RetentionConfig
+// and returns per-table deleted row counts.
+func RunRetentionCleanup(db *gorm.DB, cfg config.RetentionConfig) *PurgeStats {
+	stats := &PurgeStats{}
 	now := time.Now().UTC()
 	if cfg.StatusHistoryDays > 0 {
-		db.Where("report_time < ?", now.AddDate(0, 0, -cfg.StatusHistoryDays)).Delete(&model.DeviceStatusSnapshot{})
+		stats.StatusSnapshots = db.Where("report_time < ?", now.AddDate(0, 0, -cfg.StatusHistoryDays)).Delete(&model.DeviceStatusSnapshot{}).RowsAffected
 	}
 	if cfg.DeviceLogDays > 0 {
-		db.Where("log_time < ?", now.AddDate(0, 0, -cfg.DeviceLogDays)).Delete(&model.DeviceLog{})
+		stats.DeviceLogs = db.Where("log_time < ?", now.AddDate(0, 0, -cfg.DeviceLogDays)).Delete(&model.DeviceLog{}).RowsAffected
 	}
 	if cfg.ProxyLogDays > 0 {
-		db.Where("created_at < ?", now.AddDate(0, 0, -cfg.ProxyLogDays)).Delete(&model.ProxyAccessLog{})
+		stats.ProxyLogs = db.Where("created_at < ?", now.AddDate(0, 0, -cfg.ProxyLogDays)).Delete(&model.ProxyAccessLog{}).RowsAffected
 	}
 	if cfg.OpenApiLogDays > 0 {
-		db.Where("created_at < ?", now.AddDate(0, 0, -cfg.OpenApiLogDays)).Delete(&model.OpenApiLog{})
+		stats.OpenApiLogs = db.Where("created_at < ?", now.AddDate(0, 0, -cfg.OpenApiLogDays)).Delete(&model.OpenApiLog{}).RowsAffected
 	}
 	if cfg.AuditLogDays > 0 {
-		db.Where("created_at < ?", now.AddDate(0, 0, -cfg.AuditLogDays)).Delete(&model.SysAuditLog{})
+		stats.AuditLogs = db.Where("created_at < ?", now.AddDate(0, 0, -cfg.AuditLogDays)).Delete(&model.SysAuditLog{}).RowsAffected
 	}
 	if cfg.RecordingDays > 0 {
-		deleteRecordingsWithFiles(db, db.Model(&model.DeviceRecording{}).Where("created_at < ?", now.AddDate(0, 0, -cfg.RecordingDays)))
+		stats.Recordings = deleteRecordingsWithFiles(db, db.Model(&model.DeviceRecording{}).Where("created_at < ?", now.AddDate(0, 0, -cfg.RecordingDays)))
 	}
+	if cfg.AlertHistoryDays > 0 {
+		stats.AlertHistories = db.Where("created_at < ?", now.AddDate(0, 0, -cfg.AlertHistoryDays)).Delete(&model.AlertHistory{}).RowsAffected
+	}
+	if cfg.AppEventDays > 0 {
+		stats.AppEvents = db.Where("event_time < ?", now.AddDate(0, 0, -cfg.AppEventDays)).Delete(&model.DeviceAppEvent{}).RowsAffected
+	}
+	return stats
 }
 
 // Scheduler coordinates all background goroutines (alerts, geocoder, IP intel, retention, MCMS sync).
 type Scheduler struct {
-	db          *gorm.DB
-	cfg         *config.Config
-	alerts      *AlertEvaluator
-	geocoder    *Geocoder
-	ipIntel     *IPIntelService
-	mcmsSvc     *mcms.SyncService
-	otaSvc      *ota.Service
-	externalURL string
-	cancel      context.CancelFunc
+	db                *gorm.DB
+	cfg               *config.Config
+	alerts            *AlertEvaluator
+	geocoder          *Geocoder
+	ipIntel           *IPIntelService
+	mcmsSvc           *mcms.SyncService
+	otaSvc            *ota.Service
+	mu                sync.RWMutex
+	externalURL       string
+	retentionProvider func() (config.RetentionConfig, bool)
+	cancel            context.CancelFunc
 }
 
 func NewScheduler(db *gorm.DB, cfg *config.Config, alerts *AlertEvaluator, geocoder *Geocoder, ipIntel *IPIntelService, mcmsSvc *mcms.SyncService) *Scheduler {
@@ -161,7 +173,40 @@ func NewScheduler(db *gorm.DB, cfg *config.Config, alerts *AlertEvaluator, geoco
 // SetOtaService wires scheduled GitHub Release polling & auto-OTA synchronization.
 func (s *Scheduler) SetOtaService(otaSvc *ota.Service, externalURL string) {
 	s.otaSvc = otaSvc
-	s.externalURL = externalURL
+	s.SetExternalURL(externalURL)
+}
+
+// SetExternalURL safely hot-updates the server external URL used by scheduled OTA/source-build jobs.
+func (s *Scheduler) SetExternalURL(externalURL string) {
+	s.mu.Lock()
+	s.externalURL = strings.TrimRight(strings.TrimSpace(externalURL), "/")
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) getExternalURL() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.externalURL
+}
+
+// SetRetentionProvider registers a dynamic provider returning the effective RetentionConfig and auto-cleanup flag.
+func (s *Scheduler) SetRetentionProvider(fn func() (config.RetentionConfig, bool)) {
+	s.mu.Lock()
+	s.retentionProvider = fn
+	s.mu.Unlock()
+}
+
+func (s *Scheduler) currentRetentionConfig() (config.RetentionConfig, bool) {
+	s.mu.RLock()
+	fn := s.retentionProvider
+	s.mu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	if s.cfg != nil {
+		return s.cfg.Retention, true
+	}
+	return config.RetentionConfig{}, false
 }
 
 func (s *Scheduler) Start() {
@@ -200,7 +245,9 @@ func (s *Scheduler) Start() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				RunRetentionCleanup(s.db, s.cfg.Retention)
+				if retCfg, enabled := s.currentRetentionConfig(); enabled {
+					RunRetentionCleanup(s.db, retCfg)
+				}
 			}
 		}
 	}()
@@ -246,7 +293,7 @@ func (s *Scheduler) Start() {
 				lastRun = time.Now()
 				syncCtx, cancelSync := context.WithTimeout(ctx, 90*time.Second)
 				defer cancelSync()
-				if _, err := s.otaSvc.SyncFromGitHubAuto(syncCtx, "auto-ota", s.externalURL); err != nil {
+				if _, err := s.otaSvc.SyncFromGitHubAuto(syncCtx, "auto-ota", s.getExternalURL()); err != nil {
 					log.Printf("[auto-ota] scheduled github sync notice: %v", err)
 				}
 			}
@@ -303,7 +350,7 @@ func (s *Scheduler) Start() {
 					if lastPoll.IsZero() || time.Since(lastPoll) >= interval {
 						lastPoll = time.Now()
 						pollCtx, cancelPoll := context.WithTimeout(ctx, 30*time.Second)
-						if _, err := s.otaSvc.PollSourceBuild(pollCtx, s.externalURL); err != nil {
+						if _, err := s.otaSvc.PollSourceBuild(pollCtx, s.getExternalURL()); err != nil {
 							log.Printf("[source-build] scheduled poll notice: %v", err)
 						}
 						cancelPoll()

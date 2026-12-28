@@ -82,6 +82,7 @@ func DefaultPermissions() []model.SysPermission {
 		{Code: "openapi:manage", Name: "对外 OpenAPI 密钥管理", Module: "integration", Type: "menu", SortOrder: 410, Description: "签发/吊销对外 AccessKey 与查看 OpenAPI 调用日志"},
 
 		// System & Security
+		{Code: "system:settings", Name: "系统参数设置", Module: "system", Type: "menu", SortOrder: 495, Description: "管理站点品牌与接入地址、高德地图密钥、认证安全与历史数据自动保留策略"},
 		{Code: "user:manage", Name: "用户账号管理", Module: "system", Type: "menu", SortOrder: 500, Description: "创建/禁用/重置后台用户账号及分配角色"},
 		{Code: "role:manage", Name: "角色与数据权限管理", Module: "system", Type: "menu", SortOrder: 510, Description: "定义自定义角色、分配功能权限树与设备分组行级数据范围"},
 		{Code: "alert:manage", Name: "告警规则与通知管理", Module: "system", Type: "menu", SortOrder: 520, Description: "配置离线/低电/SIM/代理/流量告警规则与企微/钉钉 Webhook"},

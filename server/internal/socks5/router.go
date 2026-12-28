@@ -61,7 +61,7 @@ type Router struct {
 	db         *gorm.DB
 	hub        *tunnel.Hub
 	quota      QuotaChecker
-	defaultTTL time.Duration
+	defaultTTL atomic.Int64 // nanoseconds
 
 	rrCounter atomic.Uint64
 	mu        sync.Mutex
@@ -72,12 +72,30 @@ func NewRouter(db *gorm.DB, hub *tunnel.Hub, defaultStickyTTL time.Duration) *Ro
 	if defaultStickyTTL <= 0 {
 		defaultStickyTTL = 30 * time.Minute
 	}
-	return &Router{
-		db:         db,
-		hub:        hub,
-		defaultTTL: defaultStickyTTL,
-		sticky:     make(map[string]stickyEntry),
+	r := &Router{
+		db:     db,
+		hub:    hub,
+		sticky: make(map[string]stickyEntry),
 	}
+	r.defaultTTL.Store(int64(defaultStickyTTL))
+	return r
+}
+
+// SetDefaultStickyTTL atomically updates the default sticky session TTL for subsequent group routes.
+func (r *Router) SetDefaultStickyTTL(d time.Duration) {
+	if d <= 0 {
+		d = 30 * time.Minute
+	}
+	r.defaultTTL.Store(int64(d))
+}
+
+// DefaultStickyTTL returns the current default sticky session TTL.
+func (r *Router) DefaultStickyTTL() time.Duration {
+	d := time.Duration(r.defaultTTL.Load())
+	if d <= 0 {
+		return 30 * time.Minute
+	}
+	return d
 }
 
 // SetQuotaChecker attaches a TrafficQuotaGuard for skipping or rejecting quota-exceeded devices.
@@ -217,7 +235,7 @@ func (r *Router) SelectDevice(acc *model.ProxyAccount, dir RouteDirective) (*mod
 	chosen := pool[idx]
 
 	if stickyKey != "" {
-		ttl := r.defaultTTL
+		ttl := r.DefaultStickyTTL()
 		if dir.TTLSeconds > 0 {
 			ttl = time.Duration(dir.TTLSeconds) * time.Second
 		}

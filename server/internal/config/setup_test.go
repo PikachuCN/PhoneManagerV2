@@ -221,3 +221,73 @@ func TestConfigRecordingRetentionAndDirectoryCreation(t *testing.T) {
 		t.Fatalf("expected recordings directory created at %s, err=%v", recDir, err)
 	}
 }
+
+func TestConfigFieldSourcesAndAMapRetentionEnv(t *testing.T) {
+	dir := t.TempDir()
+	cfgFile := filepath.Join(dir, "config.yaml")
+	yamlBody := `
+server:
+  dataDir: "` + filepath.ToSlash(dir) + `"
+  externalUrl: "https://yaml.example.com"
+amap:
+  key: "yaml-rest-key"
+  webJsKey: "yaml-web-js-key"
+retention:
+  alertHistoryDays: 45
+`
+	if err := os.WriteFile(cfgFile, []byte(yamlBody), 0o600); err != nil {
+		t.Fatalf("write config.yaml: %v", err)
+	}
+
+	if err := config.SavePersistedSetup(dir, &config.PersistedSetup{
+		Initialized: true,
+		Database: config.PersistedDatabase{
+			Driver: "sqlite",
+			DSN:    filepath.Join(dir, "pm.db"),
+		},
+		Server: config.PersistedServer{
+			ExternalURL: "https://setup.example.com",
+		},
+		Socks5: config.PersistedSocks5{
+			PublicHost:       "socks.setup.local",
+			StickyTTLSeconds: 2400,
+		},
+	}); err != nil {
+		t.Fatalf("SavePersistedSetup: %v", err)
+	}
+
+	t.Setenv("PM_DATA_DIR", dir)
+	t.Setenv("PM_AMAP_SECURITY_JS_CODE", "env-sec-code-123")
+	t.Setenv("PM_AMAP_KEY", "env-rest-key-456")
+	t.Setenv("PM_RETENTION_APP_EVENT_DAYS", "60")
+
+	cfg, err := config.Load(cfgFile)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+
+	if cfg.Meta.FieldSource("site.externalUrl") != "setup.yaml" {
+		t.Fatalf("expected setup.yaml for externalUrl, got %q", cfg.Meta.FieldSource("site.externalUrl"))
+	}
+	if cfg.Meta.FieldSource("site.socks5StickyTtlSeconds") != "setup.yaml" || cfg.Socks5.StickyTTLSeconds != 2400 {
+		t.Fatalf("expected setup.yaml stickyTtlSeconds=2400, got src=%q val=%d", cfg.Meta.FieldSource("site.socks5StickyTtlSeconds"), cfg.Socks5.StickyTTLSeconds)
+	}
+	if cfg.Meta.FieldSource("map.amapWebJsKey") != "config.yaml" || cfg.AMap.WebJSKey != "yaml-web-js-key" {
+		t.Fatalf("expected config.yaml amapWebJsKey, got src=%q val=%q", cfg.Meta.FieldSource("map.amapWebJsKey"), cfg.AMap.WebJSKey)
+	}
+	if cfg.Meta.FieldSource("map.amapSecurityJsCode") != "env:PM_AMAP_SECURITY_JS_CODE" || cfg.AMap.SecurityJSCode != "env-sec-code-123" {
+		t.Fatalf("expected env amapSecurityJsCode, got src=%q val=%q", cfg.Meta.FieldSource("map.amapSecurityJsCode"), cfg.AMap.SecurityJSCode)
+	}
+	if cfg.Meta.FieldSource("map.amapRestKey") != "env:PM_AMAP_KEY" || cfg.AMap.Key != "env-rest-key-456" {
+		t.Fatalf("expected env amapRestKey, got src=%q val=%q", cfg.Meta.FieldSource("map.amapRestKey"), cfg.AMap.Key)
+	}
+	if cfg.Meta.FieldSource("retention.alertHistoryDays") != "config.yaml" || cfg.Retention.AlertHistoryDays != 45 {
+		t.Fatalf("expected config.yaml alertHistoryDays=45, got src=%q val=%d", cfg.Meta.FieldSource("retention.alertHistoryDays"), cfg.Retention.AlertHistoryDays)
+	}
+	if cfg.Meta.FieldSource("retention.appEventDays") != "env:PM_RETENTION_APP_EVENT_DAYS" || cfg.Retention.AppEventDays != 60 {
+		t.Fatalf("expected env appEventDays=60, got src=%q val=%d", cfg.Meta.FieldSource("retention.appEventDays"), cfg.Retention.AppEventDays)
+	}
+	if cfg.Meta.FieldSource("retention.deviceLogDays") != "default" || cfg.Retention.DeviceLogDays != 14 {
+		t.Fatalf("expected default deviceLogDays=14, got src=%q val=%d", cfg.Meta.FieldSource("retention.deviceLogDays"), cfg.Retention.DeviceLogDays)
+	}
+}

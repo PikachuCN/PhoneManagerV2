@@ -189,7 +189,13 @@ export default defineConfig({
       path: '/system',
       icon: 'SettingOutlined',
       routes: [
-        { path: '/system', redirect: '/system/users' },
+        { path: '/system', redirect: '/system/settings' },
+        {
+          name: '系统设置',
+          path: '/system/settings',
+          component: './System/Settings',
+          access: 'canManageSystemSettings',
+        },
         {
           name: '用户管理',
           path: '/system/users',

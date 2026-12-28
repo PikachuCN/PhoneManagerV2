@@ -912,7 +912,7 @@ func (s *Service) TriggerSourceBuild(ctx context.Context, req SourceBuildTrigger
 		req.TriggerBy = "admin"
 	}
 	if baseURL == "" {
-		baseURL = s.externalURL
+		baseURL = s.getExternalURL()
 	}
 
 	// Single-flight guard

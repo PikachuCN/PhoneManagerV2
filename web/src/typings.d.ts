@@ -21,6 +21,10 @@ declare namespace API {
     dbDriver?: string;
     uptimeSec?: number;
     setupRequired?: boolean;
+    siteName?: string;
+    siteSubtitle?: string;
+    siteFooter?: string;
+    loginShowApkDownload?: boolean;
   }
 
   export interface SysRole {
@@ -45,6 +49,10 @@ declare namespace API {
     hasAgentApk?: boolean;
     latestApkVersion?: string;
     latestApkDownloadUrl?: string;
+    siteName?: string;
+    siteSubtitle?: string;
+    siteFooter?: string;
+    loginShowApkDownload?: boolean;
   }
 
   export type SetupDbDriver = 'sqlite' | 'postgres' | 'mysql';
@@ -1370,5 +1378,123 @@ declare namespace API {
     versionDistribution: { version: string; count: number }[];
     mcmsDistribution: { status: string; count: number }[];
     recentAlerts: AlertHistory[];
+  }
+
+  export interface SettingFieldMeta {
+    source: string;
+    baseline?: string;
+    overridden?: boolean;
+  }
+
+  export interface SystemSettingsSite {
+    siteName: string;
+    siteSubtitle: string;
+    siteFooter: string;
+    loginShowApkDownload: boolean;
+    externalUrl: string;
+    socks5PublicHost: string;
+    socks5StickyTtlSeconds: number;
+  }
+
+  export interface SystemSettingsMap {
+    amapEnabled: boolean;
+    amapWebJsKey: string;
+    hasAmapSecurityJsCode: boolean;
+    hasAmapRestKey: boolean;
+    defaultCenterLng: number;
+    defaultCenterLat: number;
+    defaultZoom: number;
+  }
+
+  export interface SystemSettingsAuth {
+    jwtExpireHours: number;
+    rpId: string;
+    rpOrigin: string;
+    rpDisplayName: string;
+  }
+
+  export interface SystemSettingsRetention {
+    autoCleanupEnabled: boolean;
+    statusHistoryDays: number;
+    deviceLogDays: number;
+    proxyLogDays: number;
+    auditLogDays: number;
+    openApiLogDays: number;
+    recordingDays: number;
+    alertHistoryDays: number;
+    appEventDays: number;
+  }
+
+  export interface SystemSettingsMeta {
+    recommendedExternalUrl?: string;
+    recommendedSocks5Host?: string;
+    setupFileSynced?: boolean;
+    updatedAt?: string;
+    fields?: Record<string, SettingFieldMeta>;
+  }
+
+  export interface SystemSettingsResponse {
+    site: SystemSettingsSite;
+    map: SystemSettingsMap;
+    auth: SystemSettingsAuth;
+    retention: SystemSettingsRetention;
+    meta: SystemSettingsMeta;
+  }
+
+  export interface SystemSettingsUpdatePayload {
+    site?: Partial<SystemSettingsSite>;
+    map?: Partial<Omit<SystemSettingsMap, 'hasAmapSecurityJsCode' | 'hasAmapRestKey'>> & {
+      amapSecurityJsCode?: string;
+      clearAmapSecurityJsCode?: boolean;
+      amapRestKey?: string;
+      clearAmapRestKey?: boolean;
+    };
+    auth?: Partial<SystemSettingsAuth>;
+    retention?: Partial<SystemSettingsRetention>;
+  }
+
+  export interface SystemSettingsResetPayload {
+    section?: 'site' | 'map' | 'auth' | 'retention' | 'all' | string;
+    keys?: string[];
+  }
+
+  export interface MapClientConfig {
+    amapEnabled: boolean;
+    amapWebJsKey: string;
+    securityProxyEnabled: boolean;
+    securityServiceHostPath: string;
+    hasRestGeocodeKey: boolean;
+    defaultCenterLng: number;
+    defaultCenterLat: number;
+    defaultZoom: number;
+  }
+
+  export interface AMapTestPayload {
+    amapRestKey?: string;
+    lng?: number;
+    lat?: number;
+  }
+
+  export interface AMapTestResult {
+    ok: boolean;
+    formattedAddress?: string;
+    province?: string;
+    city?: string;
+    district?: string;
+    lng?: number;
+    lat?: number;
+    latencyMs: number;
+    error?: string;
+  }
+
+  export interface PurgeStats {
+    statusSnapshots: number;
+    deviceLogs: number;
+    appEvents: number;
+    proxyLogs: number;
+    alertHistories: number;
+    auditLogs: number;
+    openApiLogs: number;
+    recordings: number;
   }
 }

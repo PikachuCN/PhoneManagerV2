@@ -400,7 +400,7 @@ func (s *Service) ResolveReleaseDownloadURLs(rel *model.ApkRelease, localBaseURL
 	}
 	base := strings.TrimRight(strings.TrimSpace(localBaseURL), "/")
 	if base == "" {
-		base = s.externalURL
+		base = s.getExternalURL()
 	}
 	localURL := fmt.Sprintf("/api/v1/agent/apk-download/%d", rel.ID)
 	if base != "" {

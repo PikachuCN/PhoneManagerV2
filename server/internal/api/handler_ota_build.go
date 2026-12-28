@@ -58,7 +58,7 @@ func (s *Server) handleTriggerSourceBuild(c *gin.Context) {
 		Branch:        req.Branch,
 		TargetChannel: req.TargetChannel,
 		Engine:        req.Engine,
-	}, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	}, externalBaseURL(c, s.effectiveExternalURL()))
 	if err != nil {
 		BadRequest(c, err.Error())
 		return
@@ -211,7 +211,7 @@ func (s *Server) handlePromoteOtaRelease(c *gin.Context) {
 		triggerAuto = *req.TriggerAutoUpgrade
 	}
 
-	res, err := s.otaSvc.PromoteRelease(id, req.TargetChannel, ua.User.Username, externalBaseURL(c, s.cfg.Server.ExternalURL), triggerAuto)
+	res, err := s.otaSvc.PromoteRelease(id, req.TargetChannel, ua.User.Username, externalBaseURL(c, s.effectiveExternalURL()), triggerAuto)
 	if err != nil {
 		BadRequest(c, err.Error())
 		return
@@ -333,7 +333,7 @@ func (s *Server) handleWebhookAgentSourceBuild(c *gin.Context) {
 		Branch:        pushedBranch,
 		CommitSHA:     commitSHA,
 		CommitMessage: commitMsg,
-	}, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	}, externalBaseURL(c, s.effectiveExternalURL()))
 	if err != nil {
 		c.JSON(http.StatusConflict, Envelope{
 			Code:    409,

@@ -11,6 +11,8 @@ import { getSystemVersion } from './services/system';
 
 const LOGIN_PATH = '/login';
 const SETUP_PATH = '/setup';
+const DEFAULT_SITE_NAME = 'PhoneManager v2';
+const DEFAULT_SITE_FOOTER = 'PhoneManager v2 企业级业务手机管理平台';
 
 export interface InitialState {
   currentUser?: API.CurrentUser;
@@ -97,9 +99,30 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
   }, [isCompactDesktop]);
 
   const isCompactPadding = viewportWidth <= 1280;
+  const siteName =
+    initialState?.bootstrapStatus?.siteName?.trim() ||
+    initialState?.versionInfo?.siteName?.trim() ||
+    DEFAULT_SITE_NAME;
+  const siteFooter =
+    initialState?.bootstrapStatus?.siteFooter?.trim() ||
+    initialState?.versionInfo?.siteFooter?.trim() ||
+    DEFAULT_SITE_FOOTER;
+
+  useEffect(() => {
+    const parts = document.title.split(' - ');
+    if (parts.length > 1 && parts[0]) {
+      document.title = `${parts[0]} - ${siteName}`;
+    } else {
+      document.title = siteName;
+    }
+  }, [siteName]);
 
   return {
-    title: 'PhoneManager v2',
+    title: siteName,
+    pageTitleRender: (_props, _defaultPageTitle, info) => {
+      const pageName = info?.pageName?.trim();
+      return pageName ? `${pageName} - ${siteName}` : siteName;
+    },
     logo: (
       <svg viewBox="0 0 36 36" width="28" height="28" fill="none">
         <defs>
@@ -188,7 +211,7 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
           fontSize: 12,
         }}
       >
-        PhoneManager v2 企业级业务手机管理平台
+        {siteFooter}
         {initialState?.versionInfo?.version ? ` · ${initialState.versionInfo.version}` : ''}
       </div>
     ),

@@ -143,10 +143,26 @@ const LoginPage: React.FC = () => {
   };
 
   const apkDownloadHref = bootstrap?.latestApkDownloadUrl || '/api/v1/agent/download-latest';
+  const siteName =
+    bootstrap?.siteName?.trim() ||
+    initialState?.bootstrapStatus?.siteName?.trim() ||
+    initialState?.versionInfo?.siteName?.trim() ||
+    'PhoneManager v2';
+  const siteSubtitle =
+    bootstrap?.siteSubtitle?.trim() ||
+    initialState?.bootstrapStatus?.siteSubtitle?.trim() ||
+    initialState?.versionInfo?.siteSubtitle?.trim() ||
+    '企业级业务手机管控与 4G 代理平台';
+  const showApkDownload =
+    (bootstrap?.loginShowApkDownload ?? initialState?.bootstrapStatus?.loginShowApkDownload) !== false;
   const showRedirectLoading =
     checkingBootstrap ||
     Boolean(bootstrap?.setupRequired) ||
     Boolean(initialState?.bootstrapStatus?.setupRequired);
+
+  useEffect(() => {
+    document.title = `登录 - ${siteName}`;
+  }, [siteName]);
 
   return (
     <main className="pm-login-shell">
@@ -172,9 +188,9 @@ const LoginPage: React.FC = () => {
                 <div className="pm-login-emblem">
                   <BrandEmblem size={48} />
                 </div>
-                <h1 className="pm-login-title">PhoneManager v2</h1>
+                <h1 className="pm-login-title">{siteName}</h1>
                 <div className="pm-login-subtitle-row">
-                  <span className="pm-login-subtitle">企业级业务手机管控与 4G 代理平台</span>
+                  <span className="pm-login-subtitle">{siteSubtitle}</span>
                   {initialState?.versionInfo?.version && (
                     <span className="pm-login-version">{initialState.versionInfo.version}</span>
                   )}
@@ -264,27 +280,29 @@ const LoginPage: React.FC = () => {
                 </>
               )}
 
-              <a
-                className="pm-login-apk-bar"
-                href={apkDownloadHref}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <span className="pm-login-apk-left">
-                  <span className="pm-login-apk-icon" aria-hidden="true">
-                    <AndroidOutlined />
+              {showApkDownload && (
+                <a
+                  className="pm-login-apk-bar"
+                  href={apkDownloadHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span className="pm-login-apk-left">
+                    <span className="pm-login-apk-icon" aria-hidden="true">
+                      <AndroidOutlined />
+                    </span>
+                    <span className="pm-login-apk-text">下载最新 Android 客户端 APK</span>
                   </span>
-                  <span className="pm-login-apk-text">下载最新 Android 客户端 APK</span>
-                </span>
-                <span className="pm-login-apk-right">
-                  {bootstrap?.latestApkVersion ? (
-                    <span className="pm-login-apk-ver">v{bootstrap.latestApkVersion}</span>
-                  ) : (
-                    <span className="pm-login-apk-ver">APK</span>
-                  )}
-                  <DownloadOutlined aria-hidden="true" />
-                </span>
-              </a>
+                  <span className="pm-login-apk-right">
+                    {bootstrap?.latestApkVersion ? (
+                      <span className="pm-login-apk-ver">v{bootstrap.latestApkVersion}</span>
+                    ) : (
+                      <span className="pm-login-apk-ver">APK</span>
+                    )}
+                    <DownloadOutlined aria-hidden="true" />
+                  </span>
+                </a>
+              )}
             </div>
           )}
         </section>

@@ -41,7 +41,7 @@ func (s *Server) handleListOtaReleases(c *gin.Context) {
 		)
 	}
 	q.Order("id DESC").Find(&list)
-	s.otaSvc.EnrichReleases(list, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	s.otaSvc.EnrichReleases(list, externalBaseURL(c, s.effectiveExternalURL()))
 	OK(c, list)
 }
 
@@ -78,7 +78,7 @@ func (s *Server) handleUploadOtaRelease(c *gin.Context) {
 		Operator:            ua.User.Username,
 		AutoResign:          autoResign,
 		ExternalDownloadURL: externalDownloadURL,
-		BaseURL:             externalBaseURL(c, s.cfg.Server.ExternalURL),
+		BaseURL:             externalBaseURL(c, s.effectiveExternalURL()),
 	})
 	if err != nil {
 		BadRequest(c, err.Error())
@@ -98,7 +98,7 @@ func (s *Server) handleUpdateOtaRelease(c *gin.Context) {
 		BadRequest(c, "参数格式错误: "+err.Error())
 		return
 	}
-	rel, err := s.otaSvc.UpdateReleaseMeta(id, req, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	rel, err := s.otaSvc.UpdateReleaseMeta(id, req, externalBaseURL(c, s.effectiveExternalURL()))
 	if err != nil {
 		BadRequest(c, err.Error())
 		return
@@ -113,7 +113,7 @@ func (s *Server) handleResignOtaRelease(c *gin.Context) {
 		BadRequest(c, "无效的版本 ID")
 		return
 	}
-	rel, err := s.otaSvc.ResignRelease(c.Request.Context(), id, ua.User.Username, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	rel, err := s.otaSvc.ResignRelease(c.Request.Context(), id, ua.User.Username, externalBaseURL(c, s.effectiveExternalURL()))
 	if err != nil {
 		BadRequest(c, err.Error())
 		return
@@ -128,7 +128,7 @@ func (s *Server) handleBatchResignOtaReleases(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&req)
 
-	res, err := s.otaSvc.BatchResignMismatchedReleases(c.Request.Context(), req.IncludeThirdParty, ua.User.Username, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	res, err := s.otaSvc.BatchResignMismatchedReleases(c.Request.Context(), req.IncludeThirdParty, ua.User.Username, externalBaseURL(c, s.effectiveExternalURL()))
 	if err != nil {
 		BadRequest(c, err.Error())
 		return
@@ -147,7 +147,7 @@ func (s *Server) handleSyncOtaReleaseToCloud(c *gin.Context) {
 		BadRequest(c, err.Error())
 		return
 	}
-	s.otaSvc.EnrichRelease(rel, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	s.otaSvc.EnrichRelease(rel, externalBaseURL(c, s.effectiveExternalURL()))
 	OK(c, rel)
 }
 
@@ -186,7 +186,7 @@ func (s *Server) handleActivateOtaRelease(c *gin.Context) {
 		NotFound(c, "激活失败: "+err.Error())
 		return
 	}
-	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	baseURL := externalBaseURL(c, s.effectiveExternalURL())
 	if rel.IsAgentPackage {
 		s.otaSvc.TriggerAutoUpgradeForRelease(rel, baseURL)
 	}
@@ -280,7 +280,7 @@ func (s *Server) handleImportGitHubReleaseByTag(c *gin.Context) {
 		Channel:      strings.TrimSpace(req.Channel),
 		AutoActivate: autoAct,
 		AutoUpgrade:  autoUpg,
-		BaseURL:      externalBaseURL(c, s.cfg.Server.ExternalURL),
+		BaseURL:      externalBaseURL(c, s.effectiveExternalURL()),
 		Operator:     ua.User.Username,
 	})
 	if err != nil {
@@ -308,7 +308,7 @@ func (s *Server) handleUpdateOtaAutomationConfig(c *gin.Context) {
 	if saved.AutoUpgradeEnabled {
 		var activeRels []model.ApkRelease
 		s.db.Where("is_agent_package = ? AND is_active = ?", true, true).Find(&activeRels)
-		baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+		baseURL := externalBaseURL(c, s.effectiveExternalURL())
 		for i := range activeRels {
 			s.otaSvc.TriggerAutoUpgradeForRelease(&activeRels[i], baseURL)
 		}
@@ -350,7 +350,7 @@ func (s *Server) handleSyncGitHubReleases(c *gin.Context) {
 		IncludePrerelease: incPre,
 		AutoActivate:      autoCfg.AutoActivateOnSync,
 		AutoUpgrade:       autoCfg.AutoUpgradeEnabled,
-		BaseURL:           externalBaseURL(c, s.cfg.Server.ExternalURL),
+		BaseURL:           externalBaseURL(c, s.effectiveExternalURL()),
 		Operator:          ua.User.Username,
 	})
 	if err != nil {
@@ -387,7 +387,7 @@ func (s *Server) handleOtaDashboard(c *gin.Context) {
 
 	var activeReleases []model.ApkRelease
 	s.db.Where("is_active = ?", true).Find(&activeReleases)
-	s.otaSvc.EnrichReleases(activeReleases, externalBaseURL(c, s.cfg.Server.ExternalURL))
+	s.otaSvc.EnrichReleases(activeReleases, externalBaseURL(c, s.effectiveExternalURL()))
 
 	var pendingTasks, downloadedTasks, failedTasks int64
 	allowedIDs, unrestricted := auth.AllowedDeviceIDs(s.db, ua.Scope)
@@ -428,7 +428,7 @@ func (s *Server) handleOtaPush(c *gin.Context) {
 		BadRequest(c, "请选择要推送的 APK 版本")
 		return
 	}
-	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	baseURL := externalBaseURL(c, s.effectiveExternalURL())
 	res, err := s.otaSvc.PushUpgrade(req, ua.Scope, ua.User.Username, baseURL)
 	if err != nil {
 		BadRequest(c, err.Error())
@@ -446,7 +446,7 @@ func (s *Server) handleOtaApproveInstall(c *gin.Context) {
 		BadRequest(c, "请选择待批准的升级任务")
 		return
 	}
-	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	baseURL := externalBaseURL(c, s.effectiveExternalURL())
 	approved, pushedNow, err := s.otaSvc.ApproveInstall(req.TaskIDs, ua.Scope, baseURL)
 	if err != nil {
 		BadRequest(c, err.Error())
@@ -746,7 +746,7 @@ func (s *Server) handleDeleteRemoteConfig(c *gin.Context) {
 func (s *Server) handleListWallpapers(c *gin.Context) {
 	var list []model.WallpaperAsset
 	s.db.Order("id DESC").Find(&list)
-	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	baseURL := externalBaseURL(c, s.effectiveExternalURL())
 	out := make([]map[string]any, 0, len(list))
 	for _, w := range list {
 		out = append(out, map[string]any{
@@ -863,7 +863,7 @@ func (s *Server) handleDispatchWallpaper(c *gin.Context) {
 	var devices []model.Device
 	q.Find(&devices)
 
-	baseURL := externalBaseURL(c, s.cfg.Server.ExternalURL)
+	baseURL := externalBaseURL(c, s.effectiveExternalURL())
 	wpURL := fmt.Sprintf("%s/api/v1/agent/wallpaper-download/%d", baseURL, asset.ID)
 
 	sentNow := 0

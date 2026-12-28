@@ -96,7 +96,7 @@ func (s *Server) detectBootstrapNetworkURLs(c *gin.Context) (detectedLanUrls []s
 	}
 	detectedLanUrls = ota.NormalizeServerURLList(lanCandidates)
 
-	cfgExt := strings.TrimRight(strings.TrimSpace(s.cfg.Server.ExternalURL), "/")
+	cfgExt := strings.TrimRight(strings.TrimSpace(s.effectiveExternalURL()), "/")
 	if cfgExt != "" && !netdiag.IsLoopbackHost(cfgExt) {
 		detectedExternalUrl = cfgExt
 	} else if reqOrigin := requestOriginURL(c); reqOrigin != "" && !netdiag.IsLoopbackHost(reqOrigin) && !isLanOrPrivateURL(reqOrigin) {
@@ -313,14 +313,14 @@ func (s *Server) handleCreateBootstrapLink(c *gin.Context) {
 		}
 	}
 	if extBase == "" {
-		fallbackExt := externalBaseURL(c, s.cfg.Server.ExternalURL)
+		fallbackExt := externalBaseURL(c, s.effectiveExternalURL())
 		if fallbackExt != "" && !netdiag.IsLoopbackHost(fallbackExt) && !isLanOrPrivateURL(fallbackExt) {
 			extBase = fallbackExt
 		}
 	}
 	// Ensure at least one QR URL is always populated when caller passed a custom non-loopback address
 	if lanBase == "" && extBase == "" {
-		if fallback := externalBaseURL(c, s.cfg.Server.ExternalURL); fallback != "" {
+		if fallback := externalBaseURL(c, s.effectiveExternalURL()); fallback != "" {
 			extBase = fallback
 		}
 	}

@@ -371,7 +371,7 @@ func (s *Server) handleEnterpriseQR(c *gin.Context) {
 		serverURL = reqServerURLs[0]
 	}
 	if serverURL == "" {
-		serverURL = externalBaseURL(c, s.cfg.Server.ExternalURL)
+		serverURL = externalBaseURL(c, s.effectiveExternalURL())
 	}
 	effectiveServerURLs := []string{}
 	if len(reqServerURLs) > 0 {

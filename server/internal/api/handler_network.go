@@ -30,11 +30,11 @@ func (s *Server) buildSummaryOptions() netdiag.SummaryOptions {
 	return netdiag.SummaryOptions{
 		RawHTTPAddr:       s.cfg.Server.HttpAddr,
 		BoundHTTPAddr:     s.boundHTTPAddr,
-		ExternalURL:       s.cfg.Server.ExternalURL,
+		ExternalURL:       s.effectiveExternalURL(),
 		Socks5Enabled:     s.cfg.Socks5.Enabled,
 		Socks5UnifiedAddr: s.cfg.Socks5.UnifiedAddr,
 		Socks5BoundAddr:   socksBound,
-		Socks5PublicHost:  s.cfg.Socks5.PublicHost,
+		Socks5PublicHost:  s.configuredSocks5PublicHost(),
 		Socks5PortPoolMin: s.cfg.Socks5.PortPoolMin,
 		Socks5PortPoolMax: s.cfg.Socks5.PortPoolMax,
 		TunnelTLSAddr:     s.cfg.Server.TunnelTLSAddr,
@@ -42,14 +42,14 @@ func (s *Server) buildSummaryOptions() netdiag.SummaryOptions {
 }
 
 func (s *Server) effectiveSocks5Host(c *gin.Context) string {
-	host := strings.TrimSpace(s.cfg.Socks5.PublicHost)
+	host := s.configuredSocks5PublicHost()
 	if host != "" && !netdiag.IsLoopbackHost(host) {
 		return host
 	}
 	if lanIP := netdiag.BestNonLoopbackHost(); lanIP != "" {
 		return lanIP
 	}
-	if ext := strings.TrimSpace(s.cfg.Server.ExternalURL); ext != "" && !netdiag.IsLoopbackHost(ext) {
+	if ext := s.effectiveExternalURL(); ext != "" && !netdiag.IsLoopbackHost(ext) {
 		if h := netdiag.ExtractHost(ext); h != "" && !netdiag.IsLoopbackHost(h) {
 			return h
 		}
@@ -289,7 +289,7 @@ func (s *Server) handleCreatePhoneProbe(c *gin.Context) {
 		summary := netdiag.CollectQuickSummary(c.Request.Context(), s.buildSummaryOptions())
 		targetURL = summary.RecommendedURL
 		if targetURL == "" {
-			targetURL = externalBaseURL(c, s.cfg.Server.ExternalURL)
+			targetURL = externalBaseURL(c, s.effectiveExternalURL())
 		}
 	}
 

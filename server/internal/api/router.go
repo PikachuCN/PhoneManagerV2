@@ -3,10 +3,13 @@ package api
 import (
 	"encoding/json"
 	"io/fs"
+	"log"
 	"net/http"
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +22,7 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/remote"
 	"github.com/phonemanager/phonemanager-server/internal/socks5"
 	"github.com/phonemanager/phonemanager-server/internal/store"
+	"github.com/phonemanager/phonemanager-server/internal/syssettings"
 	"github.com/phonemanager/phonemanager-server/internal/tunnel"
 	"github.com/phonemanager/phonemanager-server/internal/worker"
 	"github.com/phonemanager/phonemanager-server/webdist"
@@ -30,20 +34,22 @@ var gormSession = gorm.Session{}
 
 // Server aggregates all domain services and builds the Gin HTTP/WS router.
 type Server struct {
-	cfg       *config.Config
-	buildInfo config.BuildInfo
-	startedAt time.Time
-	store     *store.Store
-	db        *gorm.DB
-	jwt       *auth.JWTManager
-	passkeys  *auth.PasskeyService
-	hub       *tunnel.Hub
-	socksSrv  *socks5.Server
-	portMgr   *socks5.PortManager
-	webAdbGW  *remote.WebAdbGateway
-	accHub    *remote.AccessibilityHub
-	otaSvc    *ota.Service
-	mcmsSvc   *mcms.SyncService
+	cfg           *config.Config
+	buildInfo     config.BuildInfo
+	startedAt     time.Time
+	store         *store.Store
+	db            *gorm.DB
+	jwt           *auth.JWTManager
+	passkeys      atomic.Pointer[auth.PasskeyService]
+	sysSettings   *syssettings.Manager
+	geocoder      *worker.Geocoder
+	hub           *tunnel.Hub
+	socksSrv      *socks5.Server
+	portMgr       *socks5.PortManager
+	webAdbGW      *remote.WebAdbGateway
+	accHub        *remote.AccessibilityHub
+	otaSvc        *ota.Service
+	mcmsSvc       *mcms.SyncService
 	cfgCache      *worker.RemoteConfigCache
 	quotaGuard    *worker.TrafficQuotaGuard
 	hbProc        *worker.HeartbeatProcessor
@@ -52,6 +58,10 @@ type Server struct {
 	snapshots     *remote.SnapshotStore
 	phoneProbes   *netdiag.PhoneProbeStore
 	boundHTTPAddr string
+
+	amapProxyClient      *http.Client
+	amapUpstreamMu       sync.RWMutex
+	amapUpstreamResolver func(proxyPath string) (string, bool)
 }
 
 // Dependencies bundles constructed services injected into the HTTP API layer.
@@ -61,6 +71,8 @@ type Dependencies struct {
 	Store         *store.Store
 	JWT           *auth.JWTManager
 	Passkeys      *auth.PasskeyService
+	SysSettings   *syssettings.Manager
+	Geocoder      *worker.Geocoder
 	Hub           *tunnel.Hub
 	SocksSrv      *socks5.Server
 	PortMgr       *socks5.PortManager
@@ -125,29 +137,84 @@ func NewServer(deps Dependencies) *Server {
 		probes = netdiag.NewPhoneProbeStore()
 	}
 
+	sysMgr := deps.SysSettings
+	autoWiredSettings := false
+	if sysMgr == nil && deps.Store != nil {
+		if m, err := syssettings.NewManager(deps.Store.DB, deps.Cfg); err == nil {
+			sysMgr = m
+			autoWiredSettings = true
+		} else {
+			log.Printf("[api] init default syssettings manager failed: %v", err)
+		}
+	}
+
+	geocoder := deps.Geocoder
+	if geocoder == nil && deps.Store != nil {
+		amapKey := ""
+		if sysMgr != nil {
+			amapKey = sysMgr.GetEffective().Map.AMapRestKey
+		} else if deps.Cfg != nil {
+			amapKey = deps.Cfg.AMap.Key
+		}
+		geocoder = worker.NewGeocoder(deps.Store.DB, amapKey)
+		if sysMgr != nil {
+			geocoder.SetAPIKey(amapKey)
+		}
+	}
+
 	srv := &Server{
-		cfg:           deps.Cfg,
-		buildInfo:     deps.BuildInfo,
-		startedAt:     time.Now().UTC(),
-		store:         deps.Store,
-		db:            deps.Store.DB,
-		jwt:           deps.JWT,
-		passkeys:      deps.Passkeys,
-		hub:           deps.Hub,
-		socksSrv:      deps.SocksSrv,
-		portMgr:       deps.PortMgr,
-		webAdbGW:      deps.WebAdbGW,
-		accHub:        deps.AccHub,
-		otaSvc:        deps.OtaSvc,
-		mcmsSvc:       deps.McmsSvc,
-		cfgCache:      deps.CfgCache,
-		quotaGuard:    quotaGuard,
-		hbProc:        deps.HbProc,
-		alertEval:     deps.AlertEval,
-		geo:           geo,
-		snapshots:     snaps,
-		phoneProbes:   probes,
-		boundHTTPAddr: deps.BoundHTTPAddr,
+		cfg:             deps.Cfg,
+		buildInfo:       deps.BuildInfo,
+		startedAt:       time.Now().UTC(),
+		store:           deps.Store,
+		db:              deps.Store.DB,
+		jwt:             deps.JWT,
+		sysSettings:     sysMgr,
+		geocoder:        geocoder,
+		hub:             deps.Hub,
+		socksSrv:        deps.SocksSrv,
+		portMgr:         deps.PortMgr,
+		webAdbGW:        deps.WebAdbGW,
+		accHub:          deps.AccHub,
+		otaSvc:          deps.OtaSvc,
+		mcmsSvc:         deps.McmsSvc,
+		cfgCache:        deps.CfgCache,
+		quotaGuard:      quotaGuard,
+		hbProc:          deps.HbProc,
+		alertEval:       deps.AlertEval,
+		geo:             geo,
+		snapshots:       snaps,
+		phoneProbes:     probes,
+		boundHTTPAddr:   deps.BoundHTTPAddr,
+		amapProxyClient: newAMapProxyClient(),
+	}
+	if deps.Passkeys != nil {
+		srv.passkeys.Store(deps.Passkeys)
+	}
+
+	if autoWiredSettings && sysMgr != nil {
+		sysMgr.OnChange(func(next syssettings.EffectiveSettings) {
+			if srv.jwt != nil {
+				srv.jwt.SetExpireHours(next.Auth.JWTExpireHours)
+			}
+			if srv.cfg != nil {
+				if err := srv.ReloadPasskeys(next.AuthConfig(srv.cfg.Auth.JWTSecret)); err != nil {
+					log.Printf("[settings] reload passkey service failed: %v", err)
+				}
+			}
+			if srv.socksSrv != nil {
+				srv.socksSrv.SetDefaultStickyTTL(time.Duration(next.Site.Socks5StickyTTLSeconds) * time.Second)
+			}
+			if srv.otaSvc != nil {
+				srv.otaSvc.SetExternalURL(next.Site.ExternalURL)
+			}
+			if srv.hbProc != nil {
+				srv.hbProc.SetExternalURL(next.Site.ExternalURL)
+			}
+			if srv.geocoder != nil {
+				srv.geocoder.SetAPIKey(next.Map.AMapRestKey)
+			}
+		})
 	}
 
 	if deps.Hub != nil {
@@ -164,6 +231,20 @@ func NewServer(deps Dependencies) *Server {
 	}
 
 	return srv
+}
+
+func (s *Server) getPasskeys() *auth.PasskeyService {
+	return s.passkeys.Load()
+}
+
+// ReloadPasskeys atomically rebuilds and swaps the active WebAuthn PasskeyService instance.
+func (s *Server) ReloadPasskeys(authCfg config.AuthConfig) error {
+	svc, err := auth.NewPasskeyService(s.db, authCfg)
+	if err != nil {
+		return err
+	}
+	s.passkeys.Store(svc)
+	return nil
 }
 
 // AuthenticateAgent exposes device credential verification for raw TLS TCP tunnel listeners.
@@ -199,6 +280,10 @@ func (s *Server) Router() *gin.Engine {
 	v1.POST("/auth/passkeys/login/begin", s.handlePasskeyLoginBegin)
 	v1.POST("/auth/passkeys/login/finish", s.handlePasskeyLoginFinish)
 	v1.POST("/webhooks/agent-source-build", s.handleWebhookAgentSourceBuild)
+
+	// ---- AMap JS API 2.0 Security Proxy (no JWT; protected by WebJSKey match & strict upstream allowlist) ----
+	v1.Any("/amap/_AMapService/*proxyPath", s.handleAMapServiceProxy)
+	r.Any("/_AMapService/*proxyPath", s.handleAMapServiceProxy)
 
 	// ---- Agent Endpoints (Enrollment + Device Secret Auth + Smux v2 WS Tunnel) ----
 	agent := v1.Group("/agent")
@@ -249,6 +334,14 @@ func (s *Server) Router() *gin.Engine {
 		authed.POST("/system/geo-download", s.RequirePerm("config:manage"), s.handleGeoDownload)
 		authed.POST("/system/geo-upload", s.RequirePerm("config:manage"), s.handleGeoUpload)
 		authed.POST("/system/purge", s.RequirePerm("backup:manage"), s.handleGlobalPurge)
+
+		// System Settings & Map Client Config
+		authed.GET("/system/map-config", s.RequirePerm("device:list", "system:settings"), s.handleGetMapConfig)
+		authed.GET("/system/settings", s.RequirePerm("system:settings"), s.handleGetSystemSettings)
+		authed.PUT("/system/settings", s.RequirePerm("system:settings"), s.handleUpdateSystemSettings)
+		authed.POST("/system/settings/reset", s.RequirePerm("system:settings"), s.handleResetSystemSettings)
+		authed.POST("/system/settings/test-amap", s.RequirePerm("system:settings"), s.handleTestAMapGeocode)
+		authed.POST("/system/settings/run-retention", s.RequirePerm("system:settings", "backup:manage"), s.handleRunRetentionCleanupNow)
 
 		// Devices
 		devs := authed.Group("/devices")
