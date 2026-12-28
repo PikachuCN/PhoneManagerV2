@@ -1,5 +1,7 @@
 import {
   AppstoreOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
   HomeOutlined,
   PlayCircleOutlined,
   RetweetOutlined,
@@ -27,9 +29,10 @@ import {
   Typography,
   message,
 } from 'antd';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatRecordDuration, useCanvasRecorder } from '@/hooks/useCanvasRecorder';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { useStageFullscreen } from '@/hooks/useStageFullscreen';
 import { formatBytes } from '@/utils/format';
 import {
   KeyCode,
@@ -37,6 +40,9 @@ import {
   startScrcpy,
   type ScrcpyClientHandle,
 } from '@/utils/webadb/scrcpyClient';
+import FullscreenStageToolbar, {
+  type FullscreenToolbarAction,
+} from './FullscreenStageToolbar';
 
 interface Props {
   adb: Adb;
@@ -46,9 +52,19 @@ interface Props {
 
 const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => {
   const { isNarrowScreen } = useResponsiveLayout();
+  const stageRef = useRef<HTMLDivElement>(null);
+  const stageBodyRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const handleRef = useRef<ScrcpyClientHandle | null>(null);
   const mouseDownRef = useRef(false);
+
+  const {
+    isFullscreen,
+    isCssFullscreen,
+    toggleFullscreen,
+    exitFullscreen,
+    getPopupContainer,
+  } = useStageFullscreen(stageRef);
 
   const recorder = useCanvasRecorder(
     canvasRef,
@@ -62,6 +78,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
   const [pushProgress, setPushProgress] = useState(0);
   const [err, setErr] = useState('');
   const [deviceSize, setDeviceSize] = useState({ w: 0, h: 0 });
+  const [stageBounds, setStageBounds] = useState({ w: 0, h: 0 });
   const [decoderName, setDecoderName] = useState('');
   const [controlEnabled, setControlEnabled] = useState(true);
   const [canvasKey, setCanvasKey] = useState(0);
@@ -123,6 +140,53 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adb]);
+
+  useEffect(() => {
+    const el = stageBodyRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageBounds({ w: Math.floor(rect.width), h: Math.floor(rect.height) });
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(() => measure());
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const el = stageBodyRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageBounds({ w: Math.floor(rect.width), h: Math.floor(rect.height) });
+      }
+    };
+    measure();
+    const rafId = window.requestAnimationFrame(measure);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isFullscreen, isCssFullscreen]);
+
+  const fittedCanvasBox = useMemo(() => {
+    if (
+      !isFullscreen ||
+      stageBounds.w <= 0 ||
+      stageBounds.h <= 0 ||
+      deviceSize.w <= 0 ||
+      deviceSize.h <= 0
+    ) {
+      return null;
+    }
+    const scale = Math.min(stageBounds.w / deviceSize.w, stageBounds.h / deviceSize.h);
+    return {
+      width: Math.max(1, Math.floor(deviceSize.w * scale)),
+      height: Math.max(1, Math.floor(deviceSize.h * scale)),
+    };
+  }, [isFullscreen, stageBounds, deviceSize]);
 
   useEffect(() => {
     if (!running) return;
@@ -206,6 +270,12 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
   };
 
   const onKeyDown = async (e: React.KeyboardEvent) => {
+    if (isFullscreen && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      void exitFullscreen();
+      return;
+    }
     const h = handleRef.current;
     if (!h) return;
     e.preventDefault();
@@ -292,9 +362,78 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
     <div style={{ width: 'min(260px, 80vw)', maxWidth: 'min(280px, 86vw)' }}>{qualitySliders}</div>
   );
 
+  const fullscreenActions: FullscreenToolbarAction[] = useMemo(
+    () => [
+      {
+        key: 'back',
+        label: '返回',
+        tooltip: '返回（画布内右键也可返回）',
+        icon: <RollbackOutlined />,
+        disabled: !running,
+        onClick: () => {
+          void handleRef.current?.back();
+        },
+      },
+      {
+        key: 'home',
+        label: '桌面',
+        icon: <HomeOutlined />,
+        disabled: !running,
+        onClick: () => {
+          void handleRef.current?.home();
+        },
+      },
+      {
+        key: 'appSwitch',
+        label: '多任务',
+        icon: <AppstoreOutlined />,
+        disabled: !running,
+        onClick: () => {
+          void handleRef.current?.appSwitch();
+        },
+      },
+      {
+        key: 'volumeUp',
+        label: '音量+',
+        icon: <SoundOutlined />,
+        disabled: !running,
+        onClick: () => {
+          void handleRef.current?.volumeUp();
+        },
+      },
+      {
+        key: 'volumeDown',
+        label: '音量-',
+        icon: <SoundOutlined />,
+        disabled: !running,
+        onClick: () => {
+          void handleRef.current?.volumeDown();
+        },
+      },
+      {
+        key: 'rotate',
+        label: '旋转',
+        icon: <RetweetOutlined />,
+        disabled: !running,
+        onClick: () => {
+          void handleRef.current?.rotate();
+        },
+      },
+    ],
+    [running],
+  );
+
   const stageHeight = isNarrowScreen
     ? 'clamp(320px, 50dvh, 480px)'
     : 'clamp(360px, 64dvh, 660px)';
+
+  const stageClassName = [
+    'pm-remote-stage',
+    isFullscreen ? 'is-fullscreen' : '',
+    isCssFullscreen ? 'is-css-fullscreen' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <div
@@ -307,21 +446,22 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
     >
       {/* 左侧（宽屏）/ 上方（窄屏）：竖屏手机画布舞台 */}
       <div
-        className="pm-remote-stage"
+        ref={stageRef}
+        className={stageClassName}
         style={{
           flex: isNarrowScreen ? 'none' : '1 1 0',
           minWidth: 0,
-          height: stageHeight,
-          padding: '10px 10px 8px',
+          height: isFullscreen ? '100dvh' : stageHeight,
+          padding: isFullscreen ? 0 : '10px 10px 8px',
           flexDirection: 'column',
           justifyContent: 'space-between',
         }}
       >
-        {/* 顶部悬浮实时状态条 */}
+        {/* 顶部悬浮实时状态条（全屏态隐藏以释放垂直空间，改由顶部悬浮 HUD 控制条接管） */}
         <div
           style={{
             width: '100%',
-            display: 'flex',
+            display: isFullscreen ? 'none' : 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
             flexWrap: 'wrap',
@@ -335,69 +475,87 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
               {running ? 'Scrcpy H.264 实时流' : starting ? '正在初始化投屏...' : '待机'}
             </span>
           </Space>
-          {running && (
-            <Space size={6} wrap>
-              <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
-                {deviceSize.w}×{deviceSize.h}
-              </Tag>
-              <Tag color="green" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
-                {fps} fps
-              </Tag>
-              {decoderName && (
-                <Tag color="purple" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
-                  {decoderName}
+          <Space size={6} wrap>
+            {running && (
+              <>
+                <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
+                  {deviceSize.w}×{deviceSize.h}
                 </Tag>
-              )}
-              {recorder.recording ? (
-                <Tooltip
-                  title={`正在录制本地画布（${formatBytes(recorder.bytesRecorded)} · .${recorder.fileExt}），点击停止并自动下载`}
-                >
-                  <Button
-                    size="small"
-                    type="primary"
-                    danger
-                    icon={<StopOutlined />}
-                    onClick={() => recorder.stop()}
-                    style={{
-                      height: 22,
-                      paddingInline: 8,
-                      fontSize: 11,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 4,
-                    }}
+                <Tag color="green" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
+                  {fps} fps
+                </Tag>
+                {decoderName && (
+                  <Tag
+                    color="purple"
+                    style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}
                   >
-                    <span className="pm-rec-dot" style={{ width: 6, height: 6, background: '#fff' }} />
-                    <span>
-                      停止保存 {formatRecordDuration(recorder.durationSec)}
-                    </span>
-                  </Button>
-                </Tooltip>
-              ) : (
-                <Tooltip
-                  title={
-                    recorder.supported
-                      ? `在浏览器端即看即录当前画面直存本地电脑（.${recorder.fileExt}），零服务端磁盘占用`
-                      : '当前浏览器不支持 MediaRecorder 画布录屏'
-                  }
-                >
-                  <Button
-                    size="small"
-                    icon={<VideoCameraOutlined />}
-                    disabled={!recorder.supported}
-                    onClick={() => recorder.start()}
-                    style={{ height: 22, paddingInline: 8, fontSize: 11 }}
+                    {decoderName}
+                  </Tag>
+                )}
+                {recorder.recording ? (
+                  <Tooltip
+                    title={`正在录制本地画布（${formatBytes(recorder.bytesRecorded)} · .${recorder.fileExt}），点击停止并自动下载`}
                   >
-                    本地录屏
-                  </Button>
-                </Tooltip>
-              )}
-            </Space>
-          )}
+                    <Button
+                      size="small"
+                      type="primary"
+                      danger
+                      icon={<StopOutlined />}
+                      onClick={() => recorder.stop()}
+                      style={{
+                        height: 22,
+                        paddingInline: 8,
+                        fontSize: 11,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                      }}
+                    >
+                      <span
+                        className="pm-rec-dot"
+                        style={{ width: 6, height: 6, background: '#fff' }}
+                      />
+                      <span>停止保存 {formatRecordDuration(recorder.durationSec)}</span>
+                    </Button>
+                  </Tooltip>
+                ) : (
+                  <Tooltip
+                    title={
+                      recorder.supported
+                        ? `在浏览器端即看即录当前画面直存本地电脑（.${recorder.fileExt}），零服务端磁盘占用`
+                        : '当前浏览器不支持 MediaRecorder 画布录屏'
+                    }
+                  >
+                    <Button
+                      size="small"
+                      icon={<VideoCameraOutlined />}
+                      disabled={!recorder.supported}
+                      onClick={() => recorder.start()}
+                      style={{ height: 22, paddingInline: 8, fontSize: 11 }}
+                    >
+                      本地录屏
+                    </Button>
+                  </Tooltip>
+                )}
+              </>
+            )}
+            <Tooltip title={isFullscreen ? '退出全屏 (Esc)' : '全屏显示'}>
+              <Button
+                size="small"
+                aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+                icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                onClick={() => void toggleFullscreen()}
+                style={{ height: 22, paddingInline: 8, fontSize: 11 }}
+              >
+                {isFullscreen ? '退出全屏' : '全屏'}
+              </Button>
+            </Tooltip>
+          </Space>
         </div>
 
-        {/* 中央画布区 */}
+        {/* 中央画布区（全屏切换时严禁变更父节点或 canvasKey，确保解码与录屏 0 中断） */}
         <div
+          ref={stageBodyRef}
           style={{
             flex: 1,
             minHeight: 0,
@@ -406,7 +564,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
             alignItems: 'center',
             justifyContent: 'center',
             overflow: 'hidden',
-            paddingBlock: 4,
+            paddingBlock: isFullscreen ? 0 : 4,
           }}
         >
           {!running && !starting && (
@@ -441,20 +599,23 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
             onKeyDown={onKeyDown}
             style={{
               display: running ? 'block' : 'none',
+              width: fittedCanvasBox ? fittedCanvasBox.width : undefined,
+              height: fittedCanvasBox ? fittedCanvasBox.height : undefined,
               maxWidth: '100%',
               maxHeight: '100%',
               objectFit: 'contain',
               cursor: 'crosshair',
               outline: 'none',
-              borderRadius: 6,
+              borderRadius: isFullscreen ? 0 : 6,
             }}
           />
         </div>
 
-        {/* 底部精简交互提示条（替代占高的大号 Alert） */}
+        {/* 底部精简交互提示条（全屏态隐藏以最大化画面空间） */}
         <div
           style={{
             width: '100%',
+            display: isFullscreen ? 'none' : 'block',
             textAlign: 'center',
             fontSize: 11,
             color: '#94a3b8',
@@ -465,6 +626,39 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
         >
           左键点按/拖拽 = 触控滑动 · 右键 = 返回 · 点击画布支持键盘直接输入
         </div>
+
+        {/* 全屏态顶部半透明可折叠悬浮控制条 */}
+        {isFullscreen && (
+          <FullscreenStageToolbar
+            channelLabel={
+              running ? 'Scrcpy H.264' : starting ? '正在初始化投屏...' : 'Scrcpy 待机'
+            }
+            status={running ? 'processing' : 'default'}
+            resolution={running && deviceSize.w > 0 ? `${deviceSize.w}×${deviceSize.h}` : undefined}
+            fps={running ? fps : undefined}
+            decoderName={running ? decoderName : undefined}
+            actions={fullscreenActions}
+            recorder={{
+              supported: recorder.supported,
+              recording: recorder.recording,
+              durationSec: recorder.durationSec,
+              bytesRecorded: recorder.bytesRecorded,
+              fileExt: recorder.fileExt,
+              disabled: !running,
+              disabledReason: !running ? '请先启动投屏后再开启本地录屏' : undefined,
+              onStart: () => {
+                recorder.start();
+              },
+              onStop: () => {
+                recorder.stop();
+              },
+            }}
+            onExitFullscreen={() => {
+              void exitFullscreen();
+            }}
+            getPopupContainer={getPopupContainer}
+          />
+        )}
       </div>
 
       {/* 右侧（宽屏）/ 下方（窄屏）：操控与参数工作台 */}
@@ -483,7 +677,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
           gap: 10,
         }}
       >
-        {/* 投屏开关 + 快捷参数弹窗入口 */}
+        {/* 投屏开关 + 快捷参数弹窗入口 + 全屏入口 */}
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           {!running ? (
             <Button
@@ -512,9 +706,16 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
             overlayInnerStyle={{ maxWidth: 'min(280px, 86vw)' }}
           >
             <Tooltip title="画质与码率参数">
-              <Button icon={<SettingOutlined />} />
+              <Button icon={<SettingOutlined />} aria-label="画质与码率参数" />
             </Tooltip>
           </Popover>
+          <Tooltip title={isFullscreen ? '退出全屏 (Esc)' : '全屏显示'}>
+            <Button
+              aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+              icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+              onClick={() => void toggleFullscreen()}
+            />
+          </Tooltip>
         </div>
 
         {starting && pushProgress > 0 && pushProgress < 100 && (

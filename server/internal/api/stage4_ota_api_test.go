@@ -421,3 +421,118 @@ func TestAppBootAutoInitializesEnterpriseKeystore(t *testing.T) {
 		t.Fatalf("expected app.Boot to auto-initialize enterprise keystore, got %+v", ksInfo)
 	}
 }
+
+func TestListOtaReleasesRBACForRemoteWebAdb(t *testing.T) {
+	h, _, _ := setupTestRouterWithDir(t)
+
+	// Login as admin
+	rec, env := doJSON(t, h, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "admin",
+		"password": "admin123",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin login failed: %d %s", rec.Code, rec.Body.String())
+	}
+	adminToken := env["data"].(map[string]any)["token"].(string)
+	adminHdr := map[string]string{"Authorization": "Bearer " + adminToken}
+
+	// Upload one Agent APK so GET /api/v1/ota/releases?packageScope=agent returns concrete data
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	_ = mw.WriteField("channel", "stable")
+	fw, _ := mw.CreateFormFile("file", "agent-rescue.apk")
+	_, _ = fw.Write(makeMiniAgentAPK(t, "com.mcms.phonemanager.agent", "3.0.7", 30007))
+	_ = mw.Close()
+	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/ota/releases", &mp)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upReq.Header.Set("Authorization", "Bearer "+adminToken)
+	upRec := httptest.NewRecorder()
+	h.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("upload agent apk failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+
+	// Create a role with ONLY device:webadb:remote permission
+	rec, env = doJSON(t, h, http.MethodPost, "/api/v1/roles", map[string]any{
+		"code":            "remote_webadb_only",
+		"name":            "仅远程WebADB角色",
+		"dataScope":       "all",
+		"permissionCodes": []string{"device:webadb:remote"},
+	}, adminHdr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create remote_webadb_only role failed: %d %s", rec.Code, rec.Body.String())
+	}
+	webAdbRoleID := uint(env["data"].(map[string]any)["id"].(float64))
+
+	rec, _ = doJSON(t, h, http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "webadb_rescue_user",
+		"password": "password123",
+		"roleIds":  []uint{webAdbRoleID},
+	}, adminHdr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create webadb_rescue_user failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec, env = doJSON(t, h, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "webadb_rescue_user",
+		"password": "password123",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("webadb_rescue_user login failed: %d %s", rec.Code, rec.Body.String())
+	}
+	webAdbToken := env["data"].(map[string]any)["token"].(string)
+	webAdbHdr := map[string]string{"Authorization": "Bearer " + webAdbToken}
+
+	// Role with ONLY device:webadb:remote MUST be allowed to list OTA releases (200)
+	rec, env = doJSON(t, h, http.MethodGet, "/api/v1/ota/releases?packageScope=agent", nil, webAdbHdr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for device:webadb:remote on GET /api/v1/ota/releases, got %d %s", rec.Code, rec.Body.String())
+	}
+	releases, ok := env["data"].([]any)
+	if !ok || len(releases) != 1 {
+		t.Fatalf("expected 1 agent release returned, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Still must NOT be allowed to push OTA without ota:push (403)
+	rec, _ = doJSON(t, h, http.MethodPost, "/api/v1/ota/push", map[string]any{"releaseId": 1}, webAdbHdr)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for device:webadb:remote on POST /api/v1/ota/push, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Create a role without any of ota:view / ota:push / device:usb:provision / device:webadb:remote
+	rec, env = doJSON(t, h, http.MethodPost, "/api/v1/roles", map[string]any{
+		"code":            "plain_device_viewer",
+		"name":            "仅设备列表只读",
+		"dataScope":       "all",
+		"permissionCodes": []string{"device:list"},
+	}, adminHdr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create plain_device_viewer role failed: %d %s", rec.Code, rec.Body.String())
+	}
+	viewerRoleID := uint(env["data"].(map[string]any)["id"].(float64))
+
+	rec, _ = doJSON(t, h, http.MethodPost, "/api/v1/users", map[string]any{
+		"username": "plain_viewer_user",
+		"password": "password123",
+		"roleIds":  []uint{viewerRoleID},
+	}, adminHdr)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create plain_viewer_user failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec, env = doJSON(t, h, http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"username": "plain_viewer_user",
+		"password": "password123",
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("plain_viewer_user login failed: %d %s", rec.Code, rec.Body.String())
+	}
+	viewerToken := env["data"].(map[string]any)["token"].(string)
+	viewerHdr := map[string]string{"Authorization": "Bearer " + viewerToken}
+
+	// Role without relevant permissions MUST still be blocked with 403
+	rec, _ = doJSON(t, h, http.MethodGet, "/api/v1/ota/releases", nil, viewerHdr)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for plain_device_viewer on GET /api/v1/ota/releases, got %d %s", rec.Code, rec.Body.String())
+	}
+}

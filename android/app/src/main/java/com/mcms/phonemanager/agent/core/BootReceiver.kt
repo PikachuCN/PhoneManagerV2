@@ -28,6 +28,9 @@ class BootReceiver : BroadcastReceiver() {
                 if (AgentConfig.getServerUrls(context).isNotEmpty()) {
                     CoreManageService.start(context)
                 }
+                if (action == Intent.ACTION_USER_PRESENT) {
+                    CoreManageService.notifyScreenInteractiveOrUnlocked()
+                }
             }
         }
     }

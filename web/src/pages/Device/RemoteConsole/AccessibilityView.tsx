@@ -5,6 +5,8 @@ import {
   CloudUploadOutlined,
   DisconnectOutlined,
   DownOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
   HomeOutlined,
   LockOutlined,
   PlayCircleOutlined,
@@ -38,8 +40,12 @@ import {
 import type { MenuProps } from 'antd';
 import type { DataNode } from 'antd/es/tree';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import FullscreenStageToolbar, {
+  type FullscreenToolbarAction,
+} from '@/components/WebAdb/FullscreenStageToolbar';
 import { formatRecordDuration, useCanvasRecorder } from '@/hooks/useCanvasRecorder';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { useStageFullscreen } from '@/hooks/useStageFullscreen';
 import { buildWsUrl } from '@/services/api';
 import {
   listDeviceRecordings,
@@ -108,8 +114,17 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
   const { isNarrowScreen } = useResponsiveLayout();
 
   const wsRef = useRef<WebSocket | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const stageBodyRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
+
+  const {
+    isFullscreen,
+    isCssFullscreen,
+    toggleFullscreen,
+    exitFullscreen,
+    getPopupContainer,
+  } = useStageFullscreen(stageRef);
 
   // 独立画布：WebP 使用 2D 上下文，H.264 使用独立 WebGL/Bitmap/TinyH264 上下文，绝不混用！
   const webpCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -196,6 +211,21 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
     obs.observe(el);
     return () => obs.disconnect();
   }, []);
+
+  // 进出全屏时立即主动补测一次舞台区域尺寸，保证画布与 SVG 控件树红框零延迟 1:1 对齐
+  useEffect(() => {
+    const el = stageBodyRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageBounds({ w: Math.floor(rect.width), h: Math.floor(rect.height) });
+      }
+    };
+    measure();
+    const rafId = window.requestAnimationFrame(measure);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isFullscreen, isCssFullscreen]);
 
   // 初始化时探测是否有进行中的手机端后台录屏任务
   useEffect(() => {
@@ -1025,9 +1055,95 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
     setInputText('');
   };
 
+  const handleStartLocalRecord = useCallback(() => {
+    if (mode === 'h264' && !h264HasFrame) {
+      message.warning('正在等待高清 H.264 首帧画面，请稍候片刻再开始本地录屏');
+      return;
+    }
+    if (mode === 'webp' && webpSize.w <= 0) {
+      message.warning('正在等待截屏首帧画面，请稍候片刻再开始本地录屏');
+      return;
+    }
+    localRecorder.start();
+  }, [mode, h264HasFrame, webpSize.w, localRecorder]);
+
+  const fullscreenActions: FullscreenToolbarAction[] = useMemo(() => {
+    const base: FullscreenToolbarAction[] = [
+      {
+        key: 'back',
+        label: '返回',
+        tooltip: '返回（画布内右键也可返回）',
+        icon: <RollbackOutlined />,
+        disabled: !connected,
+        onClick: () =>
+          sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'back' } }),
+      },
+      {
+        key: 'home',
+        label: '桌面',
+        icon: <HomeOutlined />,
+        disabled: !connected,
+        onClick: () =>
+          sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'home' } }),
+      },
+      {
+        key: 'recents',
+        label: '多任务',
+        icon: <AppstoreOutlined />,
+        disabled: !connected,
+        onClick: () =>
+          sendAction({ type: 'acc_cmd', payload: { action: 'global', globalAction: 'recents' } }),
+      },
+      {
+        key: 'notifications',
+        label: '通知栏',
+        icon: <BellOutlined />,
+        disabled: !connected,
+        onClick: () =>
+          sendAction({
+            type: 'acc_cmd',
+            payload: { action: 'global', globalAction: 'notifications' },
+          }),
+      },
+      {
+        key: 'lock_screen',
+        label: '锁屏',
+        icon: <LockOutlined />,
+        disabled: !connected,
+        onClick: () =>
+          sendAction({
+            type: 'acc_cmd',
+            payload: { action: 'global', globalAction: 'lock_screen' },
+          }),
+      },
+    ];
+    if (mode === 'h264') {
+      base.push({
+        key: 'refresh_idr',
+        label: '刷新关键帧',
+        tooltip: '画面花屏或弱网卡顿时，立即请求手机补发 H.264 关键帧',
+        icon: <ReloadOutlined />,
+        disabled: !connected,
+        onClick: () => {
+          sendRawJson(wsRef.current, { type: 'proj_request_idr', payload: {} });
+          message.info('已请求手机端补发关键帧');
+        },
+      });
+    }
+    return base;
+  }, [connected, mode, sendAction, sendRawJson]);
+
   const stageHeight = isNarrowScreen
     ? 'clamp(320px, 50dvh, 480px)'
     : 'clamp(360px, 64dvh, 660px)';
+
+  const stageClassName = [
+    'pm-remote-stage',
+    isFullscreen ? 'is-fullscreen' : '',
+    isCssFullscreen ? 'is-css-fullscreen' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const phoneRecActive =
     phoneRecord?.status === 'pending' || phoneRecord?.status === 'recording';
@@ -1154,8 +1270,18 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
           )}
         </Space>
 
-        {/* 右侧：前端画布即看即录 + 手机端原生后台录屏 */}
+        {/* 右侧：前端画布即看即录 + 手机端原生后台录屏 + 全屏显示 */}
         <Space wrap size={8}>
+          <Tooltip title={isFullscreen ? '退出全屏 (Esc)' : '全屏沉浸式操控'}>
+            <Button
+              size="small"
+              aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+              icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+              onClick={() => void toggleFullscreen()}
+            >
+              {isFullscreen ? '退出全屏' : '全屏显示'}
+            </Button>
+          </Tooltip>
           {localRecorder.recording ? (
             <Tooltip
               title={`正在录制本地画布（${formatBytes(localRecorder.bytesRecorded)} · .${localRecorder.fileExt}），点击停止并自动下载`}
@@ -1186,17 +1312,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
                 size="small"
                 icon={<VideoCameraOutlined />}
                 disabled={!connected || !localRecorder.supported}
-                onClick={() => {
-                  if (mode === 'h264' && !h264HasFrame) {
-                    message.warning('正在等待高清 H.264 首帧画面，请稍候片刻再开始本地录屏');
-                    return;
-                  }
-                  if (mode === 'webp' && webpSize.w <= 0) {
-                    message.warning('正在等待截屏首帧画面，请稍候片刻再开始本地录屏');
-                    return;
-                  }
-                  localRecorder.start();
-                }}
+                onClick={handleStartLocalRecord}
               >
                 本地录屏
               </Button>
@@ -1308,21 +1424,22 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
       >
         {/* 左侧：竖屏手机实时交互画布舞台 */}
         <div
-          className="pm-remote-stage"
+          ref={stageRef}
+          className={stageClassName}
           style={{
             flex: isNarrowScreen ? 'none' : '1 1 44%',
             minWidth: 0,
-            height: stageHeight,
-            padding: '10px 10px 8px',
+            height: isFullscreen ? '100dvh' : stageHeight,
+            padding: isFullscreen ? 0 : '10px 10px 8px',
             flexDirection: 'column',
             justifyContent: 'space-between',
           }}
         >
-          {/* 顶部紧凑状态条 */}
+          {/* 顶部紧凑状态条（全屏态隐藏以释放空间，由悬浮控制条接管） */}
           <div
             style={{
               width: '100%',
-              display: 'flex',
+              display: isFullscreen ? 'none' : 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
               flexWrap: 'wrap',
@@ -1342,24 +1459,43 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
                   : '静默零开销态'}
               </span>
             </Space>
-            {connected && (
-              <Space size={4} wrap>
-                <Tag color="green" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
-                  {actualFps} fps
-                </Tag>
-                <Tag color="blue" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>
-                  {screenSize.w}×{screenSize.h}
-                </Tag>
-                {mode === 'h264' && h264DecoderName && (
+            <Space size={4} wrap>
+              {connected && (
+                <>
                   <Tag
-                    color="purple"
+                    color="green"
                     style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}
                   >
-                    {h264DecoderName}
+                    {actualFps} fps
                   </Tag>
-                )}
-              </Space>
-            )}
+                  <Tag
+                    color="blue"
+                    style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}
+                  >
+                    {screenSize.w}×{screenSize.h}
+                  </Tag>
+                  {mode === 'h264' && h264DecoderName && (
+                    <Tag
+                      color="purple"
+                      style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}
+                    >
+                      {h264DecoderName}
+                    </Tag>
+                  )}
+                </>
+              )}
+              <Tooltip title={isFullscreen ? '退出全屏 (Esc)' : '全屏显示'}>
+                <Button
+                  size="small"
+                  aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+                  icon={isFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                  onClick={() => void toggleFullscreen()}
+                  style={{ height: 22, paddingInline: 8, fontSize: 11 }}
+                >
+                  {isFullscreen ? '退出全屏' : '全屏'}
+                </Button>
+              </Tooltip>
+            </Space>
           </div>
 
           {/* 中央实时画布（底层视频画布与上层透明 SVG 红框叠层，杜绝 WebGL/2D 上下文冲突） */}
@@ -1373,7 +1509,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
               alignItems: 'center',
               justifyContent: 'center',
               overflow: 'hidden',
-              paddingBlock: 4,
+              paddingBlock: isFullscreen ? 0 : 4,
               position: 'relative',
             }}
           >
@@ -1414,7 +1550,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
                   width: fittedBox ? fittedBox.width : '100%',
                   height: fittedBox ? fittedBox.height : '100%',
                   cursor: 'crosshair',
-                  borderRadius: 6,
+                  borderRadius: isFullscreen ? 0 : 6,
                   overflow: 'hidden',
                   userSelect: 'none',
                   background: '#050811',
@@ -1501,6 +1637,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
           <div
             style={{
               width: '100%',
+              display: isFullscreen ? 'none' : 'block',
               textAlign: 'center',
               fontSize: 11,
               color: '#94a3b8',
@@ -1511,6 +1648,42 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
           >
             左键单击 / 长按(&gt;0.5s) / 拖拽滑动 · 右键返回
           </div>
+
+          {isFullscreen && (
+            <FullscreenStageToolbar
+              channelLabel={
+                connected
+                  ? mode === 'h264'
+                    ? '免 ADB H.264'
+                    : '无障碍 WebP'
+                  : connecting
+                  ? '正在建立会话...'
+                  : '无障碍待机'
+              }
+              status={connected ? 'success' : connecting ? 'processing' : 'default'}
+              resolution={connected ? `${screenSize.w}×${screenSize.h}` : undefined}
+              fps={connected ? actualFps : undefined}
+              decoderName={connected && mode === 'h264' && h264DecoderName ? h264DecoderName : undefined}
+              actions={fullscreenActions}
+              recorder={{
+                supported: localRecorder.supported,
+                recording: localRecorder.recording,
+                durationSec: localRecorder.durationSec,
+                bytesRecorded: localRecorder.bytesRecorded,
+                fileExt: localRecorder.fileExt,
+                disabled: !connected,
+                disabledReason: !connected ? '请先连接会话后再开启浏览器本地录屏' : undefined,
+                onStart: handleStartLocalRecord,
+                onStop: () => {
+                  localRecorder.stop();
+                },
+              }}
+              onExitFullscreen={() => {
+                void exitFullscreen();
+              }}
+              getPopupContainer={getPopupContainer}
+            />
+          )}
         </div>
 
         {/* 右侧：操控面板 + UI 控件树工作台 */}

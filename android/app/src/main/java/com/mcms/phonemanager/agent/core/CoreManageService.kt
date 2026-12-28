@@ -87,6 +87,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         val otaProgress: Int,
         val otaMessage: String,
         val otaUpdateSeq: Long,
+        val otaHasCachedApk: Boolean = false,
         val profile: AgentConfig.DeviceProfile = AgentConfig.DeviceProfile(),
         val quota: TrafficStatsTracker.QuotaStatus = TrafficStatsTracker.QuotaStatus(),
         val keepAliveMode: String = ScreenKeepAliveCoordinator.MODE_SMART,
@@ -201,6 +202,13 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             instanceRef.get()?.otaManager?.onPackageInstalled(packageName)
         }
 
+        fun notifyScreenInteractiveOrUnlocked() {
+            val svc = instanceRef.get() ?: return
+            if (svc.isOtaManagerReady()) {
+                svc.otaManager.onScreenInteractiveOrUnlocked()
+            }
+        }
+
         fun handleOtaInstallResult(context: Context, intent: Intent) {
             val svc = instanceRef.get()
             if (svc != null) {
@@ -267,6 +275,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 otaProgress = otaTask?.progress ?: 0,
                 otaMessage = otaTask?.message ?: "",
                 otaUpdateSeq = otaTask?.updateSeq ?: 0L,
+                otaHasCachedApk = svc?.let { if (it.isOtaManagerReady()) it.otaManager.hasVerifiedCachedApk() else false } ?: false,
                 profile = profile,
                 quota = quota,
                 keepAliveMode = AgentConfig.getKeepAliveMode(context),
@@ -508,6 +517,12 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         otaManager.startTask(taskJson)
     }
 
+    /** Immediately triggers installation for a locally verified cached OTA APK without re-downloading. */
+    fun retryCachedOtaInstall(): Boolean {
+        if (!isOtaManagerReady()) return false
+        return otaManager.installCachedApkNow()
+    }
+
     private fun handleUnbind() {
         heartbeatJob?.cancel()
         AgentAccessibilityService.getInstance()?.stopRemoteSession()
@@ -533,6 +548,9 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     }
 
     private fun handleWakeupVerify(reason: String) {
+        if ((reason == "user_present" || reason == "screen_on") && isOtaManagerReady()) {
+            otaManager.onScreenInteractiveOrUnlocked()
+        }
         if (!AgentConfig.isEnrolled(this)) {
             if (!enrollingFlag.get() && AgentConfig.getServerUrls(this).isNotEmpty()) {
                 triggerEnrollOrConnect()

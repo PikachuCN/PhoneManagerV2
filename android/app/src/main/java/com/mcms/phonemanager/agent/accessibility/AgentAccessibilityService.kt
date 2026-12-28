@@ -18,6 +18,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.mcms.phonemanager.agent.core.DeviceInfoCollector
 import com.mcms.phonemanager.agent.core.OemKeepAliveHelper
+import com.mcms.phonemanager.agent.core.OtaAutoConfirmMatcher
 import com.mcms.phonemanager.agent.core.RingLogBuffer
 import com.mcms.phonemanager.agent.projection.ProjectionAutoConfirmMatcher
 import kotlinx.coroutines.CoroutineScope
@@ -72,25 +73,6 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Known system package installer packages strictly allowed for gated OTA auto-confirm
-        private val TRUSTED_INSTALLER_PACKAGES = setOf(
-            "com.android.packageinstaller",
-            "com.google.android.packageinstaller",
-            "com.miui.packageinstaller",
-            "com.oplus.appdetail",
-            "com.coloros.appdetail",
-            "com.vivo.appfilter",
-            "com.bbk.appstore",
-            "com.huawei.appmarket",
-            "com.hihonor.appmarket",
-            "com.samsung.android.packageinstaller"
-        )
-
-        private val CONFIRM_BUTTON_LABELS = setOf(
-            "安装", "继续安装", "更新", "允许", "仍要安装", "确定",
-            "install", "update", "continue", "allow", "install anyway"
-        )
-
         private const val MAX_TREE_DEPTH = 18
         private const val MAX_TREE_NODES = 260
     }
@@ -130,6 +112,10 @@ class AgentAccessibilityService : AccessibilityService() {
     private var otaArmExpireMs: Long = 0L
     @Volatile
     private var lastOtaClickMs: Long = 0L
+    @Volatile
+    private var lastOtaClickCooldownMs: Long = 1_200L
+    private var otaTimeoutJob: Job? = null
+    private var otaProactiveScanJob: Job? = null
 
     // Strictly gated MediaProjection consent auto-confirm state (independent from otaArmedPackage)
     @Volatile
@@ -191,25 +177,21 @@ class AgentAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Strictly gated OTA package installer auto-confirm window
-        val armedPkg = otaArmedPackage ?: return
+        // 2. Strictly gated OTA package installer & security gatekeeper auto-confirm window
+        if (otaArmedPackage == null) return
         if (now > otaArmExpireMs) {
             disarmOtaAutoConfirm()
             return
         }
-        if (fgPkg == null || fgPkg !in TRUSTED_INSTALLER_PACKAGES) return
-        if (now - lastOtaClickMs < 1500L) return
-
-        val root = rootInActiveWindow ?: return
-        try {
-            // Confirm only if installer window is showing an active install button
-            if (tryClickInstallerConfirm(root, armedPkg)) {
-                lastOtaClickMs = now
-                RingLogBuffer.i("Accessibility", "Gated OTA auto-confirm clicked for $armedPkg")
-            }
-        } catch (_: Exception) {
-        } finally {
-            recycleCompat(root)
+        val shouldInspectOta = OtaAutoConfirmMatcher.isSupportedPackage(fgPkg) ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || run {
+            val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null }
+            val rootPkg = activeRoot?.packageName?.toString()
+            if (activeRoot != null) recycleCompat(activeRoot)
+            OtaAutoConfirmMatcher.isSupportedPackage(rootPkg)
+        }
+        if (shouldInspectOta) {
+            tryHandleOtaDialog(now)
         }
     }
 
@@ -256,19 +238,41 @@ class AgentAccessibilityService : AccessibilityService() {
 
     /** Strictly gates OTA confirm click assist to a single package & bounded time window. */
     fun armOtaAutoConfirm(targetPackageName: String, timeoutMs: Long = 45_000L) {
+        val clampedMs = timeoutMs.coerceIn(5_000L, 120_000L)
         otaArmedPackage = targetPackageName
-        otaArmExpireMs = System.currentTimeMillis() + timeoutMs
+        otaArmExpireMs = System.currentTimeMillis() + clampedMs
+        lastOtaClickMs = 0L
+        lastOtaClickCooldownMs = 1_200L
         syncMonitorServiceInfo()
-        RingLogBuffer.i("Accessibility", "Armed gated OTA auto-confirm for $targetPackageName (${timeoutMs / 1000}s)")
-        scope.launch {
-            delay(timeoutMs + 500L)
+        RingLogBuffer.i("Accessibility", "Armed gated OTA auto-confirm for $targetPackageName (${clampedMs / 1000}s)")
+
+        otaTimeoutJob?.cancel()
+        otaTimeoutJob = scope.launch {
+            delay(clampedMs + 500L)
             if (System.currentTimeMillis() >= otaArmExpireMs && otaArmedPackage != null) {
                 disarmOtaAutoConfirm()
+            }
+        }
+
+        // Proactive inspections at 250ms & 900ms in case installer/gatekeeper dialog appeared before events fired
+        otaProactiveScanJob?.cancel()
+        otaProactiveScanJob = scope.launch {
+            delay(250L)
+            if (otaArmedPackage != null) {
+                tryHandleOtaDialog(System.currentTimeMillis())
+            }
+            delay(650L) // cumulative 900ms
+            if (otaArmedPackage != null) {
+                tryHandleOtaDialog(System.currentTimeMillis())
             }
         }
     }
 
     fun disarmOtaAutoConfirm() {
+        otaTimeoutJob?.cancel()
+        otaTimeoutJob = null
+        otaProactiveScanJob?.cancel()
+        otaProactiveScanJob = null
         if (otaArmedPackage != null) {
             otaArmedPackage = null
             otaArmExpireMs = 0L
@@ -1012,7 +1016,9 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     private fun clickNodeOrAncestor(node: AccessibilityNodeInfo): Boolean {
-        if (node.isClickable && node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        if ((node.isClickable || node.isCheckable) && node.isEnabled &&
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        ) {
             return true
         }
         var parent = node.parent
@@ -1039,23 +1045,155 @@ class AgentAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun tryClickInstallerConfirm(root: AccessibilityNodeInfo, armedPkg: String): Boolean {
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var visited = 0
-        while (queue.isNotEmpty() && visited < 120) {
-            val cur = queue.removeFirst()
-            visited++
-            val label = cur.text?.toString()?.trim()?.lowercase() ?: ""
-            if (cur.isClickable && cur.isEnabled && label in CONFIRM_BUTTON_LABELS) {
-                val clicked = cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                if (clicked) return true
+    private fun tryHandleOtaDialog(now: Long) {
+        val armedPkg = otaArmedPackage ?: return
+        if (now > otaArmExpireMs) {
+            disarmOtaAutoConfirm()
+            return
+        }
+        if (lastOtaClickMs > 0L && now - lastOtaClickMs < lastOtaClickCooldownMs) return
+
+        val candidateWindows = ArrayList<Pair<Int, AccessibilityNodeInfo>>(4)
+        val seenWindowIds = HashSet<Int>(4)
+        try {
+            try {
+                val allWindows = windows
+                if (allWindows != null) {
+                    for (win in allWindows) {
+                        val r = win.root ?: continue
+                        val pkg = r.packageName?.toString()
+                        if (OtaAutoConfirmMatcher.isSupportedPackage(pkg)) {
+                            candidateWindows.add(win.layer to r)
+                            seenWindowIds.add(win.id)
+                        } else {
+                            recycleCompat(r)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
             }
-            for (i in 0 until cur.childCount) {
-                cur.getChild(i)?.let { queue.addLast(it) }
+
+            try {
+                val activeRoot = rootInActiveWindow
+                if (activeRoot != null) {
+                    val pkg = activeRoot.packageName?.toString()
+                    val winId = activeRoot.windowId
+                    if (OtaAutoConfirmMatcher.isSupportedPackage(pkg) && winId !in seenWindowIds) {
+                        candidateWindows.add(Int.MAX_VALUE to activeRoot)
+                    } else {
+                        recycleCompat(activeRoot)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            if (candidateWindows.isEmpty()) return
+
+            // Evaluate topmost interactive overlay/window first (e.g. com.lbe.security.miui over installer)
+            candidateWindows.sortByDescending { it.first }
+
+            for (i in candidateWindows.indices) {
+                val root = candidateWindows[i].second
+                val winPkg = root.packageName?.toString()
+                val handled = inspectSingleOtaWindow(root, winPkg, armedPkg, now)
+                // Ownership of `root` was consumed and recycled inside inspectSingleOtaWindow
+                candidateWindows[i] = -1 to root
+                if (handled) {
+                    // Recycle remaining uninspected roots
+                    for (j in (i + 1) until candidateWindows.size) {
+                        recycleCompat(candidateWindows[j].second)
+                        candidateWindows[j] = -1 to candidateWindows[j].second
+                    }
+                    return
+                }
+            }
+        } catch (e: Exception) {
+            RingLogBuffer.w("Accessibility", "OTA auto-confirm scan error: ${e.message}")
+        } finally {
+            for ((layer, node) in candidateWindows) {
+                if (layer != -1) {
+                    recycleCompat(node)
+                }
             }
         }
-        return false
+    }
+
+    private fun inspectSingleOtaWindow(
+        root: AccessibilityNodeInfo,
+        winPkg: String?,
+        armedPkg: String,
+        now: Long
+    ): Boolean {
+        val allNodes = ArrayList<AccessibilityNodeInfo>(64)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        try {
+            val snapshots = ArrayList<OtaAutoConfirmMatcher.UiNodeSnapshot>(64)
+            queue.addLast(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 220) {
+                val cur = queue.removeFirst()
+                visited++
+                val idx = allNodes.size
+                allNodes.add(cur)
+                if (cur.isVisibleToUser) {
+                    snapshots.add(
+                        OtaAutoConfirmMatcher.UiNodeSnapshot(
+                            index = idx,
+                            viewId = cur.viewIdResourceName,
+                            text = cur.text?.toString(),
+                            contentDesc = cur.contentDescription?.toString(),
+                            className = cur.className?.toString(),
+                            clickable = cur.isClickable,
+                            checkable = cur.isCheckable,
+                            checked = cur.isChecked,
+                            enabled = cur.isEnabled
+                        )
+                    )
+                }
+                for (i in 0 until cur.childCount) {
+                    cur.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+
+            val decision = OtaAutoConfirmMatcher.decideAction(winPkg, armedPkg, snapshots)
+            if (decision.kind == OtaAutoConfirmMatcher.ActionKind.NONE ||
+                decision.targetIndex !in allNodes.indices
+            ) {
+                return false
+            }
+
+            val targetNode = allNodes[decision.targetIndex]
+            val clicked = clickNodeOrAncestor(targetNode)
+            if (clicked) {
+                lastOtaClickMs = now
+                lastOtaClickCooldownMs = when (decision.kind) {
+                    OtaAutoConfirmMatcher.ActionKind.CHECK_RISK_AGREEMENT -> 450L
+                    OtaAutoConfirmMatcher.ActionKind.CLICK_CONFIRM -> 1_200L
+                    OtaAutoConfirmMatcher.ActionKind.NONE -> 1_200L
+                }
+                RingLogBuffer.i(
+                    "Accessibility",
+                    "Gated OTA auto-confirm [${decision.kind}] pkg=$winPkg target=$armedPkg (${decision.reason})"
+                )
+                if (decision.kind == OtaAutoConfirmMatcher.ActionKind.CHECK_RISK_AGREEMENT) {
+                    scope.launch {
+                        delay(550L)
+                        if (otaArmedPackage != null) {
+                            tryHandleOtaDialog(System.currentTimeMillis())
+                        }
+                    }
+                }
+                return true
+            }
+            return false
+        } finally {
+            for (node in allNodes) {
+                recycleCompat(node)
+            }
+            while (queue.isNotEmpty()) {
+                recycleCompat(queue.removeFirst())
+            }
+        }
     }
 
     private fun getScreenSize(): Pair<Int, Int> {

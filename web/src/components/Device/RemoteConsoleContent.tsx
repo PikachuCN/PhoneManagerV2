@@ -38,6 +38,7 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
   const [enablingAdb, setEnablingAdb] = useState(false);
   const [device, setDevice] = useState<API.Device | null>(null);
   const grantedProjAdbRef = useRef<Adb | null>(null);
+  const reloadDeviceTimerRef = useRef<number | null>(null);
 
   const remoteAdb = useRemoteWebAdb(deviceId || '');
 
@@ -56,6 +57,27 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
   useEffect(() => {
     loadDevice();
   }, [loadDevice]);
+
+  useEffect(() => {
+    return () => {
+      if (reloadDeviceTimerRef.current !== null) {
+        window.clearTimeout(reloadDeviceTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleReloadDevice = useCallback(
+    (delayMs = 3500) => {
+      if (reloadDeviceTimerRef.current !== null) {
+        window.clearTimeout(reloadDeviceTimerRef.current);
+      }
+      reloadDeviceTimerRef.current = window.setTimeout(() => {
+        reloadDeviceTimerRef.current = null;
+        loadDevice();
+      }, delayMs);
+    },
+    [loadDevice],
+  );
 
   // 远程 WebADB 成功连接后，静默为存量在线设备补齐 PROJECT_MEDIA 免弹窗投屏权限（失败忽略不影响主流程）
   useEffect(() => {
@@ -243,7 +265,15 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
                         <span>推送安装 APK</span>
                       </Space>
                     ),
-                    children: <ApkInstallView adb={remoteAdb.adb} />,
+                    children: (
+                      <ApkInstallView
+                        adb={remoteAdb.adb}
+                        deviceId={deviceId}
+                        currentAgentVersion={device?.agentVersionName}
+                        currentAgentVersionCode={device?.agentVersionCode}
+                        onUpgradeSuccess={() => scheduleReloadDevice(3500)}
+                      />
+                    ),
                   },
                 ]}
               />

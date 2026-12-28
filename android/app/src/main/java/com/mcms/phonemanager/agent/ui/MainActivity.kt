@@ -187,6 +187,7 @@ class MainActivity : Activity() {
     private var checkingUpdate: Boolean = false
     private var pendingManualOtaRelease: JSONObject? = null
     private var waitingUnknownSourcesPermission: Boolean = false
+    private var waitingUnknownSourcesForCachedApk: Boolean = false
     private var awaitingManualOtaResult: Boolean = false
     private var lastShownOtaErrorSeq: Long = -1L
 
@@ -268,6 +269,7 @@ class MainActivity : Activity() {
         activeOpsPasswordDialog = null
         pendingManualOtaRelease = null
         waitingUnknownSourcesPermission = false
+        waitingUnknownSourcesForCachedApk = false
         activityScope.cancel()
         super.onDestroy()
     }
@@ -687,36 +689,29 @@ class MainActivity : Activity() {
                 return@setOnClickListener
             }
             val currentSnap = CoreManageService.buildSnapshot(this)
-            if (currentSnap.otaPhase == OtaUpgradeManager.STATE_DOWNLOADING ||
-                currentSnap.otaPhase == OtaUpgradeManager.STATE_DOWNLOADED
-            ) {
+            if (currentSnap.otaPhase == OtaUpgradeManager.STATE_DOWNLOADING) {
                 val hint = currentSnap.otaMessage.ifBlank { "正在下载更新 (${currentSnap.otaProgress}%)..." }
                 Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            if (checkingUpdate) return@setOnClickListener
-
-            checkingUpdate = true
-            tvVersionBadge.text = "检查中..."
-            svc.checkForUpdateManually { hasUpdate, msg, release ->
-                checkingUpdate = false
-                if (isFinishing || isDestroyed) return@checkForUpdateManually
-                renderSnapshot(CoreManageService.buildSnapshot(this))
-                if (hasUpdate && release != null) {
-                    val notes = release.optString("releaseNotes", "").ifBlank { "包含性能优化与稳定性修复" }
-                    activeOtaDialog?.dismiss()
-                    activeOtaDialog = AlertDialog.Builder(this)
-                        .setTitle(msg)
-                        .setMessage(notes)
-                        .setPositiveButton("立即更新") { _, _ ->
-                            proceedManualOtaWithPermissionCheck(release)
-                        }
-                        .setNegativeButton("暂不更新", null)
-                        .show()
-                } else {
-                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                }
+            if (currentSnap.otaHasCachedApk && (
+                    currentSnap.otaPhase == OtaUpgradeManager.STATE_FAILED ||
+                        currentSnap.otaPhase == OtaUpgradeManager.STATE_DOWNLOADED ||
+                        currentSnap.otaPhase == OtaUpgradeManager.STATE_INSTALLING
+                    )
+            ) {
+                showCachedOtaInstallDialog(
+                    snap = currentSnap,
+                    isFailure = currentSnap.otaPhase == OtaUpgradeManager.STATE_FAILED
+                )
+                return@setOnClickListener
             }
+            if (currentSnap.otaPhase == OtaUpgradeManager.STATE_DOWNLOADED) {
+                val hint = currentSnap.otaMessage.ifBlank { "新版本已下载完成，准备安装..." }
+                Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            triggerManualUpdateCheck()
         }
 
         val openOpsDialog = View.OnLongClickListener {
@@ -1467,10 +1462,10 @@ class MainActivity : Activity() {
                 }
             }
             OtaUpgradeManager.STATE_DOWNLOADED -> {
-                tvVersionDesc.text = "$baseLine\n${snap.otaMessage.ifBlank { "下载校验完成，准备安装..." }}"
+                tvVersionDesc.text = "$baseLine\n${snap.otaMessage.ifBlank { "新版本已下载校验完成，点击立即安装" }}"
                 tvVersionDesc.setTextColor(Color.parseColor("#1677FF"))
                 if (!checkingUpdate) {
-                    tvVersionBadge.text = "准备安装"
+                    tvVersionBadge.text = if (snap.otaHasCachedApk) "立即安装" else "准备安装"
                     tvVersionBadge.setBackgroundResource(R.drawable.pill_action)
                     tvVersionBadge.setTextColor(Color.parseColor("#1677FF"))
                 }
@@ -1499,19 +1494,35 @@ class MainActivity : Activity() {
                 tvVersionDesc.text = "$baseLine\n升级失败: $errMsg"
                 tvVersionDesc.setTextColor(Color.parseColor("#DC2626"))
                 if (!checkingUpdate) {
-                    tvVersionBadge.text = "重新检查"
-                    tvVersionBadge.setBackgroundResource(R.drawable.pill_warn)
-                    tvVersionBadge.setTextColor(Color.parseColor("#B45309"))
+                    if (snap.otaHasCachedApk) {
+                        tvVersionBadge.text = "立即安装"
+                        tvVersionBadge.setBackgroundResource(R.drawable.pill_action)
+                        tvVersionBadge.setTextColor(Color.parseColor("#1677FF"))
+                    } else {
+                        tvVersionBadge.text = "重新检查"
+                        tvVersionBadge.setBackgroundResource(R.drawable.pill_warn)
+                        tvVersionBadge.setTextColor(Color.parseColor("#B45309"))
+                    }
                 }
                 if (awaitingManualOtaResult && snap.otaUpdateSeq != lastShownOtaErrorSeq && !isFinishing && !isDestroyed) {
                     awaitingManualOtaResult = false
                     lastShownOtaErrorSeq = snap.otaUpdateSeq
-                    activeOtaDialog?.dismiss()
-                    activeOtaDialog = AlertDialog.Builder(this)
-                        .setTitle("客户端更新失败")
-                        .setMessage(errMsg)
-                        .setPositiveButton("我知道了", null)
-                        .show()
+                    if (snap.otaHasCachedApk) {
+                        showCachedOtaInstallDialog(snap, isFailure = true)
+                    } else {
+                        activeOtaDialog?.dismiss()
+                        activeOtaDialog = AlertDialog.Builder(this)
+                            .setTitle("客户端更新失败")
+                            .setMessage(errMsg)
+                            .setPositiveButton("我知道了", null)
+                            .setNeutralButton("前往开启安装权限") { _, _ ->
+                                openUnknownAppSourcesSettings()
+                            }
+                            .setNegativeButton("重新检查") { _, _ ->
+                                triggerManualUpdateCheck()
+                            }
+                            .show()
+                    }
                 }
             }
             else -> {
@@ -1523,6 +1534,116 @@ class MainActivity : Activity() {
                     tvVersionBadge.setTextColor(Color.parseColor("#1677FF"))
                 }
             }
+        }
+    }
+
+    private fun triggerManualUpdateCheck() {
+        val svc = CoreManageService.getInstance()
+        if (svc == null || !AgentConfig.isEnrolled(this)) {
+            Toast.makeText(this, "请先绑定服务器后再检查更新", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (checkingUpdate) return
+
+        checkingUpdate = true
+        tvVersionBadge.text = "检查中..."
+        svc.checkForUpdateManually { hasUpdate, msg, release ->
+            checkingUpdate = false
+            if (isFinishing || isDestroyed) return@checkForUpdateManually
+            renderSnapshot(CoreManageService.buildSnapshot(this))
+            if (hasUpdate && release != null) {
+                val notes = release.optString("releaseNotes", "").ifBlank { "包含性能优化与稳定性修复" }
+                activeOtaDialog?.dismiss()
+                activeOtaDialog = AlertDialog.Builder(this)
+                    .setTitle(msg)
+                    .setMessage(notes)
+                    .setPositiveButton("立即更新") { _, _ ->
+                        proceedManualOtaWithPermissionCheck(release)
+                    }
+                    .setNegativeButton("暂不更新", null)
+                    .show()
+            } else {
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun showCachedOtaInstallDialog(snap: CoreManageService.UiSnapshot, isFailure: Boolean) {
+        val title = if (isFailure) "客户端更新失败" else "新版本安装包已就绪"
+        val detail = snap.otaMessage.ifBlank {
+            if (isFailure) "上次安装未能完成" else "新版本已下载并完成完整性校验"
+        }
+        val body = "$detail\n\n本地已保留校验通过的安装包，可直接调起系统安装器（无需重新下载）。" +
+            "如系统提示拦截，请先前往开启「安装未知应用 → 始终允许」。"
+
+        activeOtaDialog?.dismiss()
+        activeOtaDialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(body)
+            .setPositiveButton("立即调起安装（免重下）") { _, _ ->
+                triggerCachedOtaInstallWithPermissionCheck()
+            }
+            .setNeutralButton("前往开启安装权限") { _, _ ->
+                waitingUnknownSourcesForCachedApk = true
+                openUnknownAppSourcesSettings()
+            }
+            .setNegativeButton("重新检查") { _, _ ->
+                triggerManualUpdateCheck()
+            }
+            .show()
+    }
+
+    private fun triggerCachedOtaInstallWithPermissionCheck() {
+        val isDo = EnterprisePolicyManager.isDeviceOwner(this)
+        val canInstall = try {
+            packageManager.canRequestPackageInstalls()
+        } catch (_: Exception) {
+            true
+        }
+        if (!isDo && !canInstall) {
+            activeOtaDialog?.dismiss()
+            activeOtaDialog = AlertDialog.Builder(this)
+                .setTitle("需要「安装未知应用」权限")
+                .setMessage(
+                    "Android 系统要求先允许 PhoneManager 安装未知来源应用，才能完成更新。\n\n" +
+                        "请点击「前往开启安装权限」打开「允许来自此来源的应用」，返回本页后将免重下自动调起安装。"
+                )
+                .setPositiveButton("前往开启安装权限") { _, _ ->
+                    waitingUnknownSourcesForCachedApk = true
+                    openUnknownAppSourcesSettings()
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        launchCachedOtaInstallNow()
+    }
+
+    private fun launchCachedOtaInstallNow() {
+        val svc = CoreManageService.getInstance()
+        if (svc == null) {
+            Toast.makeText(this, "后台托管服务未就绪，请稍后重试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (svc.retryCachedOtaInstall()) {
+            awaitingManualOtaResult = true
+            Toast.makeText(this, "正在调起本地安装包（免重下）...", Toast.LENGTH_SHORT).show()
+            renderSnapshot(CoreManageService.buildSnapshot(this))
+        } else {
+            Toast.makeText(this, "本地安装包缓存已失效，请重新检查更新", Toast.LENGTH_LONG).show()
+            renderSnapshot(CoreManageService.buildSnapshot(this))
+        }
+    }
+
+    private fun openUnknownAppSourcesSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        } catch (_: Exception) {
+            OemKeepAliveHelper.openAppDetails(this)
         }
     }
 
@@ -1544,15 +1665,7 @@ class MainActivity : Activity() {
                 )
                 .setPositiveButton("前往授权") { _, _ ->
                     waitingUnknownSourcesPermission = true
-                    try {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:$packageName")
-                        )
-                        startActivity(intent)
-                    } catch (_: Exception) {
-                        OemKeepAliveHelper.openAppDetails(this)
-                    }
+                    openUnknownAppSourcesSettings()
                 }
                 .setNegativeButton("取消") { _, _ ->
                     pendingManualOtaRelease = null
@@ -1570,6 +1683,20 @@ class MainActivity : Activity() {
     }
 
     private fun maybeResumePendingManualOtaAfterPermission() {
+        if (waitingUnknownSourcesForCachedApk) {
+            waitingUnknownSourcesForCachedApk = false
+            val granted = EnterprisePolicyManager.isDeviceOwner(this) || try {
+                packageManager.canRequestPackageInstalls()
+            } catch (_: Exception) {
+                false
+            }
+            if (granted) {
+                launchCachedOtaInstallNow()
+            } else {
+                Toast.makeText(this, "尚未开启「允许安装未知应用」权限", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         if (!waitingUnknownSourcesPermission) return
         val release = pendingManualOtaRelease ?: run {
             waitingUnknownSourcesPermission = false

@@ -1,6 +1,7 @@
 package com.mcms.phonemanager.agent.core
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -17,11 +18,13 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import com.mcms.phonemanager.agent.R
 import com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -83,6 +86,40 @@ class OtaUpgradeManager(
             "签名冲突 (INSTALL_FAILED_UPDATE_INCOMPATIBLE)：新包签名与手机已装旧版不一致，请在管理后台执行企业统一重签名（或先卸载旧版再安装）"
 
         private const val SESSION_TIMEOUT_MS = 60_000L
+        private const val SCREEN_WAKE_LOCK_TIMEOUT_MS = 30_000L
+        private const val OTA_ACCESSIBILITY_ARM_MS = 45_000L
+
+        /**
+         * Determines whether an OTA install should proceed immediately, briefly wake an unlocked
+         * screen-off device, or defer until unlock so non-DO OEM security prompts are never
+         * silently aborted behind a lockscreen (avoiding server 3-failure circuit breaks).
+         */
+        fun decideScreenInstallAction(
+            isDeviceOwner: Boolean,
+            manualTriggered: Boolean,
+            isInteractive: Boolean,
+            isKeyguardLocked: Boolean
+        ): ScreenInstallAction {
+            if (isDeviceOwner || manualTriggered) return ScreenInstallAction.INSTALL_NOW
+            if (isKeyguardLocked) return ScreenInstallAction.DEFER_UNTIL_UNLOCKED
+            if (!isInteractive) return ScreenInstallAction.WAKE_AND_INSTALL
+            return ScreenInstallAction.INSTALL_NOW
+        }
+
+        /**
+         * Determines whether a `PackageInstaller.Session` failure should automatically downgrade
+         * to the standard `ACTION_VIEW` system installer instead of immediately reporting `FAILED`.
+         */
+        fun shouldAutoFallbackToViewInstaller(
+            status: Int,
+            isDeviceOwner: Boolean,
+            fallbackAttempted: Boolean,
+            hasCachedApk: Boolean
+        ): Boolean {
+            if (isDeviceOwner || fallbackAttempted || !hasCachedApk) return false
+            return status == PackageInstaller.STATUS_FAILURE_ABORTED ||
+                status == PackageInstaller.STATUS_FAILURE_BLOCKED
+        }
 
         private val foregroundActivityRef = AtomicReference<WeakReference<Activity>?>(null)
         private val updateSeqGen = AtomicLong(0L)
@@ -223,6 +260,12 @@ class OtaUpgradeManager(
                 return "版本降级被拒绝 (INSTALL_FAILED_VERSION_DOWNGRADE)：新包版本号低于手机当前已安装版本"
             }
             val detailSuffix = if (raw.isNotEmpty()) "（$raw）" else ""
+            if (upper.contains("USER REJECTED PERMISSIONS") ||
+                upper.contains("INSTALL_FAILED_USER_RESTRICTED") ||
+                upper.contains("USER_RESTRICTED")
+            ) {
+                return "安装权限被系统拦截：请在系统设置中开启「安装未知应用 → 始终允许」（小米/OPPO/vivo/华为等国产 ROM 建议同时开启 PhoneManager 无障碍服务自动确认弹窗），然后点击版本栏免重下立即安装$detailSuffix"
+            }
             return when (status) {
                 PackageInstaller.STATUS_FAILURE_CONFLICT ->
                     "安装冲突 (STATUS_FAILURE_CONFLICT)：新包与手机已装应用存在签名或权限冲突$detailSuffix"
@@ -231,11 +274,11 @@ class OtaUpgradeManager(
                 PackageInstaller.STATUS_FAILURE_STORAGE ->
                     "存储空间不足 (STATUS_FAILURE_STORAGE)：手机剩余存储空间不足，请清理空间后重试$detailSuffix"
                 PackageInstaller.STATUS_FAILURE_ABORTED ->
-                    "安装已取消 (STATUS_FAILURE_ABORTED)：用户取消了安装或系统终止了本次安装$detailSuffix"
+                    "安装已取消或超时被拒 (STATUS_FAILURE_ABORTED)：可能是系统权限弹窗倒计时未确认、锁屏被拦截或用户取消；建议开启「安装未知应用 → 始终允许」与无障碍服务后免重下重试$detailSuffix"
                 PackageInstaller.STATUS_FAILURE_INVALID ->
                     "安装包无效或损坏 (STATUS_FAILURE_INVALID)：APK 解析校验失败，请重新下载后重试$detailSuffix"
                 PackageInstaller.STATUS_FAILURE_BLOCKED ->
-                    "安装被系统拦截 (STATUS_FAILURE_BLOCKED)：请检查是否已开启「允许安装未知应用」或系统安装限制$detailSuffix"
+                    "安装被系统拦截 (STATUS_FAILURE_BLOCKED)：请开启「安装未知应用 → 始终允许」并关闭系统安装限制，建议开启无障碍服务后免重下重试$detailSuffix"
                 else ->
                     "安装失败 (status=$status)$detailSuffix"
             }
@@ -348,6 +391,12 @@ class OtaUpgradeManager(
         }
     }
 
+    enum class ScreenInstallAction {
+        INSTALL_NOW,
+        WAKE_AND_INSTALL,
+        DEFER_UNTIL_UNLOCKED
+    }
+
     data class OtaTaskState(
         val taskId: Long,
         val releaseId: Long,
@@ -365,12 +414,16 @@ class OtaUpgradeManager(
         val message: String = "",
         val localFilePath: String = "",
         val manualTriggered: Boolean = false,
+        val awaitingScreenReady: Boolean = false,
+        val fallbackAttempted: Boolean = false,
         val updateSeq: Long = 0L
     )
 
     private val activeTask = AtomicReference<OtaTaskState?>(null)
     private val pendingSessions = ConcurrentHashMap<Int, Runnable>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val wakeLockGuard = Any()
+    private var screenWakeLock: PowerManager.WakeLock? = null
 
     fun register() {
         // PackageInstaller results are delivered to static explicit OtaInstallResultReceiver
@@ -380,6 +433,7 @@ class OtaUpgradeManager(
     fun unregister() {
         pendingSessions.values.forEach { mainHandler.removeCallbacks(it) }
         pendingSessions.clear()
+        releaseScreenWakeLock()
     }
 
     fun currentTaskSnapshot(): OtaTaskState? = activeTask.get()
@@ -544,12 +598,118 @@ class OtaUpgradeManager(
     fun onPackageInstalled(installedPkg: String) {
         val task = activeTask.get() ?: return
         if (task.packageName != installedPkg) return
+        releaseScreenWakeLock()
         cancelInstallConfirmNotification(context)
         AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
         updateAndReport(task, STATE_INSTALLED, "应用 $installedPkg 安装成功", progress = 100)
         try {
             if (task.localFilePath.isNotBlank()) File(task.localFilePath).delete()
         } catch (_: Exception) {
+        }
+    }
+
+    /** Returns true when a verified APK for the current uncompleted OTA task is cached on disk. */
+    fun hasVerifiedCachedApk(): Boolean {
+        val task = activeTask.get() ?: return false
+        if (task.state == STATE_INSTALLED) return false
+        if (task.localFilePath.isBlank()) return false
+        val file = File(task.localFilePath)
+        return file.isFile && file.length() > 0L
+    }
+
+    /**
+     * Immediately triggers installation of the verified local cached APK without re-downloading.
+     * If a previous `PackageInstaller.Session` failed or fell back on this task (non-DO),
+     * launches the standard `ACTION_VIEW` system installer directly.
+     */
+    fun installCachedApkNow(): Boolean {
+        val task = activeTask.get() ?: return false
+        if (!hasVerifiedCachedApk()) return false
+        val apkFile = File(task.localFilePath)
+        val isDo = EnterprisePolicyManager.isDeviceOwner(context)
+        val useDirectViewFallback = !isDo && (task.fallbackAttempted || task.state == STATE_FAILED)
+
+        val updatedTask = task.copy(
+            approved = true,
+            manualTriggered = true,
+            awaitingScreenReady = false,
+            fallbackAttempted = task.fallbackAttempted || useDirectViewFallback,
+            updateSeq = updateSeqGen.incrementAndGet()
+        )
+        activeTask.set(updatedTask)
+        notifyUiChanged()
+
+        scope.launch {
+            val verified = withContext(Dispatchers.IO) {
+                if (!apkFile.isFile || apkFile.length() <= 0L) return@withContext false
+                if (updatedTask.expectedSha256.isBlank()) true
+                else computeFileSha256(apkFile).equals(updatedTask.expectedSha256, ignoreCase = true)
+            }
+            if (!verified) {
+                updateAndReport(updatedTask, STATE_FAILED, "本地缓存安装包已失效，请重新检查并下载更新", progress = 0)
+                return@launch
+            }
+            val sigError = withContext(Dispatchers.IO) {
+                verifySignatureCompatibility(apkFile, updatedTask.packageName)
+            }
+            if (sigError != null) {
+                updateAndReport(updatedTask, STATE_FAILED, sigError, progress = 0)
+                return@launch
+            }
+
+            if (useDirectViewFallback) {
+                AgentAccessibilityService.getInstance()?.armOtaAutoConfirm(
+                    updatedTask.packageName,
+                    OTA_ACCESSIBILITY_ARM_MS
+                )
+                val installing = updateAndReport(
+                    updatedTask,
+                    STATE_INSTALLING,
+                    "正在直接调起标准系统安装器（免重下）...",
+                    progress = 90
+                )
+                tryFallbackInstaller(
+                    installing = installing,
+                    apkFile = apkFile,
+                    fgMessage = "已调起标准系统安装器（免重下），请确认安装",
+                    bgMessage = "已切换标准系统安装器，请点击系统通知完成安装"
+                )
+            } else {
+                installApk(updatedTask, apkFile, autoAssist = true)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Called on `ACTION_USER_PRESENT` / `ACTION_SCREEN_ON` to automatically resume a deferred
+     * non-DO background OTA task as soon as the screen is interactive and unlocked.
+     */
+    fun onScreenInteractiveOrUnlocked() {
+        val task = activeTask.get() ?: return
+        if (!task.awaitingScreenReady || task.state != STATE_DOWNLOADED) return
+        if (!isScreenInteractiveSafe() || isKeyguardLockedSafe()) return
+
+        if (task.localFilePath.isBlank()) return
+        val apkFile = File(task.localFilePath)
+        if (!apkFile.isFile || apkFile.length() <= 0L) {
+            val cleared = task.copy(awaitingScreenReady = false, updateSeq = updateSeqGen.incrementAndGet())
+            activeTask.compareAndSet(task, cleared)
+            notifyUiChanged()
+            return
+        }
+
+        // Atomic CAS prevents duplicate installs when SCREEN_ON and USER_PRESENT fire back-to-back
+        val resumedTask = task.copy(
+            awaitingScreenReady = false,
+            updateSeq = updateSeqGen.incrementAndGet()
+        )
+        if (!activeTask.compareAndSet(task, resumedTask)) {
+            return
+        }
+        RingLogBuffer.i("OTA", "Screen unlocked & interactive -> auto-resuming deferred OTA task #${resumedTask.taskId}")
+        scope.launch {
+            verifySignatureAndInstall(resumedTask, apkFile, autoAssist = true)
         }
     }
 
@@ -621,6 +781,7 @@ class OtaUpgradeManager(
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
+                releaseScreenWakeLock()
                 cancelInstallConfirmNotification(ctx)
                 AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
                 if (task != null) {
@@ -634,6 +795,52 @@ class OtaUpgradeManager(
                 }
             }
             else -> {
+                val isDo = EnterprisePolicyManager.isDeviceOwner(ctx)
+                val apkPath = task?.localFilePath?.ifBlank { intent.getStringExtra(EXTRA_APK_PATH).orEmpty() }
+                    ?: intent.getStringExtra(EXTRA_APK_PATH).orEmpty()
+                val apkFile = if (apkPath.isNotBlank()) File(apkPath) else null
+                val hasCachedApk = apkFile != null && apkFile.isFile && apkFile.length() > 0L
+
+                if (task != null && apkFile != null && shouldAutoFallbackToViewInstaller(
+                        status = status,
+                        isDeviceOwner = isDo,
+                        fallbackAttempted = task.fallbackAttempted,
+                        hasCachedApk = hasCachedApk
+                    )
+                ) {
+                    val fallbackTask = task.copy(
+                        localFilePath = apkFile.absolutePath,
+                        fallbackAttempted = true,
+                        awaitingScreenReady = false,
+                        updateSeq = updateSeqGen.incrementAndGet()
+                    )
+                    activeTask.set(fallbackTask)
+                    notifyUiChanged()
+                    RingLogBuffer.w(
+                        "OTA",
+                        "PackageInstaller Session returned status=$status ($rawMsg); auto-falling back to ACTION_VIEW standard installer"
+                    )
+                    AgentAccessibilityService.getInstance()?.armOtaAutoConfirm(
+                        pkgName.ifBlank { fallbackTask.packageName },
+                        OTA_ACCESSIBILITY_ARM_MS
+                    )
+                    try {
+                        launchFallbackInstaller(
+                            task = fallbackTask,
+                            apkFile = apkFile,
+                            fgMessage = "后台会话安装被拦截，已自动切换标准系统安装器，请确认安装",
+                            bgMessage = "后台会话安装被拦截，已切换标准系统安装器，请点击系统通知完成安装"
+                        )
+                    } catch (e: Exception) {
+                        releaseScreenWakeLock()
+                        AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
+                        val friendlyErr = translateInstallFailure(status, rawMsg)
+                        updateAndReport(fallbackTask, STATE_FAILED, "$friendlyErr（切换标准安装器失败：${e.message}）", progress = 0)
+                    }
+                    return
+                }
+
+                releaseScreenWakeLock()
                 cancelInstallConfirmNotification(ctx)
                 AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
                 val friendlyErr = translateInstallFailure(status, rawMsg)
@@ -694,7 +901,7 @@ class OtaUpgradeManager(
             return
         }
 
-        installApk(downloaded, apkFile, autoAssist = true)
+        prepareAndInstall(downloaded, apkFile, autoAssist = true)
     }
 
     private suspend fun verifySignatureAndInstall(task: OtaTaskState, apkFile: File, autoAssist: Boolean) {
@@ -705,7 +912,54 @@ class OtaUpgradeManager(
             updateAndReport(task, STATE_FAILED, sigError, progress = 0)
             return
         }
-        installApk(task, apkFile, autoAssist)
+        prepareAndInstall(task, apkFile, autoAssist)
+    }
+
+    private suspend fun prepareAndInstall(task: OtaTaskState, apkFile: File, autoAssist: Boolean) {
+        val isDo = EnterprisePolicyManager.isDeviceOwner(context)
+        val screenAction = decideScreenInstallAction(
+            isDeviceOwner = isDo,
+            manualTriggered = task.manualTriggered,
+            isInteractive = isScreenInteractiveSafe(),
+            isKeyguardLocked = isKeyguardLockedSafe()
+        )
+
+        when (screenAction) {
+            ScreenInstallAction.DEFER_UNTIL_UNLOCKED -> {
+                val deferred = task.copy(
+                    state = STATE_DOWNLOADED,
+                    progress = 80,
+                    awaitingScreenReady = true,
+                    message = "新版本已下载校验就绪（设备锁屏暂缓安装，解锁亮屏后自动续装，或点击通知立即安装）",
+                    updateSeq = updateSeqGen.incrementAndGet()
+                )
+                activeTask.set(deferred)
+                postInstallConfirmNotification(
+                    context = context,
+                    confirmIntent = buildFallbackViewIntent(apkFile),
+                    versionName = deferred.versionName,
+                    packageName = deferred.packageName
+                )
+                report(deferred.taskId, STATE_DOWNLOADED, deferred.message)
+                notifyUiChanged()
+                RingLogBuffer.i("OTA", "Deferred non-DO background OTA task #${deferred.taskId} while keyguard is locked")
+                return
+            }
+            ScreenInstallAction.WAKE_AND_INSTALL -> {
+                acquireBriefScreenWakeLock(SCREEN_WAKE_LOCK_TIMEOUT_MS)
+                delay(350L)
+            }
+            ScreenInstallAction.INSTALL_NOW -> Unit
+        }
+
+        val readyTask = if (task.awaitingScreenReady) {
+            task.copy(awaitingScreenReady = false, updateSeq = updateSeqGen.incrementAndGet()).also {
+                activeTask.set(it)
+            }
+        } else {
+            task
+        }
+        installApk(readyTask, apkFile, autoAssist)
     }
 
     private suspend fun downloadAndVerify(task: OtaTaskState): File = withContext(Dispatchers.IO) {
@@ -964,18 +1218,19 @@ class OtaUpgradeManager(
 
         // Tier 2: arm strictly gated Accessibility auto-confirm only for non-DO devices
         if (!isDo && autoAssist) {
-            AgentAccessibilityService.getInstance()?.armOtaAutoConfirm(task.packageName, 45_000L)
+            AgentAccessibilityService.getInstance()?.armOtaAutoConfirm(task.packageName, OTA_ACCESSIBILITY_ARM_MS)
         }
 
         try {
             commitPackageInstallerSession(installing, apkFile, silent = isDo)
         } catch (e: SecurityException) {
+            releaseScreenWakeLock()
             AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
             if (!isDo && !canRequestPackageInstallsSafe()) {
                 updateAndReport(
                     installing,
                     STATE_FAILED,
-                    "缺少「允许安装未知应用」权限，请打开客户端并前往系统设置授权后重试",
+                    "缺少「允许安装未知应用」权限，请打开客户端开启「安装未知应用 → 始终允许」后免重下立即安装",
                     progress = 0
                 )
             } else {
@@ -988,12 +1243,28 @@ class OtaUpgradeManager(
         }
     }
 
-    private fun tryFallbackInstaller(installing: OtaTaskState, apkFile: File) {
+    private fun tryFallbackInstaller(
+        installing: OtaTaskState,
+        apkFile: File,
+        fgMessage: String = "已调用系统安装器，请确认安装",
+        bgMessage: String = "新版本已下载就绪，请点击系统通知完成安装"
+    ) {
+        val marked = installing.copy(
+            localFilePath = apkFile.absolutePath,
+            fallbackAttempted = true,
+            awaitingScreenReady = false,
+            updateSeq = updateSeqGen.incrementAndGet()
+        )
+        activeTask.set(marked)
+        if (!EnterprisePolicyManager.isDeviceOwner(context)) {
+            AgentAccessibilityService.getInstance()?.armOtaAutoConfirm(marked.packageName, OTA_ACCESSIBILITY_ARM_MS)
+        }
         try {
-            launchFallbackInstaller(installing, apkFile)
+            launchFallbackInstaller(marked, apkFile, fgMessage, bgMessage)
         } catch (e2: Exception) {
+            releaseScreenWakeLock()
             AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
-            updateAndReport(installing, STATE_FAILED, "拉起系统安装器失败：${e2.message}", progress = 0)
+            updateAndReport(marked, STATE_FAILED, "拉起系统安装器失败：${e2.message}", progress = 0)
         }
     }
 
@@ -1056,25 +1327,30 @@ class OtaUpgradeManager(
         }
     }
 
-    private fun launchFallbackInstaller(task: OtaTaskState, apkFile: File) {
+    private fun buildFallbackViewIntent(apkFile: File): Intent {
         val uri = OtaApkContentProvider.uriForApk(apkFile.name)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
+        return Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, OtaApkContentProvider.MIME_APK)
             // Essential on Pixel / Android 14-15 so IntentResolver preserves content:// read grant
             clipData = ClipData.newRawUri("apk", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+    }
+
+    private fun launchFallbackInstaller(
+        task: OtaTaskState,
+        apkFile: File,
+        fgMessage: String = "已调用系统安装器，请确认安装",
+        bgMessage: String = "新版本已下载就绪，请点击系统通知完成安装"
+    ) {
+        val intent = buildFallbackViewIntent(apkFile)
         val launchedFg = dispatchConfirmUi(
             ctx = context,
             confirmIntent = intent,
             versionName = task.versionName,
             packageName = task.packageName
         )
-        val msg = if (launchedFg) {
-            "已调用系统安装器，请确认安装"
-        } else {
-            "新版本已下载就绪，请点击系统通知完成安装"
-        }
+        val msg = if (launchedFg) fgMessage else bgMessage
         updateProgressLocal(task, STATE_INSTALLING, 95, msg)
     }
 
@@ -1122,6 +1398,61 @@ class OtaUpgradeManager(
             RingLogBuffer.w("OTA", "Background installer launch blocked (BAL); awaiting user tap on notification: ${e.message}")
         }
         return false
+    }
+
+    private fun isKeyguardLockedSafe(): Boolean {
+        return try {
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            km?.isKeyguardLocked == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isScreenInteractiveSafe(): Boolean {
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isInteractive ?: true
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireBriefScreenWakeLock(timeoutMs: Long = SCREEN_WAKE_LOCK_TIMEOUT_MS) {
+        synchronized(wakeLockGuard) {
+            try {
+                releaseScreenWakeLockLocked()
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                val wl = pm.newWakeLock(
+                    PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "pm2:ota_screen_wakeup"
+                ).apply {
+                    setReferenceCounted(false)
+                }
+                wl.acquire(timeoutMs.coerceIn(5_000L, SCREEN_WAKE_LOCK_TIMEOUT_MS))
+                screenWakeLock = wl
+                RingLogBuffer.i("OTA", "Acquired brief screen wake lock (${timeoutMs / 1000}s max) for unlocked screen-off OTA")
+            } catch (e: Exception) {
+                RingLogBuffer.w("OTA", "Acquire screen wake lock failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun releaseScreenWakeLock() {
+        synchronized(wakeLockGuard) {
+            releaseScreenWakeLockLocked()
+        }
+    }
+
+    private fun releaseScreenWakeLockLocked() {
+        screenWakeLock?.let { wl ->
+            try {
+                if (wl.isHeld) wl.release()
+            } catch (_: Exception) {
+            }
+        }
+        screenWakeLock = null
     }
 
     private fun canRequestPackageInstallsSafe(): Boolean {

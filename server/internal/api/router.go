@@ -349,7 +349,7 @@ func (s *Server) Router() *gin.Engine {
 			otaGrp.PUT("/storage-config", s.RequirePerm("ota:push"), s.handleUpdateOtaStorageConfig)
 			otaGrp.POST("/storage-config/test", s.RequirePerm("ota:push"), s.handleTestOtaStorageConfig)
 
-			otaGrp.GET("/releases", s.RequirePerm("ota:view", "ota:push", "device:usb:provision"), s.handleListOtaReleases)
+			otaGrp.GET("/releases", s.RequirePerm("ota:view", "ota:push", "device:usb:provision", "device:webadb:remote"), s.handleListOtaReleases)
 			otaGrp.POST("/releases", s.RequirePerm("ota:push"), s.handleUploadOtaRelease)
 			otaGrp.PUT("/releases/:id", s.RequirePerm("ota:push"), s.handleUpdateOtaRelease)
 			otaGrp.DELETE("/releases/:id", s.RequirePerm("ota:push"), s.handleDeleteOtaRelease)
