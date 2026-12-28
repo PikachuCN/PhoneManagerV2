@@ -20,6 +20,9 @@ import com.mcms.phonemanager.agent.AgentApp
 import com.mcms.phonemanager.agent.R
 import com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
+import com.mcms.phonemanager.agent.ime.AgentInputMethodService
+import com.mcms.phonemanager.agent.ime.ClipboardBridge
+import com.mcms.phonemanager.agent.ime.ImeController
 import com.mcms.phonemanager.agent.projection.ProjectionProtocol
 import com.mcms.phonemanager.agent.projection.RecordingUploader
 import com.mcms.phonemanager.agent.projection.ScreenProjectionService
@@ -98,6 +101,12 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         val showHardwareIds: Boolean = true,
         val modelDisplay: String = "",
         val androidVersionDisplay: String = "",
+        val osName: String = "",
+        val osVersion: String = "",
+        val osBuild: String = "",
+        val imeEnabled: Boolean = false,
+        val imeActive: Boolean = false,
+        val imeAutoSwitch: Boolean = false,
         val batteryLevel: Int = -1,
         val isCharging: Boolean = false,
         val batteryTempC: Double = 0.0,
@@ -250,6 +259,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             val resolvedPublicIp = AgentConfig.getCachedPublicIp(context)?.ip ?: ""
             val activeServerUrl = AgentConfig.getServerUrl(context)
             val orderedServerUrls = AgentConfig.getServerUrls(context)
+            val romInfo = RomInfoDetector.detect()
 
             return UiSnapshot(
                 enrolled = enrolled,
@@ -286,6 +296,12 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 showHardwareIds = AgentConfig.isShowHardwareIds(context),
                 modelDisplay = DeviceInfoCollector.getModelDisplay(profile.marketName),
                 androidVersionDisplay = DeviceInfoCollector.getAndroidVersionDisplay(),
+                osName = romInfo.osName,
+                osVersion = romInfo.osVersion,
+                osBuild = romInfo.osBuild,
+                imeEnabled = ImeController.isImeEnabled(context),
+                imeActive = ImeController.isImeSelected(context),
+                imeAutoSwitch = ImeController.canAutoSwitchIme(context),
                 batteryLevel = battery.level,
                 isCharging = battery.isCharging,
                 batteryTempC = battery.temperatureC,
@@ -345,6 +361,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         ensureForegroundNotification(overrideStatus = "正在启动托管服务...")
         registerNotifDismissReceiver()
         ScreenProjectionService.cleanupOrphanRecordings(this)
+        ImeController.recoverSavedImeIfOrphaned(this)
 
         val httpClient = AgentApp.httpClient()
         cellularBinder = CellularNetworkBinder(this).apply {
@@ -439,6 +456,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         heartbeatJob?.cancel()
         AgentAccessibilityService.getInstance()?.stopRemoteSession()
         ScreenProjectionService.requestStopStreaming(this)
+        ImeController.releaseAllRemoteImeSessions(this, "service_destroy")
+        ClipboardBridge.stopRemoteClipboardWatch(this)
         RingFinder.stop()
         if (isKeepAliveCoordinatorReady()) {
             keepAliveCoordinator.stop()
@@ -527,6 +546,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         heartbeatJob?.cancel()
         AgentAccessibilityService.getInstance()?.stopRemoteSession()
         ScreenProjectionService.requestStopStreaming(this)
+        ImeController.releaseAllRemoteImeSessions(this, "unbind")
+        ClipboardBridge.stopRemoteClipboardWatch(this)
         tunnelClient.stop()
         TrafficStatsTracker.clearServerQuotaState(this)
         if (isProxyEngineReady()) {
@@ -808,6 +829,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             AgentAccessibilityService.getInstance()?.stopRemoteSession()
             // Tunnel disconnect stops ONLY live streaming; ongoing local MP4 recording continues!
             ScreenProjectionService.onTunnelDisconnected()
+            ImeController.releaseAllRemoteImeSessions(this, "tunnel_disconnected")
+            ClipboardBridge.stopRemoteClipboardWatch(this)
         }
     }
 
@@ -946,6 +969,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             "proj_session_start" -> handleProjSessionStart(payload)
             "proj_session_stop" -> handleProjSessionStop()
             "proj_request_idr" -> handleProjRequestIdr()
+            "clipboard_push" -> handleClipboardPush(payload)
             else -> RingLogBuffer.d("CoreSvc", "Unhandled control message type=$type")
         }
     }
@@ -1449,18 +1473,102 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 tunnelClient.sendControlMessage("acc_tree", payload = treePayload)
             }
         }
+
+        override fun onAccClipboard(clipboardPayload: JSONObject) {
+            serviceScope.launch {
+                tunnelClient.sendControlMessage("acc_clipboard", payload = clipboardPayload)
+            }
+        }
+
+        override fun onAccInputResult(inputResultPayload: JSONObject) {
+            serviceScope.launch {
+                tunnelClient.sendControlMessage("acc_input_result", payload = inputResultPayload)
+            }
+        }
+    }
+
+    private fun startRemoteClipboardWatchIfNeeded() {
+        ClipboardBridge.startRemoteClipboardWatch(this) { text, source ->
+            serviceScope.launch {
+                tunnelClient.sendControlMessage(
+                    "acc_clipboard",
+                    payload = JSONObject().apply {
+                        put("direction", "changed")
+                        put("ok", true)
+                        put("text", text)
+                        put("source", source)
+                        put("needsIme", false)
+                        put("autoPasted", false)
+                        put("message", "手机端复制了新内容")
+                        put("ts", System.currentTimeMillis())
+                    }
+                )
+            }
+        }
+    }
+
+    private fun stopRemoteClipboardWatchIfIdle() {
+        if (!ImeController.isRemoteControlActive()) {
+            ClipboardBridge.stopRemoteClipboardWatch(this)
+        }
+    }
+
+    private fun handleClipboardPush(payload: JSONObject) {
+        val text = payload.optString("text", "")
+        val sensitive = payload.optBoolean("sensitive", payload.optBoolean("isSensitive", false))
+        val autoPaste = payload.optBoolean("autoPaste", false)
+        if (text.isEmpty()) return
+        serviceScope.launch {
+            val res = ClipboardBridge.writeClipboard(
+                context = this@CoreManageService,
+                text = text,
+                sensitive = sensitive,
+                autoPaste = autoPaste
+            )
+            // Log ONLY length and flags — never persist or log clipboard plaintext!
+            RingLogBuffer.i(
+                "Clipboard",
+                "Applied memory clipboard_push (len=${text.length}, sensitive=$sensitive, autoPaste=$autoPaste, ok=${res.ok}, autoPasted=${res.autoPasted})"
+            )
+            if (ImeController.isRemoteControlActive()) {
+                tunnelClient.sendControlMessage(
+                    "acc_clipboard",
+                    payload = JSONObject().apply {
+                        put("direction", "to_phone")
+                        put("ok", res.ok)
+                        put("text", "")
+                        put("source", res.channel)
+                        put("needsIme", false)
+                        put("autoPasted", res.autoPasted)
+                        put("message", res.message)
+                        put("ts", System.currentTimeMillis())
+                    }
+                )
+            }
+        }
+    }
+
+    private fun buildStandaloneImeAccState(message: String): JSONObject = JSONObject().apply {
+        put("enabled", false)
+        put("streaming", false)
+        put("adbdPort", DeviceInfoCollector.scanLocalAdbPort())
+        put("imeEnabled", ImeController.isImeEnabled(this@CoreManageService))
+        put("imeActive", ImeController.isImeSelected(this@CoreManageService))
+        put("imeAutoSwitch", ImeController.canAutoSwitchIme(this@CoreManageService))
+        put("imeComponent", ImeController.IME_ID)
+        put("message", message)
     }
 
     private fun handleAccSessionStart(payload: JSONObject) {
+        ImeController.acquireRemoteImeSession(this, "acc_session")
+        startRemoteClipboardWatchIfNeeded()
+        publishUiSnapshot()
+
         val acc = AgentAccessibilityService.getInstance()
         if (acc == null) {
             tunnelClient.sendControlMessage(
                 "acc_state",
-                payload = JSONObject()
-                    .put("enabled", false)
-                    .put("streaming", false)
-                    .put("adbdPort", DeviceInfoCollector.scanLocalAdbPort())
-                    .put("message", "手机未开启 PhoneManager 无障碍服务")
+                payload = buildStandaloneImeAccState("手机未开启 PhoneManager 无障碍服务")
             )
             return
         }
@@ -1472,17 +1580,21 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
     private fun handleAccSessionStop() {
         AgentAccessibilityService.getInstance()?.stopRemoteSession()
+        ImeController.releaseRemoteImeSession(this, "acc_session")
+        stopRemoteClipboardWatchIfIdle()
+        publishUiSnapshot()
     }
 
     private fun handleAccCommand(payload: JSONObject) {
+        val action = payload.optString("action", payload.optString("type", "")).lowercase()
         val acc = AgentAccessibilityService.getInstance()
         if (acc == null) {
+            if (handleStandaloneImeOrClipboardCommand(action, payload)) {
+                return
+            }
             tunnelClient.sendControlMessage(
                 "acc_state",
-                payload = JSONObject()
-                    .put("enabled", false)
-                    .put("streaming", false)
-                    .put("message", "无障碍服务未开启")
+                payload = buildStandaloneImeAccState("无障碍服务未开启")
             )
             return
         }
@@ -1493,8 +1605,136 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 payload = JSONObject()
                     .put("enabled", true)
                     .put("streaming", acc.isRemoteSessionActive())
+                    .put("imeEnabled", ImeController.isImeEnabled(this))
+                    .put("imeActive", ImeController.isImeSelected(this))
+                    .put("imeAutoSwitch", ImeController.canAutoSwitchIme(this))
+                    .put("imeComponent", ImeController.IME_ID)
                     .put("message", result.optString("error", "command failed"))
             )
+        }
+    }
+
+    /**
+     * Handles IME and clipboard commands even when `AgentAccessibilityService` is disabled
+     * (e.g. during H.264 MediaProjection-only sessions or IME onboarding).
+     */
+    private fun handleStandaloneImeOrClipboardCommand(action: String, cmd: JSONObject): Boolean {
+        return when (action) {
+            "open_ime_settings" -> {
+                ImeController.openImeSettings(this)
+                tunnelClient.sendControlMessage(
+                    "acc_state",
+                    payload = buildStandaloneImeAccState("已打开手机输入法设置")
+                )
+                true
+            }
+            "show_ime_picker" -> {
+                ImeController.showImePicker(this)
+                true
+            }
+            "clipboard_get" -> {
+                serviceScope.launch {
+                    val read = ClipboardBridge.readClipboard(this@CoreManageService)
+                    accEmitter.onAccClipboard(
+                        JSONObject().apply {
+                            put("direction", "from_phone")
+                            put("ok", read.ok)
+                            put("text", read.text)
+                            put("source", read.source)
+                            put("needsIme", read.needsIme)
+                            put("autoPasted", false)
+                            put("message", read.message)
+                            put("ts", System.currentTimeMillis())
+                        }
+                    )
+                }
+                true
+            }
+            "clipboard_set" -> {
+                val text = cmd.optString("text", "")
+                val sensitive = cmd.optBoolean("sensitive", cmd.optBoolean("isSensitive", false))
+                val autoPaste = cmd.optBoolean("autoPaste", false)
+                serviceScope.launch {
+                    val wr = ClipboardBridge.writeClipboard(this@CoreManageService, text, sensitive, autoPaste)
+                    accEmitter.onAccClipboard(
+                        JSONObject().apply {
+                            put("direction", "to_phone")
+                            put("ok", wr.ok)
+                            put("text", if (sensitive) "" else text)
+                            put("source", wr.channel)
+                            put("needsIme", false)
+                            put("autoPasted", wr.autoPasted)
+                            put("message", wr.message)
+                            put("ts", System.currentTimeMillis())
+                        }
+                    )
+                }
+                true
+            }
+            "text", "input_text", "ime_input", "set_text" -> {
+                val text = cmd.optString("text", "")
+                val defaultMode = if (action == "set_text") "instant" else "humanized"
+                val mode = cmd.optString("mode", defaultMode).lowercase()
+                val autoSend = cmd.optBoolean("autoSend", cmd.optBoolean("autoAction", false))
+                val replaceExisting = cmd.optBoolean("replaceExisting", action == "set_text")
+                serviceScope.launch {
+                    if (!ImeController.isImeSelected(this@CoreManageService) &&
+                        ImeController.canAutoSwitchIme(this@CoreManageService)
+                    ) {
+                        ImeController.ensureAgentImeSelected(this@CoreManageService, "standalone_input")
+                        delay(160L)
+                    }
+                    val ime = AgentInputMethodService.getInstance()
+                    val res = if (ime != null && ime.hasActiveInputConnection()) {
+                        if (mode == "instant") ime.commitTextInstant(text, replaceExisting, autoSend)
+                        else ime.commitTextHumanized(text, replaceExisting, autoSend)
+                    } else {
+                        AgentInputMethodService.InputExecResult(
+                            ok = false,
+                            channel = "none",
+                            autoSent = false,
+                            message = "无障碍服务未开启且当前无活跃远控输入法连接"
+                        )
+                    }
+                    accEmitter.onAccInputResult(
+                        JSONObject().apply {
+                            put("ok", res.ok)
+                            put("channel", res.channel)
+                            put("autoSent", res.autoSent)
+                            put("message", res.message)
+                            put("ts", System.currentTimeMillis())
+                        }
+                    )
+                }
+                true
+            }
+            "clear_text", "backspace", "editor_action" -> {
+                serviceScope.launch {
+                    val ime = AgentInputMethodService.getInstance()
+                    val ok = when (action) {
+                        "clear_text" -> ime?.clearFocusedText() == true
+                        "backspace" -> ime?.sendBackspace(cmd.optInt("count", 1)) == true
+                        else -> ime?.performSmartEditorAction(cmd.optString("imeAction", "").ifBlank { null }) == true
+                    }
+                    val ch = when {
+                        !ok -> "none"
+                        action == "clear_text" -> "ime_clear"
+                        action == "backspace" -> "ime_backspace"
+                        else -> "ime_action"
+                    }
+                    accEmitter.onAccInputResult(
+                        JSONObject().apply {
+                            put("ok", ok)
+                            put("channel", ch)
+                            put("autoSent", ok && action == "editor_action")
+                            put("message", if (ok) "ok" else "当前无活跃远控输入法连接")
+                            put("ts", System.currentTimeMillis())
+                        }
+                    )
+                }
+                true
+            }
+            else -> false
         }
     }
 
@@ -1506,6 +1746,11 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     }
 
     fun sendProjectionState(statePayload: JSONObject) {
+        if (!statePayload.optBoolean("streaming", false)) {
+            ImeController.releaseRemoteImeSession(this, "proj_session")
+            stopRemoteClipboardWatchIfIdle()
+            publishUiSnapshot()
+        }
         if (!isTunnelClientReady()) return
         serviceScope.launch {
             tunnelClient.sendControlMessage("proj_state", payload = statePayload)
@@ -1524,12 +1769,27 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             "Projection",
             "Received proj_session_start (maxWidth=${spec.maxWidth}, maxFps=${spec.maxFps}, bitrate=${spec.bitrateBps}, autoConfirm=${spec.autoConfirm})"
         )
+        ImeController.acquireRemoteImeSession(this, "proj_session")
+        startRemoteClipboardWatchIfNeeded()
+        publishUiSnapshot()
+        val acc = AgentAccessibilityService.getInstance()
+        if (acc != null) {
+            acc.emitCurrentState("高清投屏会话已就绪")
+        } else {
+            tunnelClient.sendControlMessage(
+                "acc_state",
+                payload = buildStandaloneImeAccState("高清投屏会话已就绪")
+            )
+        }
         ScreenProjectionService.requestStartStreaming(this, spec)
     }
 
     private fun handleProjSessionStop() {
         RingLogBuffer.i("Projection", "Received proj_session_stop")
         ScreenProjectionService.requestStopStreaming(this)
+        ImeController.releaseRemoteImeSession(this, "proj_session")
+        stopRemoteClipboardWatchIfIdle()
+        publishUiSnapshot()
     }
 
     private fun handleProjRequestIdr() {

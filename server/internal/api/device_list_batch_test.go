@@ -569,15 +569,18 @@ func TestDeviceListFiltersSortingSummaryIDsExportAndDataScope(t *testing.T) {
 	if len(rows) != 3 { // header + d1 + d3
 		t.Fatalf("expected 3 CSV rows (header+2), got %d", len(rows))
 	}
-	// Check formula injection cells were prefixed with single quote
+	// Check OS column header and formula injection cells were prefixed with single quote
+	if rows[0][12] != "操作系统" {
+		t.Fatalf("expected OS column header at index 12, got %q", rows[0][12])
+	}
 	if !strings.HasPrefix(rows[1][1], "'=CMD") {
 		t.Fatalf("expected formula-injected device name sanitized, got %q", rows[1][1])
 	}
 	if !strings.HasPrefix(rows[1][10], "'+8613800138001") {
 		t.Fatalf("expected leading '+' phone number sanitized, got %q", rows[1][10])
 	}
-	if !strings.HasPrefix(rows[2][36], "'@特殊备注") {
-		t.Fatalf("expected leading '@' remark sanitized, got %q", rows[2][36])
+	if !strings.HasPrefix(rows[2][37], "'@特殊备注") {
+		t.Fatalf("expected leading '@' remark sanitized, got %q", rows[2][37])
 	}
 
 	// 7. DataScope Isolation for Group B restricted viewer

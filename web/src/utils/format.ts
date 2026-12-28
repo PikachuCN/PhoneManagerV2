@@ -47,21 +47,38 @@ export function formatUptime(seconds?: number | null): string {
   return parts.join(' ');
 }
 
-export async function copyText(text: string, tip = '已复制到剪贴板') {
+export async function copyText(text: string, tip = '已复制到剪贴板'): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(text);
-    message.success(tip);
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      if (tip) message.success(tip);
+      return true;
+    }
   } catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    message.success(tip);
+    // fallback below
   }
+  const previousFocus = document.activeElement as HTMLElement | null;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;inset-block-start:0;opacity:0;pointer-events:none;';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(ta);
+    previousFocus?.focus?.({ preventScroll: true });
+  }
+  if (ok) {
+    if (tip) message.success(tip);
+  } else {
+    message.warning('自动复制到剪贴板失败，请手动选中复制');
+  }
+  return ok;
 }
 
 export const MCMS_STATUS_MAP: Record<string, { text: string; color: string }> = {

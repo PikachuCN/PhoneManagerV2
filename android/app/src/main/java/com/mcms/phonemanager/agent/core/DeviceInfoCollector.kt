@@ -24,6 +24,7 @@ import android.view.WindowManager
 import com.mcms.phonemanager.agent.BuildConfig
 import com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
+import com.mcms.phonemanager.agent.ime.ImeController
 import com.mcms.phonemanager.agent.tunnel.CellularNetworkBinder
 import com.mcms.phonemanager.agent.tunnel.NioProxyEngine
 import org.json.JSONObject
@@ -63,6 +64,7 @@ object DeviceInfoCollector {
         val (imei1, imei2) = getImeis(context)
         val savedName = AgentConfig.getDeviceName(context)
         val defaultName = savedName.ifBlank { "${Build.BRAND ?: ""} ${Build.MODEL ?: ""}".trim() }
+        val rom = RomInfoDetector.detect()
         return JSONObject().apply {
             put("deviceUuid", AgentConfig.getDeviceUuid(context))
             put("enrollmentToken", enrollmentToken)
@@ -74,6 +76,12 @@ object DeviceInfoCollector {
             put("cpuAbi", getPrimaryAbi())
             put("androidVersion", Build.VERSION.RELEASE ?: "")
             put("sdkInt", Build.VERSION.SDK_INT)
+            put("osName", rom.osName)
+            put("osVersion", rom.osVersion)
+            put("osBuild", rom.osBuild)
+            put("imeEnabled", ImeController.isImeEnabled(context))
+            put("imeActive", ImeController.isImeSelected(context))
+            put("imeAutoSwitch", ImeController.canAutoSwitchIme(context))
             put("totalRamMb", getMemoryTotalMb(context))
             put("totalStorageGb", (getStorageTotalMb() / 1024L).toInt())
             put("screenResolution", getResolution(context))
@@ -131,9 +139,18 @@ object DeviceInfoCollector {
         val cellularReady = cellularBinder?.isCellularReady() ?: false
         val publicIp = AgentConfig.getCachedPublicIp(context)
         val carrierName = getCarrier(context)
+        val rom = RomInfoDetector.detect()
 
         return JSONObject().apply {
             put("heartbeatSeq", AgentConfig.nextHeartbeatSeq(context))
+            put("androidVersion", Build.VERSION.RELEASE ?: "")
+            put("sdkInt", Build.VERSION.SDK_INT)
+            put("osName", rom.osName)
+            put("osVersion", rom.osVersion)
+            put("osBuild", rom.osBuild)
+            put("imeEnabled", ImeController.isImeEnabled(context))
+            put("imeActive", ImeController.isImeSelected(context))
+            put("imeAutoSwitch", ImeController.canAutoSwitchIme(context))
             put("batteryLevel", battery.level)
             put("isCharging", battery.isCharging)
             put("batteryTemp", battery.temperatureC)
@@ -299,7 +316,17 @@ object DeviceInfoCollector {
 
     fun getAndroidVersionDisplay(): String {
         val rel = (Build.VERSION.RELEASE ?: "").trim()
-        return if (rel.isNotEmpty()) "Android $rel (API ${Build.VERSION.SDK_INT})" else "API ${Build.VERSION.SDK_INT}"
+        val androidPart = if (rel.isNotEmpty()) {
+            "Android $rel (API ${Build.VERSION.SDK_INT})"
+        } else {
+            "API ${Build.VERSION.SDK_INT}"
+        }
+        val rom = RomInfoDetector.detect()
+        return if (rom.osName.isNotBlank() && !rom.osName.equals("Android", ignoreCase = true)) {
+            "${rom.displayShort()} · $androidPart"
+        } else {
+            androidPart
+        }
     }
 
     fun getPrimaryImei(context: Context): String {

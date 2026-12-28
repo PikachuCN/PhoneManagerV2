@@ -2,18 +2,25 @@ import {
   ApartmentOutlined,
   AppstoreOutlined,
   BellOutlined,
+  ClearOutlined,
   CloudUploadOutlined,
+  CopyOutlined,
+  DeleteOutlined,
   DisconnectOutlined,
   DownOutlined,
+  EnterOutlined,
+  EyeInvisibleOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
   HomeOutlined,
+  KeyOutlined,
   LockOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
   RollbackOutlined,
   SendOutlined,
   SettingOutlined,
+  SnippetsOutlined,
   StopOutlined,
   SyncOutlined,
   VideoCameraOutlined,
@@ -52,7 +59,7 @@ import {
   startDeviceRecording,
   stopDeviceRecording,
 } from '@/services/device';
-import { formatBytes } from '@/utils/format';
+import { copyText, formatBytes } from '@/utils/format';
 import {
   createH264ProjectionDecoder,
   H264_FLAG_CONFIG,
@@ -69,6 +76,40 @@ interface Props {
 }
 
 type StreamMode = 'webp' | 'h264';
+type InputMode = 'humanized' | 'instant';
+
+interface ImeLiveState {
+  enabled: boolean;
+  active: boolean;
+  autoSwitch: boolean;
+}
+
+interface InputFeedback {
+  ok: boolean;
+  label: string;
+  autoSent?: boolean;
+  message?: string;
+}
+
+interface PhoneClipboardBanner {
+  text: string;
+  direction: 'from_phone' | 'changed';
+  source?: string;
+}
+
+const INPUT_CHANNEL_LABELS: Record<string, string> = {
+  ime_humanized: 'IME 拟人防风控',
+  ime_instant: 'IME 极速上屏',
+  acc_paste: '剪贴板粘贴回退',
+  acc_set_text: '无障碍回退写入',
+  ime_clear: 'IME 清空输入',
+  acc_clear: '无障碍清空输入',
+  ime_backspace: 'IME 退格',
+  acc_backspace: '无障碍退格',
+  ime_action: 'IME 回车/发送',
+  acc_ime_enter: '无障碍回车',
+  none: '未命中输入框',
+};
 
 interface PhoneRecordState {
   recordingUid: string;
@@ -180,6 +221,19 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
   const [selectedNode, setSelectedNode] = useState<UiNode | null>(null);
   const [showOverlay, setShowOverlay] = useState(true);
   const [inputText, setInputText] = useState('');
+  const [inputMode, setInputMode] = useState<InputMode>('humanized');
+  const [autoSend, setAutoSend] = useState(false);
+  const [clipSensitive, setClipSensitive] = useState(false);
+  const [imeState, setImeState] = useState<ImeLiveState>({
+    enabled: false,
+    active: false,
+    autoSwitch: false,
+  });
+  const [inputFeedback, setInputFeedback] = useState<InputFeedback | null>(null);
+  const [readingPhoneClip, setReadingPhoneClip] = useState(false);
+  const [phoneClipBanner, setPhoneClipBanner] = useState<PhoneClipboardBanner | null>(null);
+  const clipReadTimerRef = useRef<number | null>(null);
+  const inputFeedbackTimerRef = useRef<number | null>(null);
 
   // 手机端原生后台录屏状态
   const [phoneRecord, setPhoneRecord] = useState<PhoneRecordState | null>(null);
@@ -493,6 +547,11 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
     setConnected(false);
     setConnecting(false);
     setActualFps(0);
+    setReadingPhoneClip(false);
+    if (clipReadTimerRef.current !== null) {
+      window.clearTimeout(clipReadTimerRef.current);
+      clipReadTimerRef.current = null;
+    }
   }, [disposeH264Decoder]);
 
   const connect = useCallback(() => {
@@ -649,8 +708,88 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
             }
           } else if (msgType === 'acc_state') {
             const payload = msg.payload ?? msg;
+            if (
+              typeof payload.imeEnabled === 'boolean' ||
+              typeof payload.imeActive === 'boolean' ||
+              typeof payload.imeAutoSwitch === 'boolean'
+            ) {
+              setImeState((prev) => ({
+                enabled:
+                  typeof payload.imeEnabled === 'boolean' ? payload.imeEnabled : prev.enabled,
+                active: typeof payload.imeActive === 'boolean' ? payload.imeActive : prev.active,
+                autoSwitch:
+                  typeof payload.imeAutoSwitch === 'boolean'
+                    ? payload.imeAutoSwitch
+                    : prev.autoSwitch,
+              }));
+            }
             if (payload.streaming === false && payload.message && modeRef.current === 'webp') {
               setErr(payload.message);
+            }
+          } else if (msgType === 'acc_input_result') {
+            const payload = msg.payload ?? msg;
+            const ok = payload.ok !== false;
+            const channelKey = String(payload.channel || '');
+            const channelLabel = INPUT_CHANNEL_LABELS[channelKey] || channelKey || '文本输入';
+            setInputFeedback({
+              ok,
+              label: channelLabel,
+              autoSent: Boolean(payload.autoSent),
+              message: payload.message ? String(payload.message) : undefined,
+            });
+            if (inputFeedbackTimerRef.current !== null) {
+              window.clearTimeout(inputFeedbackTimerRef.current);
+            }
+            inputFeedbackTimerRef.current = window.setTimeout(() => {
+              setInputFeedback(null);
+              inputFeedbackTimerRef.current = null;
+            }, 5000);
+            if (!ok) {
+              message.warning(
+                payload.message || '未能写入文本，请先点击手机输入框获取焦点或开启防风控输入法',
+              );
+            }
+          } else if (msgType === 'acc_clipboard') {
+            const payload = msg.payload ?? msg;
+            const direction = String(payload.direction || '');
+            const clipText = typeof payload.text === 'string' ? payload.text : '';
+            if (direction === 'from_phone') {
+              setReadingPhoneClip(false);
+              if (clipReadTimerRef.current !== null) {
+                window.clearTimeout(clipReadTimerRef.current);
+                clipReadTimerRef.current = null;
+              }
+              if (payload.needsIme && !clipText) {
+                message.warning(
+                  payload.message ||
+                    'Android 10+ 读取后台剪贴板需激活防风控输入法，请点击「开启输入法」或通过 WebADB 自动授权',
+                );
+              } else if (clipText) {
+                setPhoneClipBanner({
+                  text: clipText,
+                  direction: 'from_phone',
+                  source: payload.source ? String(payload.source) : undefined,
+                });
+                void copyText(clipText, `已读取手机剪贴板并复制到电脑（${clipText.length} 字）`);
+              } else {
+                message.info(payload.message || '手机剪贴板当前为空');
+              }
+            } else if (direction === 'changed') {
+              if (clipText) {
+                setPhoneClipBanner({
+                  text: clipText,
+                  direction: 'changed',
+                  source: payload.source ? String(payload.source) : undefined,
+                });
+              }
+            } else if (direction === 'to_phone') {
+              if (payload.ok === false) {
+                message.warning(payload.message || '写入手机剪贴板失败');
+              } else {
+                message.success(
+                  payload.autoPasted ? '已写入手机剪贴板并尝试粘贴' : '已写入手机剪贴板',
+                );
+              }
             }
           } else if (msgType === 'proj_state') {
             const payload = msg.payload ?? msg;
@@ -766,7 +905,20 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
     setProjFallbackMsg('');
     setWebpSize({ w: 0, h: 0 });
     setVideoSize({ w: 0, h: 0 });
-    return () => disconnect();
+    setImeState({ enabled: false, active: false, autoSwitch: false });
+    setInputFeedback(null);
+    setPhoneClipBanner(null);
+    return () => {
+      if (clipReadTimerRef.current !== null) {
+        window.clearTimeout(clipReadTimerRef.current);
+        clipReadTimerRef.current = null;
+      }
+      if (inputFeedbackTimerRef.current !== null) {
+        window.clearTimeout(inputFeedbackTimerRef.current);
+        inputFeedbackTimerRef.current = null;
+      }
+      disconnect();
+    };
   }, [disconnect, deviceId]);
 
   // 实时 FPS 统计（兼容 WebP 与 H.264 双引擎）
@@ -953,6 +1105,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !connected) return;
+    viewportRef.current?.focus({ preventScroll: true });
     const pt = toDeviceCoords(e);
     if (!pt) return;
     dragStartRef.current = { ...pt, time: Date.now() };
@@ -1042,17 +1195,93 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
   };
 
   const sendTextInput = () => {
-    if (!inputText.trim()) return;
+    if (!inputText) return;
     sendAction({
       type: 'acc_cmd',
       payload: {
         action: 'input_text',
         text: inputText,
+        mode: inputMode,
+        autoSend,
         nodeId: selectedNode?.viewId || selectedNode?.id,
       },
     });
-    message.success('已向焦点输入框写入文本');
     setInputText('');
+  };
+
+  const resolveOutgoingClipText = async (): Promise<string | null> => {
+    if (inputText) return inputText;
+    try {
+      if (navigator.clipboard?.readText) {
+        const clip = await navigator.clipboard.readText();
+        if (clip) return clip;
+      }
+    } catch {
+      // ignore permission denial
+    }
+    message.warning('请先在上方输入框键入内容，或授予浏览器剪贴板读取权限');
+    return null;
+  };
+
+  const handleReadPhoneClipboard = () => {
+    if (!connected) return;
+    setReadingPhoneClip(true);
+    if (clipReadTimerRef.current !== null) {
+      window.clearTimeout(clipReadTimerRef.current);
+    }
+    clipReadTimerRef.current = window.setTimeout(() => {
+      setReadingPhoneClip(false);
+      clipReadTimerRef.current = null;
+    }, 4500);
+    sendAction({ type: 'acc_cmd', payload: { action: 'clipboard_get' } });
+  };
+
+  const handleWritePhoneClipboard = async (autoPaste: boolean) => {
+    if (!connected) return;
+    const text = await resolveOutgoingClipText();
+    if (!text) return;
+    sendAction({
+      type: 'acc_cmd',
+      payload: {
+        action: 'clipboard_set',
+        text,
+        sensitive: clipSensitive,
+        autoPaste,
+      },
+    });
+    if (inputText) {
+      setInputText('');
+    }
+  };
+
+  const handleStagePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (!connected) return;
+    const pasted = e.clipboardData?.getData('text/plain');
+    if (!pasted) return;
+    e.preventDefault();
+    sendAction({
+      type: 'acc_cmd',
+      payload: {
+        action: 'input_text',
+        text: pasted,
+        mode: inputMode,
+        autoSend: false,
+        nodeId: selectedNode?.viewId || selectedNode?.id,
+      },
+    });
+    message.info(
+      `已通过「${inputMode === 'humanized' ? '拟人防风控' : '极速上屏'}」粘贴 ${pasted.length} 字到手机`,
+    );
+  };
+
+  const handleOpenImeGuide = () => {
+    const action = imeState.enabled && !imeState.active ? 'show_ime_picker' : 'open_ime_settings';
+    sendAction({ type: 'acc_cmd', payload: { action } });
+    message.info(
+      action === 'show_ime_picker'
+        ? '已通知手机弹出输入法切换器，请选择「PhoneManager 远控输入法」'
+        : '已通知手机打开系统输入法管理页，请开启「PhoneManager 远控输入法」',
+    );
   };
 
   const handleStartLocalRecord = useCallback(() => {
@@ -1536,8 +1765,17 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
             ) : (
               <div
                 ref={viewportRef}
+                tabIndex={0}
                 onMouseDown={handleMouseDown}
                 onMouseUp={handleMouseUp}
+                onPaste={handleStagePaste}
+                onKeyDown={(e) => {
+                  if (isFullscreen && e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void exitFullscreen();
+                  }
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   sendAction({
@@ -1553,6 +1791,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
                   borderRadius: isFullscreen ? 0 : 6,
                   overflow: 'hidden',
                   userSelect: 'none',
+                  outline: 'none',
                   background: '#050811',
                 }}
               >
@@ -1646,7 +1885,7 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
               textOverflow: 'ellipsis',
             }}
           >
-            左键单击 / 长按(&gt;0.5s) / 拖拽滑动 · 右键返回
+            左键单击 / 长按(&gt;0.5s) / 拖拽滑动 · 右键返回 · 聚焦画布 Ctrl+V 直接粘贴
           </div>
 
           {isFullscreen && (
@@ -1746,17 +1985,49 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
                 )}
               </Space>
 
-              <Button
-                size="small"
-                icon={<WifiOutlined />}
-                disabled={!connected}
-                onClick={() => {
-                  sendAction({ type: 'acc_cmd', payload: { action: 'open_wireless_debug' } });
-                  message.info('已通知手机打开「开发者选项 / 无线调试」设置页');
-                }}
-              >
-                无线调试设置
-              </Button>
+              <Space wrap size={6}>
+                {connected &&
+                  (imeState.active ? (
+                    <Tooltip title="防风控远控输入法已激活：远控键盘 0 遮挡、拟人分段上屏、Android 10-15 剪贴板直通">
+                      <Tag color="success" icon={<KeyOutlined />} style={{ marginInlineEnd: 0 }}>
+                        IME 防风控已激活
+                      </Tag>
+                    </Tooltip>
+                  ) : imeState.autoSwitch ? (
+                    <Tooltip title="已授权 WRITE_SECURE_SETTINGS，输入或读取剪贴板时将自动无感切入防风控输入法，断开后自动恢复原键盘">
+                      <Tag color="cyan" icon={<KeyOutlined />} style={{ marginInlineEnd: 0 }}>
+                        IME 自动切换就绪
+                      </Tag>
+                    </Tooltip>
+                  ) : (
+                    <Space size={4}>
+                      <Tooltip title="未启用或未切换为防风控输入法，将自动降级为无障碍粘贴/写入回退模式">
+                        <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                          无障碍回退
+                        </Tag>
+                      </Tooltip>
+                      <Button
+                        size="small"
+                        type="link"
+                        style={{ padding: '0 4px', height: 22, fontSize: 12 }}
+                        onClick={handleOpenImeGuide}
+                      >
+                        {imeState.enabled ? '切换输入法' : '开启输入法'}
+                      </Button>
+                    </Space>
+                  ))}
+                <Button
+                  size="small"
+                  icon={<WifiOutlined />}
+                  disabled={!connected}
+                  onClick={() => {
+                    sendAction({ type: 'acc_cmd', payload: { action: 'open_wireless_debug' } });
+                    message.info('已通知手机打开「开发者选项 / 无线调试」设置页');
+                  }}
+                >
+                  无线调试设置
+                </Button>
+              </Space>
             </Space>
 
             {/* 物理导航与系统动作键 */}
@@ -1828,26 +2099,253 @@ const AccessibilityView: React.FC<Props> = ({ deviceId, deviceName }) => {
               </Button>
             </div>
 
-            {/* 快捷文本输入（支持中文） */}
-            <Space.Compact style={{ width: '100%' }}>
-              <Input
-                size="small"
-                placeholder="向当前聚焦的安卓输入框写入文本（支持中文）..."
-                value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
-                onPressEnter={sendTextInput}
-                disabled={!connected}
-              />
-              <Button
-                size="small"
-                type="primary"
-                icon={<SendOutlined />}
-                disabled={!connected}
-                onClick={sendTextInput}
+            {/* 防风控输入法与快速剪贴板工作区 */}
+            <div
+              style={{
+                borderTop: '1px solid #f1f5f9',
+                paddingTop: 8,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                }}
               >
-                发送文本
-              </Button>
-            </Space.Compact>
+                <Space size={6} wrap>
+                  <Segmented
+                    size="small"
+                    value={inputMode}
+                    onChange={(v) => setInputMode(v as InputMode)}
+                    options={[
+                      { label: '拟人防风控', value: 'humanized' },
+                      { label: '极速上屏', value: 'instant' },
+                    ]}
+                  />
+                  <Tooltip title="文本发送完毕后自动触发输入框回车 / 发送 / 搜索动作">
+                    <Space size={4}>
+                      <Switch size="small" checked={autoSend} onChange={setAutoSend} />
+                      <span style={{ fontSize: 11.5, color: '#475569' }}>自动发送</span>
+                    </Space>
+                  </Tooltip>
+                </Space>
+
+                <Space size={4} wrap>
+                  {inputFeedback && (
+                    <Tag
+                      color={inputFeedback.ok ? 'success' : 'error'}
+                      style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}
+                    >
+                      {inputFeedback.ok ? '✓ ' : '✕ '}
+                      {inputFeedback.label}
+                      {inputFeedback.autoSent ? '·已发送' : ''}
+                    </Tag>
+                  )}
+                  <Tooltip title="触发手机输入框回车 / 发送动作">
+                    <Button
+                      size="small"
+                      icon={<EnterOutlined />}
+                      disabled={!connected}
+                      onClick={() =>
+                        sendAction({ type: 'acc_cmd', payload: { action: 'editor_action' } })
+                      }
+                    >
+                      回车
+                    </Button>
+                  </Tooltip>
+                  <Tooltip title="发送退格键删除一字">
+                    <Button
+                      size="small"
+                      aria-label="退格"
+                      icon={<DeleteOutlined />}
+                      disabled={!connected}
+                      onClick={() =>
+                        sendAction({ type: 'acc_cmd', payload: { action: 'backspace' } })
+                      }
+                    >
+                      退格
+                    </Button>
+                  </Tooltip>
+                  <Tooltip title="清空当前焦点输入框文本">
+                    <Button
+                      size="small"
+                      aria-label="清空输入框"
+                      icon={<ClearOutlined />}
+                      disabled={!connected}
+                      onClick={() =>
+                        sendAction({ type: 'acc_cmd', payload: { action: 'clear_text' } })
+                      }
+                    >
+                      清空
+                    </Button>
+                  </Tooltip>
+                </Space>
+              </div>
+
+              <Space.Compact style={{ width: '100%' }}>
+                <Input
+                  size="small"
+                  placeholder={
+                    inputMode === 'humanized'
+                      ? '输入文本（拟人候选防风控上屏，聚焦左侧画面可 Ctrl+V 粘贴）...'
+                      : '输入文本（极速立即上屏，聚焦左侧画面可 Ctrl+V 粘贴）...'
+                  }
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  onPressEnter={sendTextInput}
+                  disabled={!connected}
+                />
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<SendOutlined />}
+                  disabled={!connected || !inputText}
+                  onClick={sendTextInput}
+                >
+                  发送文本
+                </Button>
+              </Space.Compact>
+
+              {/* 快速剪贴板双向工作栏 */}
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: 6,
+                  padding: '5px 8px',
+                }}
+              >
+                <Space size={4} wrap>
+                  <Button
+                    size="small"
+                    icon={<CopyOutlined />}
+                    loading={readingPhoneClip}
+                    disabled={!connected}
+                    onClick={handleReadPhoneClipboard}
+                  >
+                    读取手机剪贴板
+                  </Button>
+                  <Tooltip title="将上方输入框内容（留空则读取电脑剪贴板）写入手机剪贴板">
+                    <Button
+                      size="small"
+                      icon={<SnippetsOutlined />}
+                      disabled={!connected}
+                      onClick={() => void handleWritePhoneClipboard(false)}
+                    >
+                      写入剪贴板
+                    </Button>
+                  </Tooltip>
+                  <Tooltip title="写入手机剪贴板并立即粘贴到当前焦点输入框">
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      icon={<SnippetsOutlined />}
+                      disabled={!connected}
+                      onClick={() => void handleWritePhoneClipboard(true)}
+                    >
+                      写入并粘贴
+                    </Button>
+                  </Tooltip>
+                </Space>
+
+                <Tooltip title="Android 13+ 写入手机剪贴板时隐藏底部明文预览浮窗">
+                  <Space size={4}>
+                    <EyeInvisibleOutlined style={{ color: '#64748b', fontSize: 12 }} />
+                    <span style={{ fontSize: 11.5, color: '#475569' }}>隐藏预览</span>
+                    <Switch
+                      size="small"
+                      checked={clipSensitive}
+                      onChange={setClipSensitive}
+                    />
+                  </Space>
+                </Tooltip>
+              </div>
+
+              {/* 手机剪贴板读取结果 / 远控期实时复制同步横幅 */}
+              {phoneClipBanner && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    background:
+                      phoneClipBanner.direction === 'changed' ? '#eff6ff' : '#f0fdf4',
+                    border: `1px solid ${
+                      phoneClipBanner.direction === 'changed' ? '#bfdbfe' : '#bbf7d0'
+                    }`,
+                    borderRadius: 6,
+                    padding: '4px 8px',
+                    fontSize: 12,
+                    minWidth: 0,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      minWidth: 0,
+                      flex: 1,
+                    }}
+                  >
+                    <Tag
+                      color={phoneClipBanner.direction === 'changed' ? 'blue' : 'green'}
+                      style={{ marginInlineEnd: 0, fontSize: 10.5, flexShrink: 0 }}
+                    >
+                      {phoneClipBanner.direction === 'changed'
+                        ? '手机新复制'
+                        : '手机剪贴板'}
+                    </Tag>
+                    <Tooltip title={phoneClipBanner.text}>
+                      <span
+                        className="pm-mono"
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          minWidth: 0,
+                          color: '#0f172a',
+                        }}
+                      >
+                        {phoneClipBanner.text}
+                      </span>
+                    </Tooltip>
+                  </div>
+                  <Space size={4} style={{ flexShrink: 0 }}>
+                    <Button
+                      size="small"
+                      type="link"
+                      style={{ padding: '0 4px', height: 20, fontSize: 11.5 }}
+                      icon={<CopyOutlined />}
+                      onClick={() => void copyText(phoneClipBanner.text, '已复制到电脑剪贴板')}
+                    >
+                      复制
+                    </Button>
+                    <Button
+                      size="small"
+                      type="text"
+                      style={{ padding: '0 4px', height: 20, fontSize: 11, color: '#64748b' }}
+                      onClick={() => setPhoneClipBanner(null)}
+                    >
+                      收起
+                    </Button>
+                  </Space>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* 下半区：UI 控件树 Layout Inspector（自适应占满剩余高度） */}

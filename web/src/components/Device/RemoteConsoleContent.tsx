@@ -79,12 +79,16 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
     [loadDevice],
   );
 
-  // 远程 WebADB 成功连接后，静默为存量在线设备补齐 PROJECT_MEDIA 免弹窗投屏权限（失败忽略不影响主流程）
+  // 远程 WebADB 成功连接后，静默为存量在线设备补齐 PROJECT_MEDIA 免弹窗投屏权限及防风控输入法无感切换权限（失败忽略不影响主流程）
   useEffect(() => {
     const adb = remoteAdb.adb;
     if (!remoteAdb.connected || !adb || grantedProjAdbRef.current === adb) return;
     grantedProjAdbRef.current = adb;
     execAdbShell(adb, `appops set ${AGENT_PACKAGE} PROJECT_MEDIA allow`).catch(() => {});
+    execAdbShell(adb, `pm grant ${AGENT_PACKAGE} android.permission.WRITE_SECURE_SETTINGS`).catch(
+      () => {},
+    );
+    execAdbShell(adb, `ime enable ${AGENT_PACKAGE}/.ime.AgentInputMethodService`).catch(() => {});
   }, [remoteAdb.connected, remoteAdb.adb]);
 
   const handleEnableRemoteWebAdb = async () => {

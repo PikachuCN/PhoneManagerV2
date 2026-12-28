@@ -45,7 +45,9 @@ export async function runUsbProvisionWorkflow(
   onLog({
     step: '采集硬件指纹',
     status: 'success',
-    detail: `机型: ${info.brand || ''} ${info.model || '-'} · SN: ${info.serialNumber || '-'} · IMEI1: ${info.imei || '未读到'}`,
+    detail: `机型: ${info.brand || ''} ${info.model || '-'}${
+      info.osName ? ` · 系统: ${info.osName}${info.osVersion ? ` ${info.osVersion}` : ''}` : ''
+    } · SN: ${info.serialNumber || '-'} · IMEI1: ${info.imei || '未读到'}`,
   });
 
   // 2. 推送安装 Agent APK
@@ -161,7 +163,13 @@ export async function runUsbProvisionWorkflow(
     await execAdbShell(adb, `appops set ${AGENT_PACKAGE} RUN_IN_BACKGROUND allow`);
     await execAdbShell(adb, `appops set ${AGENT_PACKAGE} RUN_ANY_IN_BACKGROUND allow`);
     await execAdbShell(adb, `appops set ${AGENT_PACKAGE} PROJECT_MEDIA allow`);
-    onLog({ step: '预授权限与省电白名单', status: 'success', detail: '运行时权限、Doze 白名单与免弹窗投屏授权配置完成' });
+    await execAdbShell(adb, `pm grant ${AGENT_PACKAGE} android.permission.WRITE_SECURE_SETTINGS`);
+    await execAdbShell(adb, `ime enable ${AGENT_PACKAGE}/.ime.AgentInputMethodService`);
+    onLog({
+      step: '预授权限与省电白名单',
+      status: 'success',
+      detail: '运行时权限、Doze 白名单、免弹窗投屏与防风控输入法自动切换权限配置完成',
+    });
   }
 
   if (options.enableAccessibility) {
@@ -240,6 +248,9 @@ export async function runUsbProvisionWorkflow(
     manufacturer: info.manufacturer,
     model: info.model,
     cpuModel: info.cpuInfo,
+    osName: info.osName,
+    osVersion: info.osVersion,
+    osBuild: info.osBuild,
     androidVersion: info.androidVersion,
     sdkInt: info.sdkVersion ? Number(info.sdkVersion) : undefined,
     cpuAbi: info.cpuAbi,

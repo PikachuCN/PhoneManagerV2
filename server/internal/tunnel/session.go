@@ -197,7 +197,7 @@ func (s *AgentSession) dispatchControlMessage(msg *ControlMessage) {
 		if s.hub.OnLogs != nil {
 			s.hub.OnLogs(s, msg.Payload)
 		}
-	case MsgAccFrame, MsgAccTree, MsgAccState, MsgProjState:
+	case MsgAccFrame, MsgAccTree, MsgAccState, MsgAccClipboard, MsgAccInputResult, MsgProjState:
 		if s.hub.OnAccMessage != nil {
 			s.hub.OnAccMessage(s, msg)
 		}

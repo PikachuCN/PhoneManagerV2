@@ -11,7 +11,10 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/model"
 )
 
-const ctxUserAccessKey = "userAccess"
+const (
+	ctxUserAccessKey          = "userAccess"
+	ctxSkipAuditMiddlewareKey = "skipAuditMiddleware"
+)
 
 func getUserAccess(c *gin.Context) *auth.UserAccess {
 	if v, ok := c.Get(ctxUserAccessKey); ok {
@@ -111,6 +114,10 @@ func (s *Server) AuditMiddleware() gin.HandlerFunc {
 
 		start := time.Now()
 		c.Next()
+
+		if c.GetBool(ctxSkipAuditMiddlewareKey) {
+			return
+		}
 
 		ua := getUserAccess(c)
 		var userID uint

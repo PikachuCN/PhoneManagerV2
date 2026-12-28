@@ -41,6 +41,12 @@ Agent 调用注册接口换取持久化一机一密凭据：
     "cpuAbi": "arm64-v8a",
     "androidVersion": "14",
     "sdkInt": 34,
+    "osName": "HyperOS",
+    "osVersion": "2.0",
+    "osBuild": "OS2.0.5.0.VNCCNXM",
+    "imeEnabled": true,
+    "imeActive": false,
+    "imeAutoSwitch": true,
     "totalRamMb": 12288,
     "totalStorageGb": 256,
     "screenResolution": "1200x2670",
@@ -239,17 +245,20 @@ Agent 建立 Smux 会话后立即主动打开 `sid = 3` 奇数流，首字节写
 
 | `type` | 方向 | 说明 |
 | :--- | :--- | :--- |
-| `heartbeat` | Agent -> Server | 周期遥测（携带递增 `heartbeatSeq` 幂等序号、电量、温度、信号、SIM 卡状态、蜂窝就绪状态、流量增量 `mobileTxDelta`/`mobileRxDelta`/`wifiTxDelta`/`wifiRxDelta`/`proxyTxDelta`/`proxyRxDelta`/`agentTxDelta`/`agentRxDelta`/`agentCellularBytesDelta`/`apkDownloadBytesDelta`/`logUploadBytesDelta`、应用指纹哈希 `appListHash`、安全合规项、ADB 端口、企业模式状态、待装 APK 进度） |
+| `heartbeat` | Agent -> Server | 周期遥测（携带递增 `heartbeatSeq` 幂等序号、电量、温度、信号、SIM 卡状态、蜂窝就绪状态、流量增量 `mobileTxDelta`/`mobileRxDelta`/`wifiTxDelta`/`wifiRxDelta`/`proxyTxDelta`/`proxyRxDelta`/`agentTxDelta`/`agentRxDelta`/`agentCellularBytesDelta`/`apkDownloadBytesDelta`/`logUploadBytesDelta`、应用指纹哈希 `appListHash`、安全合规项、系统定制版本 `osName`/`osVersion`/`osBuild`/`androidVersion`/`sdkInt`（支持系统 OTA 后自动刷新）、远控输入法就绪态 `imeEnabled`/`imeActive`/`imeAutoSwitch`、ADB 端口、企业模式状态、待装 APK 进度） |
 | `heartbeat_ack` | Server -> Agent | 心跳确认（`serverTime`、`heartbeatIntervalMs`、`requestAppList`、顶层向后兼容 `deviceName`/`assetCode`/`groupName`、完整业务档案 `deviceProfile`、日/月流量配额与熔断快照 `trafficQuota`、差分远程配置 `remoteConfig`、`pendingCommands`、`enterprisePolicy`） |
 | `command` | Server -> Agent | 即时远程指令下发（`{commandId, commandType, payload}`：响铃、定位、刷新 IP、拉取应用、OTA 升级、壁纸、企业策略、远程锁屏、开启无线调试页等） |
 | `command_ack` | Agent -> Server | 指令执行回执（`{commandId, success, message, data}`） |
 | `logs` | Agent -> Server | 客户端 `RingLogBuffer` 批量去重日志上报（`{sentAtMs, entries:[{level,tag,message,logTimeMs}]}`，含 ERROR 滑窗保底） |
 | `acc_session_start` | Server -> Agent | 首个管理员打开无障碍远控面板时下发（`{fps, quality, maxWidth}`），唤醒按需截屏流与操控通道 |
 | `acc_session_stop` | Server -> Agent | 所有管理员离开远控面板时下发（`{}`），停止截屏并恢复 `eventTypes = 0` 静默态 |
-| `acc_cmd` | Server -> Agent | 无障碍操控动作（`{action, x, y, x2, y2, durationMs, text, globalAction, nodeId, fps, quality, maxWidth}`） |
+| `acc_cmd` | Server -> Agent | 无障碍/输入法/剪贴板远控动作（`{action, x, y, x2, y2, durationMs, text, mode, autoSend, replaceExisting, imeAction, count, sensitive, autoPaste, globalAction, nodeId, fps, quality, maxWidth}`；含 `input_text`/`ime_input` 拟人或极速上屏、`clear_text`、`backspace`、`editor_action`、`clipboard_get`、`clipboard_set`、`open_ime_settings`、`show_ime_picker`） |
 | `acc_frame` | Agent -> Server | Android 11+ `takeScreenshot` 缩放编码后的 WebP 屏幕帧（`{format:"webp", width, height, data:"<b64>", ts}`） |
 | `acc_tree` | Agent -> Server | 精简 UI 节点树快照 JSON（`{width, height, nodes:[...]}`） |
-| `acc_state` | Agent -> Server | 无障碍服务状态反馈（`{enabled, streaming, adbdPort, message}`） |
+| `acc_state` | Agent -> Server | 无障碍与输入法状态反馈（`{enabled, streaming, adbdPort, mode?, imeEnabled, imeActive, imeAutoSwitch, imeComponent?, message}`） |
+| `acc_clipboard` | Agent -> Server | 手机剪贴板读取结果、写入确认或远控活跃期实时复制同步（`{direction:"from_phone"|"to_phone"|"changed", ok, text, source:"ime"|"ime_transient"|"direct"|"focus_fallback"|"none"|"clipboard"|"ime_instant"|"acc_paste"|"acc_set_text", autoPasted?, needsIme?, message?, ts}`）；服务端经 `AccessibilityHub` 实时中继至当前设备所有 WebP / H.264 浏览器观察者，**绝不落库** |
+| `acc_input_result` | Agent -> Server | 文本输入/清空/退格/发送动作执行回执与实际生效通道回报（`{ok, channel:"ime_humanized"|"ime_instant"|"acc_paste"|"acc_set_text"|"ime_clear"|"acc_clear"|"ime_backspace"|"acc_backspace"|"ime_action"|"acc_ime_enter"|"none", autoSent, message?, ts}`），实时转发至所有活跃观察者 |
+| `clipboard_push` | Server -> Agent | 纯内存单机/批量剪贴板实时直推信令（`{text, sensitive, autoPaste}`），由服务端直接经活跃 Smux `0x03` 隧道推送，**不写入 `device_commands` 与 `sys_audit_logs` 明文** |
 | `snapshot_result` | Agent -> Server | 响应 `capture_snapshot` 指令回传的单帧轻量设备墙缩略图（`{format:"webp", width, height, data:"<b64>", ts, error?}`，无需维持连续远控流） |
 | `proj_session_start` | Server -> Agent | 首个管理员切换至「高清投屏 (H.264)」时下发（`{maxWidth, maxFps, bitrate, autoConfirm}`），唤醒按需 `ScreenProjectionService` |
 | `proj_session_stop` | Server -> Agent | 全部 H.264 观察者切回 WebP 或断开时下发（`{}`），停止 H.264 推流；若无进行中的后台录屏则立即销毁投屏服务 |
@@ -373,7 +382,7 @@ curl -x "http://bizuser__dev-SJ-2026-0001:secret123@proxy.example.com:1080" http
 | 通道 | WebSocket 端点 | 认证与权限 | 传输内容 |
 | :--- | :--- | :--- | :--- |
 | **远程 WebADB / Scrcpy** | `wss://<host>/api/v1/devices/:id/webadb/ws?token=<jwt>&port=5555` | JWT + `device:webadb:remote` + 分组数据范围 | 原始二进制 ADB 帧，直通手机 `LOCAL_ADB` 流，浏览器 `@yume-chan/adb` 直接完成密钥握手、60fps Scrcpy 投屏与 Shell |
-| **无障碍 / 高清投屏远程桌面** | `wss://<host>/api/v1/devices/:id/accessibility/ws?token=<jwt>&mode=webp|h264&maxWidth=720&maxFps=30&bitrate=2000000&autoConfirm=true` | JWT + `device:accessibility:control` + 分组数据范围 | 双引擎复用同一 WebSocket：文本 JSON 承载触控/控件树/`acc_frame`/`proj_state`/`record_status` 及动态模式切换（`proj_session_start/stop`、`acc_session_start/stop`）；二进制帧以首字节区分 H.264 视频包与原始 WebP 帧。WebP 与 H.264 订阅计数完全独立，互不干扰 |
+| **无障碍 / 高清投屏远程桌面** | `wss://<host>/api/v1/devices/:id/accessibility/ws?token=<jwt>&mode=webp|h264&maxWidth=720&maxFps=30&bitrate=2000000&autoConfirm=true` | JWT + `device:accessibility:control` + 分组数据范围 | 双引擎复用同一 WebSocket：文本 JSON 承载触控/输入法/剪贴板/控件树/`acc_frame`/`acc_state`（首帧含 `imeEnabled`/`imeActive`/`imeAutoSwitch`）/`acc_clipboard`/`acc_input_result`/`proj_state`/`record_status` 及动态模式切换（`proj_session_start/stop`、`acc_session_start/stop`）；二进制帧以首字节区分 H.264 视频包与原始 WebP 帧。WebP 与 H.264 订阅计数完全独立，互不干扰 |
 
 ### 6.1 浏览器 WebSocket H.264 二进制封包格式（魔数 `0x48`）
 
@@ -413,6 +422,17 @@ curl -x "http://bizuser__dev-SJ-2026-0001:secret123@proxy.example.com:1080" http
 **自动清理与热配置基线**：
 - 服务端默认保留最近 `7` 天录屏归档（`retention.recordingDays` / `PM_RETENTION_RECORDING_DAYS`），定时清理与单机/全局手动清理均严格执行**先删磁盘 `.mp4` 文件再删数据库记录**，避免磁盘孤儿文件堆积。
 - 全局远程热配置新增 `projection.autoConfirm`（`bool`，默认 `"true"`），控制发起投屏或后台录屏 15 秒受控窗口期内是否允许无障碍自动放行系统授权弹窗。
+
+### 6.3 零明文落库快速剪贴板推送 REST 接口
+
+为支持在不打开远程桌面画面的情况下向单台或多台在线手机快捷下发话术/链接，同时严格恪守**零剪贴板明文落库隐私红线**，服务端提供纯内存实时直传端点（均校验 JWT + RBAC `device:command` 或 `device:accessibility:control` + `DataScope` 分组行级隔离）：
+
+| 方法与路径 | 请求体（JSON） | 响应与约束 |
+| :--- | :--- | :--- |
+| `POST /api/v1/devices/:id/clipboard` | `{"text": "...", "sensitive": false, "autoPaste": false}` | `text` 必填且上限 `64 KiB`（`65536` 字节）；仅支持在线设备，离线返回 `409 Conflict`（不落库暂存）。在线时直接调用 `hub.SendRPC(..., "clipboard_push", ...)` 内存直传并返回 `{"dispatched": true, "deviceId": <id>}` |
+| `POST /api/v1/devices/batch/clipboard` | `{"deviceIds": [1, 2], "text": "...", "sensitive": false, "autoPaste": false}` | 逐设备校验分组 `DataScope` 后向有权限的在线设备并发内存直传 `clipboard_push`，返回 `{"requested": n, "dispatched": d, "skippedOffline": o, "skippedForbidden": f}` |
+
+> **零明文落库审计边界**：上述两接口与 WebSocket `acc_cmd` / `acc_clipboard` 全程绕过 `device_commands` 表，仅在 `sys_audit_logs` 中写入脱敏元数据（设备名/计数、`length=<字符数>`、`sensitive`、`autoPaste`），**绝不在任何数据库表中持久化剪贴板正文**。
 
 ---
 

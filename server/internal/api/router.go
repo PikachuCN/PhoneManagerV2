@@ -218,6 +218,11 @@ func NewServer(deps Dependencies) *Server {
 	}
 
 	if deps.Hub != nil {
+		if deps.Hub.OnAccMessage == nil && deps.AccHub != nil {
+			deps.Hub.OnAccMessage = func(sess *tunnel.AgentSession, msg *tunnel.ControlMessage) {
+				deps.AccHub.HandleAgentMessage(sess, msg)
+			}
+		}
 		if deps.Hub.OnProjectionStream == nil && deps.AccHub != nil {
 			deps.Hub.OnProjectionStream = func(sess *tunnel.AgentSession, stream *smux.Stream) {
 				deps.AccHub.HandleProjectionStream(sess, stream)
@@ -359,6 +364,7 @@ func (s *Server) Router() *gin.Engine {
 			devs.POST("/batch-update", s.RequirePerm("device:edit"), s.handleBatchUpdateDevices)
 			devs.POST("/batch-lifecycle", s.RequirePerm("device:delete"), s.handleBatchDeviceLifecycle)
 			devs.POST("/batch-enterprise-policy", s.RequirePerm("device:enterprise:policy"), s.handleBatchEnterprisePolicy)
+			devs.POST("/batch/clipboard", s.RequirePerm("device:command", "device:accessibility:control"), s.handleBatchDeviceClipboard)
 
 			devs.GET("/:id", s.RequirePerm("device:list"), s.handleGetDevice)
 			devs.PUT("/:id", s.RequirePerm("device:edit"), s.handleUpdateDevice)
@@ -368,6 +374,7 @@ func (s *Server) Router() *gin.Engine {
 			devs.POST("/:id/reset-secret", s.RequirePerm("device:delete"), s.handleResetDeviceSecret)
 			devs.POST("/:id/merge-from/:loserId", s.RequirePerm("device:edit"), s.handleMergeDevices)
 			devs.POST("/:id/command", s.RequirePerm("device:command"), s.handleDeviceCommand)
+			devs.POST("/:id/clipboard", s.RequirePerm("device:command", "device:accessibility:control"), s.handleDeviceClipboard)
 			devs.POST("/:id/query-apps", s.RequirePerm("device:command"), s.handleDeviceQueryApps)
 			devs.PUT("/:id/enterprise-policy", s.RequirePerm("device:enterprise:policy"), s.handleUpdateEnterprisePolicy)
 			devs.GET("/:id/status-history", s.RequirePerm("device:list"), s.handleDeviceStatusHistory)

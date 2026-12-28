@@ -30,6 +30,7 @@ import {
 } from 'antd';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
+import OsBadge from '@/components/Device/OsBadge';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   buildDeviceSnapshotUrl,
@@ -515,12 +516,22 @@ const DeviceWallPage: React.FC = () => {
                                 display: 'flex',
                                 justifyContent: 'space-between',
                                 alignItems: 'center',
-                                gap: 6,
+                                gap: 4,
                                 fontSize: 10.5,
                                 color: '#cbd5e1',
                                 marginTop: 3,
                               }}
                             >
+                              <OsBadge
+                                size="xs"
+                                theme="dark"
+                                osName={dev.osName}
+                                osVersion={dev.osVersion}
+                                osBuild={dev.osBuild}
+                                androidVersion={dev.androidVersion}
+                                sdkInt={dev.sdkInt}
+                                style={{ maxWidth: '58%' }}
+                              />
                               <span
                                 className="pm-mono"
                                 style={{
@@ -528,13 +539,22 @@ const DeviceWallPage: React.FC = () => {
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
                                   whiteSpace: 'nowrap',
+                                  textAlign: 'right',
                                 }}
                               >
                                 {dev.publicIp || '待探测 IP'}
                               </span>
-                              <span style={{ color: '#94a3b8', flexShrink: 0, whiteSpace: 'nowrap' }}>
-                                {dev.snapshotAt ? formatRelativeTime(dev.snapshotAt) : '实时'}
-                              </span>
+                            </div>
+                            <div
+                              style={{
+                                display: 'flex',
+                                justifyContent: 'flex-end',
+                                fontSize: 9.5,
+                                color: '#94a3b8',
+                                marginTop: 1,
+                              }}
+                            >
+                              <span>{dev.snapshotAt ? formatRelativeTime(dev.snapshotAt) : '实时'}</span>
                             </div>
                           </div>
                         </div>
@@ -626,6 +646,17 @@ const DeviceWallPage: React.FC = () => {
                               <AndroidOutlined style={{ color: '#38bdf8', marginRight: 4 }} />
                               {modelLabel}
                               {dev.groupName ? ` · ${dev.groupName}` : ''}
+                            </div>
+                            <div style={{ marginTop: 4 }}>
+                              <OsBadge
+                                size="xs"
+                                theme="dark"
+                                osName={dev.osName}
+                                osVersion={dev.osVersion}
+                                osBuild={dev.osBuild}
+                                androidVersion={dev.androidVersion}
+                                sdkInt={dev.sdkInt}
+                              />
                             </div>
                           </div>
 

@@ -13,6 +13,7 @@
 -keep public class com.mcms.phonemanager.agent.core.OtaInstallResultReceiver
 -keep public class com.mcms.phonemanager.agent.core.PackageEventReceiver
 -keep public class com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
+-keep public class com.mcms.phonemanager.agent.ime.AgentInputMethodService
 -keep public class com.mcms.phonemanager.agent.enterprise.EnterpriseAdminReceiver
 -keep public class com.mcms.phonemanager.agent.projection.ProjectionConsentActivity
 -keep public class com.mcms.phonemanager.agent.projection.ScreenProjectionService

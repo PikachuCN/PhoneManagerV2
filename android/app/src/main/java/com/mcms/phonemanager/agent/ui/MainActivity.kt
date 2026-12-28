@@ -46,6 +46,7 @@ import com.mcms.phonemanager.agent.core.ServerEndpointSelector
 import com.mcms.phonemanager.agent.core.TrafficStatsTracker
 import com.mcms.phonemanager.agent.enterprise.EnterpriseAdminReceiver
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
+import com.mcms.phonemanager.agent.ime.ImeController
 import com.mcms.phonemanager.agent.tunnel.TunnelClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -163,6 +164,9 @@ class MainActivity : Activity() {
     private lateinit var tvKeepAliveBadge: TextView
     private lateinit var rowAccessibility: LinearLayout
     private lateinit var tvAccessibilityBadge: TextView
+    private lateinit var rowIme: LinearLayout
+    private lateinit var tvImeDesc: TextView
+    private lateinit var tvImeBadge: TextView
     private lateinit var rowCellular: LinearLayout
     private lateinit var tvCellularBadge: TextView
     private lateinit var rowVersion: LinearLayout
@@ -514,6 +518,10 @@ class MainActivity : Activity() {
         rowAccessibility = findViewById(R.id.row_accessibility)
         tvAccessibilityBadge = findViewById(R.id.tv_accessibility_badge)
 
+        rowIme = findViewById(R.id.row_ime)
+        tvImeDesc = findViewById(R.id.tv_ime_desc)
+        tvImeBadge = findViewById(R.id.tv_ime_badge)
+
         rowCellular = findViewById(R.id.row_cellular)
         tvCellularBadge = findViewById(R.id.tv_cellular_badge)
 
@@ -671,6 +679,16 @@ class MainActivity : Activity() {
 
         rowAccessibility.setOnClickListener {
             OemKeepAliveHelper.openAccessibilitySettings(this)
+        }
+
+        rowIme.setOnClickListener {
+            val enabled = ImeController.isImeEnabled(this)
+            if (!enabled) {
+                Toast.makeText(this, "请在列表中启用「PhoneManager 远控输入法」", Toast.LENGTH_LONG).show()
+                ImeController.openImeSettings(this)
+            } else {
+                ImeController.showImePicker(this)
+            }
         }
 
         rowCellular.setOnClickListener {
@@ -862,6 +880,7 @@ class MainActivity : Activity() {
         tvKeepAliveDesc.text = "息屏策略：${keepAliveModeLabel(snap.keepAliveMode)} · 忽略电池优化与自启保护"
         applyPill(tvKeepAliveBadge, snap.batteryWhitelisted, "已就绪", "去开启")
         applyPill(tvAccessibilityBadge, snap.accessibilityEnabled, "已开启", "去开启")
+        renderImeHealthRow(snap)
         applyPill(tvCellularBadge, snap.cellularReady, "已就绪", "未就绪")
         renderVersionRow(snap)
 
@@ -1742,6 +1761,35 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderImeHealthRow(snap: CoreManageService.UiSnapshot) {
+        when {
+            snap.imeAutoSwitch && snap.imeEnabled -> {
+                tvImeDesc.text = "已获自动切换授权 · 远控自动启用、断开恢复原键盘"
+                tvImeBadge.text = if (snap.imeActive) "已激活" else "自动切换就绪"
+                tvImeBadge.setBackgroundResource(R.drawable.pill_ok)
+                tvImeBadge.setTextColor(Color.parseColor("#15803D"))
+            }
+            snap.imeActive -> {
+                tvImeDesc.text = "当前默认输入法 · 远控零遮挡防风控上屏已就绪"
+                tvImeBadge.text = "已激活"
+                tvImeBadge.setBackgroundResource(R.drawable.pill_ok)
+                tvImeBadge.setTextColor(Color.parseColor("#15803D"))
+            }
+            snap.imeEnabled -> {
+                tvImeDesc.text = "已启用 · 点击切换输入法，或连 WebADB 自动授权切换"
+                tvImeBadge.text = "点击切换"
+                tvImeBadge.setBackgroundResource(R.drawable.pill_action)
+                tvImeBadge.setTextColor(Color.parseColor("#1677FF"))
+            }
+            else -> {
+                tvImeDesc.text = "点击启用防风控输入法（中文拟人上屏与快速剪贴板）"
+                tvImeBadge.text = "点击启用"
+                tvImeBadge.setBackgroundResource(R.drawable.pill_warn)
+                tvImeBadge.setTextColor(Color.parseColor("#B45309"))
+            }
+        }
+    }
+
     private fun showEnrollError(msg: String) {
         tvEnrollError.text = msg
         tvEnrollError.visibility = View.VISIBLE
@@ -1794,6 +1842,21 @@ class MainActivity : Activity() {
         }
         sb.append("\n4G网卡: ").append(if (snap.cellularReady) "就绪" else "未就绪")
             .append(" | 企业模式: ").append(if (snap.enterpriseMode) "是" else "否")
+            .append("\n系统: ").append(snap.androidVersionDisplay.ifBlank { snap.osName })
+        if (snap.osBuild.isNotBlank()) {
+            sb.append(" [").append(snap.osBuild).append("]")
+        }
+        sb.append("\n远控输入法: ")
+            .append(
+                when {
+                    snap.imeActive -> "已激活"
+                    snap.imeAutoSwitch -> "自动切换就绪"
+                    snap.imeEnabled -> "已启用(未选中)"
+                    else -> "未启用"
+                }
+            )
+            .append(" (enabled=").append(snap.imeEnabled)
+            .append(", autoSwitch=").append(snap.imeAutoSwitch).append(")")
             .append("\n\n--- 最近诊断日志 (${logs.size}) ---\n")
         for (entry in logs) {
             sb.append(entry.formatLine()).append('\n')

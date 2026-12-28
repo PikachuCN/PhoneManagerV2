@@ -20,6 +20,9 @@ import com.mcms.phonemanager.agent.core.DeviceInfoCollector
 import com.mcms.phonemanager.agent.core.OemKeepAliveHelper
 import com.mcms.phonemanager.agent.core.OtaAutoConfirmMatcher
 import com.mcms.phonemanager.agent.core.RingLogBuffer
+import com.mcms.phonemanager.agent.ime.AgentInputMethodService
+import com.mcms.phonemanager.agent.ime.ClipboardBridge
+import com.mcms.phonemanager.agent.ime.ImeController
 import com.mcms.phonemanager.agent.projection.ProjectionAutoConfirmMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +84,8 @@ class AgentAccessibilityService : AccessibilityService() {
         fun onAccFrame(framePayload: JSONObject)
         fun onAccState(statePayload: JSONObject)
         fun onAccTree(treePayload: JSONObject)
+        fun onAccClipboard(clipboardPayload: JSONObject) {}
+        fun onAccInputResult(inputResultPayload: JSONObject) {}
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -389,6 +394,10 @@ class AgentAccessibilityService : AccessibilityService() {
             put("maxWidth", captureMaxWidth)
             put("adbdPort", adbPort)
             put("adbdListening", adbPort > 0)
+            put("imeEnabled", ImeController.isImeEnabled(this@AgentAccessibilityService))
+            put("imeActive", ImeController.isImeSelected(this@AgentAccessibilityService))
+            put("imeAutoSwitch", ImeController.canAutoSwitchIme(this@AgentAccessibilityService))
+            put("imeComponent", ImeController.IME_ID)
             put("message", message)
             put("foregroundPackage", try { rootInActiveWindow?.packageName?.toString() ?: "" } catch (_: Exception) { "" })
         }
@@ -439,10 +448,37 @@ class AgentAccessibilityService : AccessibilityService() {
                 "back", "home", "recents", "notifications", "quick_settings", "lock_screen", "power_dialog" -> {
                     res.put("ok", performGlobalKey(action))
                 }
-                "text", "input_text", "set_text" -> {
-                    val text = cmd.optString("text", "")
-                    val nodeId = cmd.optString("resourceId", cmd.optString("viewId", cmd.optString("nodeId", "")))
-                    val ok = performSetText(text, nodeId.ifBlank { null })
+                "text", "input_text", "ime_input", "set_text" -> {
+                    executeTextInputAsync(cmd, action, frameEmitter ?: fallbackEmitter)
+                    res.put("ok", true)
+                }
+                "clear_text" -> {
+                    executeClearTextAsync(cmd, frameEmitter ?: fallbackEmitter)
+                    res.put("ok", true)
+                }
+                "backspace" -> {
+                    executeBackspaceAsync(cmd, frameEmitter ?: fallbackEmitter)
+                    res.put("ok", true)
+                }
+                "editor_action" -> {
+                    executeEditorActionAsync(cmd, frameEmitter ?: fallbackEmitter)
+                    res.put("ok", true)
+                }
+                "clipboard_get" -> {
+                    executeClipboardGetAsync(frameEmitter ?: fallbackEmitter)
+                    res.put("ok", true)
+                }
+                "clipboard_set" -> {
+                    executeClipboardSetAsync(cmd, frameEmitter ?: fallbackEmitter)
+                    res.put("ok", true)
+                }
+                "open_ime_settings" -> {
+                    val ok = ImeController.openImeSettings(this)
+                    emitCurrentState("已打开手机输入法设置")
+                    res.put("ok", ok)
+                }
+                "show_ime_picker" -> {
+                    val ok = ImeController.showImePicker(this)
                     res.put("ok", ok)
                 }
                 "dump_tree", "get_tree", "tree" -> {
@@ -490,7 +526,7 @@ class AgentAccessibilityService : AccessibilityService() {
             // Refresh a frame shortly after interactive actions so admin sees immediate feedback
             if (sessionActive && action in setOf(
                     "tap", "click", "long_press", "longpress", "swipe", "drag",
-                    "global", "key", "back", "home", "recents", "text", "input_text", "click_node"
+                    "global", "key", "back", "home", "recents", "click_node"
                 )
             ) {
                 scope.launch {
@@ -790,6 +826,331 @@ class AgentAccessibilityService : AccessibilityService() {
         } finally {
             recycleCompat(root)
         }
+    }
+
+    fun performPasteOnFocusedNode(resourceId: String? = null): Boolean {
+        val root = rootInActiveWindow ?: return false
+        try {
+            var target: AccessibilityNodeInfo? = null
+            if (resourceId != null) {
+                target = root.findAccessibilityNodeInfosByViewId(resourceId)?.firstOrNull()
+            }
+            if (target == null) {
+                target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            }
+            if (target == null) {
+                target = findFirstEditable(root)
+            }
+            if (target == null) return false
+            if (!target.isFocused) {
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            }
+            return target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        } finally {
+            recycleCompat(root)
+        }
+    }
+
+    fun performImeEnterOnFocusedNode(resourceId: String? = null): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+        val root = rootInActiveWindow ?: return false
+        try {
+            var target: AccessibilityNodeInfo? = null
+            if (resourceId != null) {
+                target = root.findAccessibilityNodeInfosByViewId(resourceId)?.firstOrNull()
+            }
+            if (target == null) {
+                target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            }
+            if (target == null) return false
+            return target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        } finally {
+            recycleCompat(root)
+        }
+    }
+
+    fun getFocusedNodeText(): String? {
+        val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return null
+        try {
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+                ?: return null
+            val txt = focused.text?.toString()?.trim()
+            return if (!txt.isNullOrEmpty()) txt else null
+        } catch (_: Exception) {
+            return null
+        } finally {
+            recycleCompat(root)
+        }
+    }
+
+    private fun focusNodeById(resourceId: String): Boolean {
+        val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return false
+        try {
+            val node = root.findAccessibilityNodeInfosByViewId(resourceId)?.firstOrNull() ?: return false
+            val focused = node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (focused) return true
+            return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } catch (_: Exception) {
+            return false
+        } finally {
+            recycleCompat(root)
+        }
+    }
+
+    private fun executeTextInputAsync(
+        cmd: JSONObject,
+        action: String,
+        emitter: FrameEmitter?
+    ) {
+        val text = cmd.optString("text", "")
+        val defaultMode = if (action == "set_text") "instant" else "humanized"
+        val mode = cmd.optString("mode", defaultMode).trim().lowercase()
+        val autoSend = cmd.optBoolean("autoSend", cmd.optBoolean("autoAction", false))
+        val replaceExisting = cmd.optBoolean("replaceExisting", action == "set_text")
+        val nodeId = cmd.optString("resourceId", cmd.optString("viewId", cmd.optString("nodeId", ""))).ifBlank { null }
+
+        scope.launch {
+            if (nodeId != null) {
+                focusNodeById(nodeId)
+                delay(60L)
+            }
+
+            // Ensure Agent IME is selected if WRITE_SECURE_SETTINGS allows automatic switching
+            if (!ImeController.isImeSelected(this@AgentAccessibilityService) &&
+                ImeController.canAutoSwitchIme(this@AgentAccessibilityService)
+            ) {
+                ImeController.ensureAgentImeSelected(this@AgentAccessibilityService, "input_text")
+                var waited = 0L
+                while (waited < 240L && AgentInputMethodService.getInstance()?.hasActiveInputConnection() != true) {
+                    delay(40L)
+                    waited += 40L
+                }
+            }
+
+            // Tier 1: Built-in anti-detection AgentInputMethodService (humanized or instant)
+            val ime = AgentInputMethodService.getInstance()
+            if (ime != null && ime.hasActiveInputConnection()) {
+                val imeRes = if (mode == "instant") {
+                    ime.commitTextInstant(text, replaceExisting, autoSend)
+                } else {
+                    ime.commitTextHumanized(text, replaceExisting, autoSend)
+                }
+                if (imeRes.ok) {
+                    emitInputResult(emitter, true, imeRes.channel, imeRes.autoSent, imeRes.message)
+                    schedulePostActionFrameRefresh()
+                    return@launch
+                }
+            }
+
+            // Tier 2: System clipboard write + Accessibility ACTION_PASTE
+            if (replaceExisting) {
+                performSetText("", nodeId)
+            }
+            val clipWrite = ClipboardBridge.writeClipboard(
+                context = this@AgentAccessibilityService,
+                text = text,
+                sensitive = false,
+                autoPaste = false
+            )
+            if (clipWrite.ok && performPasteOnFocusedNode(nodeId)) {
+                var autoSent = false
+                if (autoSend) {
+                    delay(60L)
+                    autoSent = (AgentInputMethodService.getInstance()?.performSmartEditorAction(null) == true) ||
+                        performImeEnterOnFocusedNode(nodeId)
+                }
+                emitInputResult(
+                    emitter = emitter,
+                    ok = true,
+                    channel = "acc_paste",
+                    autoSent = autoSent,
+                    message = "已通过剪贴板粘贴输入（建议开启防风控输入法）"
+                )
+                schedulePostActionFrameRefresh()
+                return@launch
+            }
+
+            // Tier 3: Legacy Accessibility ACTION_SET_TEXT fallback
+            val setOk = performSetText(text, nodeId)
+            if (setOk) {
+                var autoSent = false
+                if (autoSend) {
+                    delay(60L)
+                    autoSent = (AgentInputMethodService.getInstance()?.performSmartEditorAction(null) == true) ||
+                        performImeEnterOnFocusedNode(nodeId)
+                }
+                emitInputResult(
+                    emitter = emitter,
+                    ok = true,
+                    channel = "acc_set_text",
+                    autoSent = autoSent,
+                    message = "已通过无障碍文本接口填入（回退模式）"
+                )
+                schedulePostActionFrameRefresh()
+            } else {
+                emitInputResult(
+                    emitter = emitter,
+                    ok = false,
+                    channel = "none",
+                    autoSent = false,
+                    message = "未找到聚焦输入框，请先点击屏幕中的文本输入区域"
+                )
+            }
+        }
+    }
+
+    private fun executeClearTextAsync(cmd: JSONObject, emitter: FrameEmitter?) {
+        val nodeId = cmd.optString("resourceId", cmd.optString("viewId", cmd.optString("nodeId", ""))).ifBlank { null }
+        scope.launch {
+            val ime = AgentInputMethodService.getInstance()
+            if (ime != null && ime.clearFocusedText()) {
+                emitInputResult(emitter, true, "ime_clear", false, "已清空当前输入框")
+                schedulePostActionFrameRefresh()
+                return@launch
+            }
+            val accOk = performSetText("", nodeId)
+            emitInputResult(
+                emitter = emitter,
+                ok = accOk,
+                channel = if (accOk) "acc_clear" else "none",
+                autoSent = false,
+                message = if (accOk) "已清空当前输入框" else "未找到可清空的输入框"
+            )
+            if (accOk) schedulePostActionFrameRefresh()
+        }
+    }
+
+    private fun executeBackspaceAsync(cmd: JSONObject, emitter: FrameEmitter?) {
+        val count = cmd.optInt("count", 1).coerceIn(1, 20)
+        scope.launch {
+            val ime = AgentInputMethodService.getInstance()
+            if (ime != null && ime.sendBackspace(count)) {
+                emitInputResult(emitter, true, "ime_backspace", false, "已执行退格")
+                schedulePostActionFrameRefresh()
+                return@launch
+            }
+            val existing = getFocusedNodeText()
+            if (!existing.isNullOrEmpty()) {
+                val remaining = dropLastCodePoints(existing, count)
+                val ok = performSetText(remaining, null)
+                emitInputResult(
+                    emitter = emitter,
+                    ok = ok,
+                    channel = if (ok) "acc_backspace" else "none",
+                    autoSent = false,
+                    message = if (ok) "已通过无障碍退格" else "退格失败"
+                )
+                if (ok) schedulePostActionFrameRefresh()
+            } else {
+                emitInputResult(emitter, false, "none", false, "未检测到可退格的聚焦输入框")
+            }
+        }
+    }
+
+    private fun executeEditorActionAsync(cmd: JSONObject, emitter: FrameEmitter?) {
+        val imeAction = cmd.optString("imeAction", "").ifBlank { null }
+        scope.launch {
+            val ime = AgentInputMethodService.getInstance()
+            if (ime != null && ime.performSmartEditorAction(imeAction)) {
+                emitInputResult(emitter, true, "ime_action", true, "已触发回车/发送动作")
+                schedulePostActionFrameRefresh()
+                return@launch
+            }
+            val accOk = performImeEnterOnFocusedNode(null)
+            emitInputResult(
+                emitter = emitter,
+                ok = accOk,
+                channel = if (accOk) "acc_ime_enter" else "none",
+                autoSent = accOk,
+                message = if (accOk) "已通过无障碍触发输入法回车" else "当前输入框未响应回车，建议启用防风控输入法"
+            )
+            if (accOk) schedulePostActionFrameRefresh()
+        }
+    }
+
+    private fun executeClipboardGetAsync(emitter: FrameEmitter?) {
+        scope.launch {
+            val read = ClipboardBridge.readClipboard(this@AgentAccessibilityService)
+            emitter?.onAccClipboard(
+                JSONObject().apply {
+                    put("direction", "from_phone")
+                    put("ok", read.ok)
+                    put("text", read.text)
+                    put("source", read.source)
+                    put("needsIme", read.needsIme)
+                    put("autoPasted", false)
+                    put("message", read.message)
+                    put("ts", System.currentTimeMillis())
+                }
+            )
+        }
+    }
+
+    private fun executeClipboardSetAsync(cmd: JSONObject, emitter: FrameEmitter?) {
+        val text = cmd.optString("text", "")
+        val sensitive = cmd.optBoolean("sensitive", cmd.optBoolean("isSensitive", false))
+        val autoPaste = cmd.optBoolean("autoPaste", false)
+        scope.launch {
+            val wr = ClipboardBridge.writeClipboard(
+                context = this@AgentAccessibilityService,
+                text = text,
+                sensitive = sensitive,
+                autoPaste = autoPaste
+            )
+            emitter?.onAccClipboard(
+                JSONObject().apply {
+                    put("direction", "to_phone")
+                    put("ok", wr.ok)
+                    put("text", if (sensitive) "" else text)
+                    put("source", wr.channel)
+                    put("needsIme", false)
+                    put("autoPasted", wr.autoPasted)
+                    put("message", wr.message)
+                    put("ts", System.currentTimeMillis())
+                }
+            )
+            if (autoPaste && wr.autoPasted) {
+                schedulePostActionFrameRefresh()
+            }
+        }
+    }
+
+    private fun emitInputResult(
+        emitter: FrameEmitter?,
+        ok: Boolean,
+        channel: String,
+        autoSent: Boolean,
+        message: String
+    ) {
+        emitter?.onAccInputResult(
+            JSONObject().apply {
+                put("ok", ok)
+                put("channel", channel)
+                put("autoSent", autoSent)
+                put("message", message)
+                put("ts", System.currentTimeMillis())
+            }
+        )
+    }
+
+    private fun schedulePostActionFrameRefresh() {
+        if (!sessionActive) return
+        scope.launch {
+            delay(220L)
+            if (sessionActive) captureOnce(forceEmit = true)
+        }
+    }
+
+    private fun dropLastCodePoints(text: String, count: Int): String {
+        var end = text.length
+        var remaining = count
+        while (end > 0 && remaining > 0) {
+            val cp = Character.codePointBefore(text, end)
+            end -= Character.charCount(cp)
+            remaining--
+        }
+        return text.substring(0, end)
     }
 
     fun performClickNode(resourceId: String?, text: String?, bounds: JSONArray?): Boolean {

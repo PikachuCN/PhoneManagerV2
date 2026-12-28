@@ -1,6 +1,7 @@
 import {
   CheckCircleOutlined,
   CloudUploadOutlined,
+  CopyOutlined,
   DeleteOutlined,
   ExportOutlined,
   LockOutlined,
@@ -43,6 +44,8 @@ import {
   batchDeviceLifecycle,
   batchUpdateDevices,
   batchUpdateEnterprisePolicy,
+  pushBatchDeviceClipboard,
+  pushDeviceClipboard,
   sendBatchDeviceCommand,
 } from '@/services/device';
 import { listApkReleases, pushOtaUpgrade } from '@/services/ota';
@@ -1661,6 +1664,207 @@ export const BatchLifecycleModal: React.FC<BatchLifecycleModalProps> = ({
           />
         </div>
       )}
+    </WorkspaceModal>
+  );
+};
+
+// ======================== 7. 单机 / 批量实时推送剪贴板文本（零落库） ========================
+
+const MAX_CLIPBOARD_BYTES = 65536;
+
+export interface BatchClipboardPushModalProps {
+  open: boolean;
+  deviceIds: number[];
+  singleDevice?: API.Device | null;
+  onClose: () => void;
+}
+
+export const BatchClipboardPushModal: React.FC<BatchClipboardPushModalProps> = ({
+  open,
+  deviceIds,
+  singleDevice,
+  onClose,
+}) => {
+  const [text, setText] = useState('');
+  const [sensitive, setSensitive] = useState(false);
+  const [autoPaste, setAutoPaste] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setText('');
+      setSensitive(false);
+      setAutoPaste(false);
+    }
+  }, [open, singleDevice?.id]);
+
+  const byteLen = useMemo(() => {
+    if (!text) return 0;
+    try {
+      return new TextEncoder().encode(text).length;
+    } catch {
+      return text.length * 3;
+    }
+  }, [text]);
+
+  const isOverLimit = byteLen > MAX_CLIPBOARD_BYTES;
+  const isSingle = Boolean(singleDevice);
+  const targetCount = isSingle ? 1 : deviceIds.length;
+
+  const handleSubmit = async () => {
+    if (!text.trim()) {
+      message.warning('请输入要推送的剪贴板文本内容');
+      return;
+    }
+    if (isOverLimit) {
+      message.error('剪贴板文本超出 64 KiB 限制，请精简后再推送');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      if (singleDevice) {
+        await pushDeviceClipboard(singleDevice.id, {
+          text,
+          sensitive,
+          autoPaste,
+        });
+        message.success(
+          `已向「${singleDevice.name || `设备 #${singleDevice.id}`}」实时推送剪贴板文本${
+            autoPaste ? '并尝试自动粘贴' : ''
+          }`,
+        );
+      } else {
+        if (deviceIds.length === 0) return;
+        const res = await pushBatchDeviceClipboard({
+          deviceIds,
+          text,
+          sensitive,
+          autoPaste,
+        });
+        const skippedParts: string[] = [];
+        if (res?.skippedOffline) skippedParts.push(`跳过离线 ${res.skippedOffline} 台`);
+        if (res?.skippedForbidden) skippedParts.push(`跳过无权 ${res.skippedForbidden} 台`);
+        const suffix = skippedParts.length > 0 ? `（${skippedParts.join('，')}）` : '';
+        if ((res?.dispatched ?? 0) > 0) {
+          message.success(`剪贴板推送完成：已实时直传 ${res.dispatched} 台在线设备${suffix}`);
+        } else {
+          message.warning(`未命中可推送的在线设备${suffix}`);
+        }
+      }
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <WorkspaceModal
+      title={
+        <Space size={8}>
+          <CopyOutlined style={{ color: '#1677ff' }} />
+          <span>
+            {isSingle
+              ? `推送剪贴板文本 — ${singleDevice?.name || `设备 #${singleDevice?.id}`}`
+              : `批量推送剪贴板文本（已选 ${targetCount} 台）`}
+          </span>
+        </Space>
+      }
+      subtitle="仅内存实时直传在线设备，绝不入库保存"
+      open={open}
+      onCancel={onClose}
+      destroyOnClose
+      defaultWidth="min(600px, 94vw)"
+      allowFullscreen={false}
+      okText={isSingle ? '立即实时推送' : `立即推送至在线设备 (${targetCount} 台)`}
+      okButtonProps={{
+        disabled: !text.trim() || isOverLimit || (!isSingle && deviceIds.length === 0),
+      }}
+      confirmLoading={submitting}
+      onOk={handleSubmit}
+    >
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginBottom: 14 }}
+        message="零落库隐私边界保障"
+        description="剪贴板文本全程仅通过内存反向隧道实时直传当前在线设备，绝不入库保存至指令队列或审计日志（审计仅记录字符长度与操作时间）；离线设备将被自动跳过。"
+      />
+
+      <Form layout="vertical">
+        <Form.Item
+          label={
+            <Space size={8}>
+              <span>剪贴板正文内容</span>
+              <Typography.Text
+                type={isOverLimit ? 'danger' : 'secondary'}
+                style={{ fontSize: 12 }}
+                className="pm-mono"
+              >
+                {text.length} 字 · {formatBytes(byteLen)} / 64 KB
+              </Typography.Text>
+            </Space>
+          }
+          validateStatus={isOverLimit ? 'error' : undefined}
+          help={isOverLimit ? '正文超过 64 KiB 上限，请缩短内容' : undefined}
+          style={{ marginBottom: 14 }}
+        >
+          <Input.TextArea
+            rows={5}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="粘贴或输入推广链接、客服话术、验证码、账号文案等（支持多行、中文与 Emoji）..."
+            autoFocus
+          />
+        </Form.Item>
+
+        <Row gutter={[16, 10]}>
+          <Col xs={24} sm={12}>
+            <div
+              style={{
+                border: '1px solid #e2e8f0',
+                borderRadius: 8,
+                padding: '10px 12px',
+                background: '#f8fafc',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 500, fontSize: 13 }}>隐藏明文预览</div>
+                <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                  Android 13+ 屏蔽系统底部明文浮窗
+                </div>
+              </div>
+              <Switch checked={sensitive} onChange={setSensitive} />
+            </div>
+          </Col>
+
+          <Col xs={24} sm={12}>
+            <div
+              style={{
+                border: '1px solid #e2e8f0',
+                borderRadius: 8,
+                padding: '10px 12px',
+                background: '#f8fafc',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 500, fontSize: 13 }}>自动尝试粘贴</div>
+                <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                  同时尝试自动粘贴到当前输入框
+                </div>
+              </div>
+              <Switch checked={autoPaste} onChange={setAutoPaste} />
+            </div>
+          </Col>
+        </Row>
+      </Form>
     </WorkspaceModal>
   );
 };

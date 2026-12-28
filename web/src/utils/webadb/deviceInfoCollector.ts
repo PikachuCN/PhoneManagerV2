@@ -6,6 +6,7 @@ import {
   parseDf,
   parseIphonesubinfo,
   parseMeminfo,
+  parseRomProps,
   parseWifi,
   parseWmDensity,
   parseWmSize,
@@ -60,9 +61,31 @@ export async function collectDeviceInfo(adb: Adb): Promise<UsbDeviceInfo> {
     'ril.gsm.imei',
   ];
 
+  const romPropKeys = [
+    'ro.mi.os.version.name',
+    'ro.mi.os.version.incremental',
+    'ro.miui.ui.version.name',
+    'hw_sc.build.platform.version',
+    'ro.build.version.emui',
+    'ro.build.version.magic',
+    'ro.build.version.oplusrom',
+    'ro.build.version.opporom',
+    'ro.build.version.realmeui',
+    'ro.oxygen.version',
+    'ro.vivo.os.name',
+    'ro.vivo.os.build.display.id',
+    'ro.vivo.os.version',
+    'ro.build.version.oneui',
+    'ro.build.display.id',
+    'ro.build.version.incremental',
+  ];
+
+  const romBatchCmd = romPropKeys.map((k) => `echo "${k}=$(getprop ${k})"`).join('; ');
+
   const [
     props,
     imeiProps,
+    romPropsRaw,
     battery,
     df,
     meminfo,
@@ -75,6 +98,7 @@ export async function collectDeviceInfo(adb: Adb): Promise<UsbDeviceInfo> {
   ] = await Promise.all([
     Promise.all(propKeys.map((k) => execAdbShell(adb, `getprop ${k}`))),
     Promise.all(imeiPropKeys.map((k) => execAdbShell(adb, `getprop ${k}`))),
+    execAdbShell(adb, romBatchCmd),
     execAdbShell(adb, 'dumpsys battery'),
     execAdbShell(adb, 'df /data'),
     execAdbShell(adb, 'dumpsys meminfo'),
@@ -100,6 +124,24 @@ export async function collectDeviceInfo(adb: Adb): Promise<UsbDeviceInfo> {
   if (hw.trim()) info.cpuInfo = hw.trim();
   if (carrier.trim()) info.carrier = carrier.trim();
   if (simState.trim()) info.simState = simState.trim();
+
+  const romMap: Record<string, string> = {};
+  (romPropsRaw || '').split(/\r?\n/).forEach((line) => {
+    const idx = line.indexOf('=');
+    if (idx > 0) {
+      const key = line.slice(0, idx).trim();
+      const val = line.slice(idx + 1).trim();
+      if (key && val) romMap[key] = val;
+    }
+  });
+  const romInfo = parseRomProps(romMap, {
+    brand: info.brand,
+    manufacturer: info.manufacturer,
+    androidVersion: info.androidVersion,
+  });
+  if (romInfo.osName) info.osName = romInfo.osName;
+  if (romInfo.osVersion) info.osVersion = romInfo.osVersion;
+  if (romInfo.osBuild) info.osBuild = romInfo.osBuild;
 
   Object.assign(
     info,

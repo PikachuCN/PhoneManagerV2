@@ -160,3 +160,148 @@ func TestAccessibilityHubSessionLifecycleAndFrameRelay(t *testing.T) {
 		t.Fatalf("timed out waiting for acc_session_stop")
 	}
 }
+
+func TestAccessibilityHubImeStateAndClipboardInputRelayToAllViewers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	st, err := store.Open(config.DatabaseConfig{
+		Driver: "sqlite",
+		DSN:    filepath.Join(t.TempDir(), "remote_ime_clip.db"),
+	})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer st.Close()
+
+	dev := model.Device{
+		DeviceUUID:           "acc-ime-dev-001",
+		Name:                 "ImePhone",
+		Status:               1,
+		AccessibilityEnabled: true,
+		ImeEnabled:           true,
+		ImeActive:            true,
+		ImeAutoSwitch:        true,
+		AdbdPort:             5555,
+	}
+	st.DB.Create(&dev)
+
+	hub := tunnel.NewHub()
+	defer hub.CloseAll()
+	accHub := remote.NewAccessibilityHub(st.DB, hub)
+	hub.OnAccMessage = func(sess *tunnel.AgentSession, msg *tunnel.ControlMessage) {
+		accHub.HandleAgentMessage(sess, msg)
+	}
+
+	r := gin.New()
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	r.GET("/agent/tunnel", func(c *gin.Context) {
+		ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+		if err != nil {
+			return
+		}
+		_ = hub.ServeWebSocket(ws, dev.ID, dev.DeviceUUID)
+	})
+	r.GET("/acc/ws", func(c *gin.Context) {
+		accHub.ServeWS(c, &dev, 1, "admin")
+	})
+
+	httpSrv := httptest.NewServer(r)
+	defer httpSrv.Close()
+	wsBase := "ws" + strings.TrimPrefix(httpSrv.URL, "http")
+
+	agentWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/agent/tunnel", nil)
+	if err != nil {
+		t.Fatalf("dial agent tunnel: %v", err)
+	}
+	defer agentWS.Close()
+	smuxClient, err := smux.Client(tunnel.NewWSNetConn(agentWS), tunnel.SmuxConfig())
+	if err != nil {
+		t.Fatalf("smux client: %v", err)
+	}
+	defer smuxClient.Close()
+	ctrlStream, err := smuxClient.OpenStream()
+	if err != nil {
+		t.Fatalf("open control stream: %v", err)
+	}
+	_, _ = ctrlStream.Write([]byte{tunnel.StreamControlRPC})
+
+	// Drain agent control messages so writes never block
+	go func() {
+		for {
+			if _, err := tunnel.ReadControlFrame(ctrlStream); err != nil {
+				return
+			}
+		}
+	}()
+	time.Sleep(100 * time.Millisecond)
+
+	// Connect both a WebP viewer and an H.264 viewer simultaneously
+	vWebP, _, err := websocket.DefaultDialer.Dial(wsBase+"/acc/ws?mode=webp", nil)
+	if err != nil {
+		t.Fatalf("dial webp viewer: %v", err)
+	}
+	defer vWebP.Close()
+
+	vH264, _, err := websocket.DefaultDialer.Dial(wsBase+"/acc/ws?mode=h264", nil)
+	if err != nil {
+		t.Fatalf("dial h264 viewer: %v", err)
+	}
+	defer vH264.Close()
+
+	// Both viewers MUST receive initial acc_state containing imeEnabled, imeActive, imeAutoSwitch
+	for name, ws := range map[string]*websocket.Conn{"webp": vWebP, "h264": vH264} {
+		initState := readNextTextMessageOfType(t, ws, tunnel.MsgAccState, 3*time.Second)
+		payload, ok := initState["payload"].(map[string]any)
+		if !ok {
+			t.Fatalf("[%s] missing acc_state payload: %+v", name, initState)
+		}
+		if payload["imeEnabled"] != true || payload["imeActive"] != true || payload["imeAutoSwitch"] != true {
+			t.Fatalf("[%s] expected ime booleans true in initial acc_state, got %+v", name, payload)
+		}
+	}
+
+	// Agent sends acc_clipboard and acc_input_result -> BOTH WebP and H.264 viewers MUST receive them!
+	nowMs := time.Now().UnixMilli()
+	clipPayload, _ := json.Marshal(map[string]any{
+		"direction": "from_phone",
+		"ok":        true,
+		"text":      "实时手机剪贴板内容-8899",
+		"source":    "ime",
+		"ts":        nowMs,
+	})
+	if err := tunnel.WriteControlFrame(ctrlStream, &tunnel.ControlMessage{
+		Type:    tunnel.MsgAccClipboard,
+		Ts:      nowMs,
+		Payload: clipPayload,
+	}); err != nil {
+		t.Fatalf("write acc_clipboard frame: %v", err)
+	}
+
+	inputResPayload, _ := json.Marshal(map[string]any{
+		"ok":       true,
+		"channel":  "ime_humanized",
+		"autoSent": false,
+		"message":  "ok",
+		"ts":       nowMs,
+	})
+	if err := tunnel.WriteControlFrame(ctrlStream, &tunnel.ControlMessage{
+		Type:    tunnel.MsgAccInputResult,
+		Ts:      nowMs,
+		Payload: inputResPayload,
+	}); err != nil {
+		t.Fatalf("write acc_input_result frame: %v", err)
+	}
+
+	for name, ws := range map[string]*websocket.Conn{"webp": vWebP, "h264": vH264} {
+		clipMsg := readNextTextMessageOfType(t, ws, tunnel.MsgAccClipboard, 3*time.Second)
+		cp := clipMsg["payload"].(map[string]any)
+		if cp["direction"] != "from_phone" || cp["ok"] != true || cp["text"] != "实时手机剪贴板内容-8899" || cp["source"] != "ime" || int64(cp["ts"].(float64)) != nowMs {
+			t.Fatalf("[%s] unexpected acc_clipboard payload: %+v", name, cp)
+		}
+
+		resMsg := readNextTextMessageOfType(t, ws, tunnel.MsgAccInputResult, 3*time.Second)
+		rp := resMsg["payload"].(map[string]any)
+		if rp["ok"] != true || rp["channel"] != "ime_humanized" || rp["autoSent"] != false || int64(rp["ts"].(float64)) != nowMs {
+			t.Fatalf("[%s] unexpected acc_input_result payload: %+v", name, rp)
+		}
+	}
+}

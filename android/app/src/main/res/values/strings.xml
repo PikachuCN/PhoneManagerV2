@@ -5,4 +5,7 @@
     <string name="accessibility_service_description">用于企业托管手机的按需远程协助与系统保活，空闲时零事件占用。</string>
     <string name="device_admin_label">PhoneManager 企业专机管理</string>
     <string name="device_admin_description">启用企业专机模式（Device Owner）以支持防卸载、权限自授与静默升级。</string>
+    <string name="ime_service_label">PhoneManager 远控输入法</string>
+    <string name="ime_subtype_zh">中文（远控防风控）</string>
+    <string name="ime_subtype_en">English (Remote IME)</string>
 </resources>

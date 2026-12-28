@@ -244,6 +244,9 @@ declare namespace API {
     cpuModel?: string;
     cpuMarketName?: string;
     cpuAbi?: string;
+    osName?: string;
+    osVersion?: string;
+    osBuild?: string;
     androidVersion?: string;
     sdkInt?: number;
     totalRamMb?: number;
@@ -294,6 +297,9 @@ declare namespace API {
     adbdListening?: boolean;
     adbdPort?: number;
     accessibilityEnabled?: boolean;
+    imeEnabled?: boolean;
+    imeActive?: boolean;
+    imeAutoSwitch?: boolean;
     vpnActive?: boolean | null;
     adbEnabled?: boolean | null;
     devOptionsEnabled?: boolean | null;
@@ -423,7 +429,38 @@ declare namespace API {
     action: BatchProxyPortsAction;
   }
 
+  export interface PushDeviceClipboardPayload {
+    text: string;
+    sensitive?: boolean;
+    autoPaste?: boolean;
+  }
+
+  export interface PushDeviceClipboardResult {
+    dispatched: boolean;
+    deviceId: number;
+  }
+
+  export interface PushBatchDeviceClipboardPayload {
+    deviceIds: number[];
+    text: string;
+    sensitive?: boolean;
+    autoPaste?: boolean;
+  }
+
+  export interface PushBatchDeviceClipboardResult {
+    requested: number;
+    dispatched: number;
+    skippedOffline: number;
+    skippedForbidden?: number;
+  }
+
   export interface DeviceWallItem extends Device {
+    osName?: string;
+    osVersion?: string;
+    osBuild?: string;
+    imeEnabled?: boolean;
+    imeActive?: boolean;
+    imeAutoSwitch?: boolean;
     hasSnapshot?: boolean;
     snapshotAt?: string;
     snapshotUrl?: string;

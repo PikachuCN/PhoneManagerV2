@@ -59,6 +59,7 @@ import {
 } from 'antd';
 import { QRCodeSVG } from 'qrcode.react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import OsBadge from '@/components/Device/OsBadge';
 import PhoneProbeModal, {
   isLoopbackHostname,
   isLoopbackUrl,
@@ -87,6 +88,8 @@ import {
 import { getKeystoreInfo, getOtaStorageConfig, listApkReleases } from '@/services/ota';
 import { getNetworkSummary } from '@/services/system';
 import { copyText, formatTime } from '@/utils/format';
+import { collectDeviceInfo } from '@/utils/webadb/deviceInfoCollector';
+import type { UsbDeviceInfo } from '@/utils/webadb/parsers';
 import { runUsbProvisionWorkflow, type ProvisionStepLog } from '@/utils/webadb/provisioner';
 
 type ProvisionTabKey = 'usb-provision' | 'usb-tools' | 'bootstrap-apk' | 'qr' | 'tokens';
@@ -141,6 +144,7 @@ const ProvisionPage: React.FC = () => {
   const [enableTcpip5555, setEnableTcpip5555] = useState(true);
   const [provisioning, setProvisioning] = useState(false);
   const [stepLogs, setStepLogs] = useState<ProvisionStepLog[]>([]);
+  const [usbDetectedInfo, setUsbDetectedInfo] = useState<UsbDeviceInfo | null>(null);
 
   // 企业二维码生成器状态
   const [qrForm] = Form.useForm();
@@ -260,6 +264,23 @@ const ProvisionPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // USB 连接后自动采集一次基础硬件/ROM 信息以便在顶部硬件卡展示系统版本微徽标
+  useEffect(() => {
+    if (!webAdb.connected || !webAdb.adb) {
+      setUsbDetectedInfo(null);
+      return;
+    }
+    let cancelled = false;
+    collectDeviceInfo(webAdb.adb)
+      .then((info) => {
+        if (!cancelled) setUsbDetectedInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [webAdb.connected, webAdb.adb]);
+
   // 切换到企业二维码 Tab 时，若表单地址为空或为回环地址则自动回填推荐可达地址
   useEffect(() => {
     if (activeTab === 'qr' && preferredServerUrl) {
@@ -324,7 +345,7 @@ const ProvisionPage: React.FC = () => {
     setProvisioning(true);
     setStepLogs([]);
     try {
-      await runUsbProvisionWorkflow(
+      const result = await runUsbProvisionWorkflow(
         webAdb.adb,
         {
           serverUrl: serverUrl.trim(),
@@ -354,6 +375,9 @@ const ProvisionPage: React.FC = () => {
           });
         },
       );
+      if (result?.deviceInfo) {
+        setUsbDetectedInfo(result.deviceInfo);
+      }
       message.success('USB 一键配机与入库全部完成！');
     } catch (e: any) {
       setStepLogs((prev) => [
@@ -750,6 +774,16 @@ const ProvisionPage: React.FC = () => {
             <Tag className="pm-mono" style={{ marginInlineEnd: 0 }}>
               {webAdb.deviceSerial}
             </Tag>
+            {usbDetectedInfo && (
+              <OsBadge
+                size="sm"
+                osName={usbDetectedInfo.osName}
+                osVersion={usbDetectedInfo.osVersion}
+                osBuild={usbDetectedInfo.osBuild}
+                androidVersion={usbDetectedInfo.androidVersion}
+                sdkInt={usbDetectedInfo.sdkVersion ? Number(usbDetectedInfo.sdkVersion) : undefined}
+              />
+            )}
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               （与「{scene === 'provision' ? 'USB 调试工具箱' : 'USB 一键配机'}」共享当前连接）
             </Typography.Text>
@@ -1006,7 +1040,7 @@ const ProvisionPage: React.FC = () => {
                                 checked={grantPermissions}
                                 onChange={(e) => setGrantPermissions(e.target.checked)}
                               >
-                                自动授予电话 / 定位 / 通知权限并加入电池优化白名单
+                                自动授予电话 / 定位 / 通知权限、电池白名单与防风控输入法自动切换权限
                               </Checkbox>
 
                               <Checkbox
@@ -1127,6 +1161,7 @@ const ProvisionPage: React.FC = () => {
                           children: (
                             <DeviceInfoView
                               adb={webAdb.adb}
+                              onInfoLoaded={(info) => setUsbDetectedInfo(info)}
                               onSyncToServer={async (info) => {
                                 await syncDeviceFromUsb({
                                   deviceUuid: info.deviceUUID,
@@ -1134,6 +1169,9 @@ const ProvisionPage: React.FC = () => {
                                   manufacturer: info.manufacturer,
                                   model: info.model,
                                   cpuModel: info.cpuInfo,
+                                  osName: info.osName,
+                                  osVersion: info.osVersion,
+                                  osBuild: info.osBuild,
                                   androidVersion: info.androidVersion,
                                   sdkInt: info.sdkVersion ? Number(info.sdkVersion) : undefined,
                                   serialNumber: info.serialNumber,

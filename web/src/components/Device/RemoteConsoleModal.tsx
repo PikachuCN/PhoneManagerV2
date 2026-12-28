@@ -2,6 +2,7 @@ import { ExportOutlined, EyeOutlined } from '@ant-design/icons';
 import { Badge, Button, Space, Tag, Tooltip } from 'antd';
 import React, { useCallback, useEffect, useState } from 'react';
 import WorkspaceModal from '@/components/Layout/WorkspaceModal';
+import OsBadge from './OsBadge';
 import RemoteConsoleContent from './RemoteConsoleContent';
 
 export interface RemoteConsoleModalProps {
@@ -47,6 +48,16 @@ const RemoteConsoleModal: React.FC<RemoteConsoleModalProps> = ({
           <span style={{ fontWeight: 600, fontSize: 16 }}>
             双通道远程控制台 — {device?.name || `设备 #${deviceId ?? ''}`}
           </span>
+          {device && (
+            <OsBadge
+              size="sm"
+              osName={device.osName}
+              osVersion={device.osVersion}
+              osBuild={device.osBuild}
+              androidVersion={device.androidVersion}
+              sdkInt={device.sdkInt}
+            />
+          )}
           {device?.isEnterpriseMode && (
             <Tag color="purple" style={{ marginInlineEnd: 0 }}>
               企业专机 (DO)

@@ -2,6 +2,7 @@ import { CloudUploadOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { Adb } from '@yume-chan/adb';
 import { Button, Descriptions, Space, Spin, Tag, message } from 'antd';
 import React, { useEffect, useRef, useState } from 'react';
+import OsBadge from '@/components/Device/OsBadge';
 import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
 import { formatSizeMB } from '@/utils/format';
 import { collectDeviceInfo } from '@/utils/webadb/deviceInfoCollector';
@@ -98,8 +99,30 @@ const DeviceInfoView: React.FC<Props> = ({ adb, onInfoLoaded, onSyncToServer }) 
         <Descriptions.Item label="品牌 / 型号">
           {[info.brand, info.model].filter(Boolean).join(' ') || '-'}
         </Descriptions.Item>
-        <Descriptions.Item label="Android / SDK">
-          {info.androidVersion || '-'} (API {info.sdkVersion || '-'})
+        <Descriptions.Item label="操作系统 / SDK">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <Space size={6} wrap>
+              <OsBadge
+                size="sm"
+                osName={info.osName}
+                osVersion={info.osVersion}
+                osBuild={info.osBuild}
+                androidVersion={info.androidVersion}
+                sdkInt={info.sdkVersion ? Number(info.sdkVersion) : undefined}
+              />
+              <span style={{ fontSize: 12, color: '#64748b' }}>
+                Android {info.androidVersion || '-'} (API {info.sdkVersion || '-'})
+              </span>
+            </Space>
+            {info.osBuild && (
+              <span
+                className="pm-mono"
+                style={{ fontSize: 11.5, color: '#64748b', overflowWrap: 'anywhere' }}
+              >
+                {info.osBuild}
+              </span>
+            )}
+          </div>
         </Descriptions.Item>
         <Descriptions.Item label="序列号 (SN)">
           <span className="pm-mono pm-nowrap-code">{info.serialNumber || '-'}</span>

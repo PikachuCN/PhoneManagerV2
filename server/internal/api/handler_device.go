@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/phonemanager/phonemanager-server/internal/auth"
@@ -664,6 +665,15 @@ func (s *Server) mergeDevicesInternal(survivorID, loserID uint, adoptUUID string
 		if (survivor.CustomFields == "" || survivor.CustomFields == "[]") && loser.CustomFields != "" {
 			updates["custom_fields"] = loser.CustomFields
 		}
+		if strings.TrimSpace(survivor.OsName) == "" && strings.TrimSpace(loser.OsName) != "" {
+			updates["os_name"] = strings.TrimSpace(loser.OsName)
+		}
+		if strings.TrimSpace(survivor.OsVersion) == "" && strings.TrimSpace(loser.OsVersion) != "" {
+			updates["os_version"] = strings.TrimSpace(loser.OsVersion)
+		}
+		if strings.TrimSpace(survivor.OsBuild) == "" && strings.TrimSpace(loser.OsBuild) != "" {
+			updates["os_build"] = strings.TrimSpace(loser.OsBuild)
+		}
 		if len(updates) > 0 {
 			if err := tx.Model(&model.Device{}).Where("id = ?", survivorID).Updates(updates).Error; err != nil {
 				return err
@@ -692,6 +702,12 @@ func (s *Server) handleSyncFromUSB(c *gin.Context) {
 		CpuAbi               string `json:"cpuAbi"`
 		AndroidVersion       string `json:"androidVersion"`
 		SdkInt               int    `json:"sdkInt"`
+		OsName               string `json:"osName"`
+		OsVersion            string `json:"osVersion"`
+		OsBuild              string `json:"osBuild"`
+		ImeEnabled           *bool  `json:"imeEnabled"`
+		ImeActive            *bool  `json:"imeActive"`
+		ImeAutoSwitch        *bool  `json:"imeAutoSwitch"`
 		TotalRamMB           int64  `json:"totalRamMb"`
 		TotalStorageGB       int64  `json:"totalStorageGb"`
 		ScreenResolution     string `json:"screenResolution"`
@@ -789,6 +805,12 @@ func (s *Server) handleSyncFromUSB(c *gin.Context) {
 			CpuAbi:               req.CpuAbi,
 			AndroidVersion:       req.AndroidVersion,
 			SdkInt:               req.SdkInt,
+			OsName:               strings.TrimSpace(req.OsName),
+			OsVersion:            strings.TrimSpace(req.OsVersion),
+			OsBuild:              strings.TrimSpace(req.OsBuild),
+			ImeEnabled:           req.ImeEnabled != nil && *req.ImeEnabled,
+			ImeActive:            req.ImeActive != nil && *req.ImeActive,
+			ImeAutoSwitch:        req.ImeAutoSwitch != nil && *req.ImeAutoSwitch,
 			TotalRamMB:           req.TotalRamMB,
 			TotalStorageGB:       req.TotalStorageGB,
 			ScreenResolution:     req.ScreenResolution,
@@ -859,6 +881,24 @@ func (s *Server) handleSyncFromUSB(c *gin.Context) {
 		}
 		if req.SdkInt > 0 {
 			updates["sdk_int"] = req.SdkInt
+		}
+		if v := strings.TrimSpace(req.OsName); v != "" {
+			updates["os_name"] = v
+		}
+		if v := strings.TrimSpace(req.OsVersion); v != "" {
+			updates["os_version"] = v
+		}
+		if v := strings.TrimSpace(req.OsBuild); v != "" {
+			updates["os_build"] = v
+		}
+		if req.ImeEnabled != nil {
+			updates["ime_enabled"] = *req.ImeEnabled
+		}
+		if req.ImeActive != nil {
+			updates["ime_active"] = *req.ImeActive
+		}
+		if req.ImeAutoSwitch != nil {
+			updates["ime_auto_switch"] = *req.ImeAutoSwitch
 		}
 		if req.TotalRamMB > 0 {
 			updates["total_ram_mb"] = req.TotalRamMB
@@ -972,6 +1012,77 @@ func (s *Server) handleDeviceCommand(c *gin.Context) {
 		"commandType": cmd.CommandType,
 		"sentNow":     sentNow,
 		"status":      cmd.Status,
+	})
+}
+
+// handleDeviceClipboard pushes clipboard text directly over the live Smux Control RPC stream
+// without persisting plaintext to device_commands or sys_audit_logs.
+func (s *Server) handleDeviceClipboard(c *gin.Context) {
+	ua := getUserAccess(c)
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的设备 ID")
+		return
+	}
+	dev, allowed := auth.CanAccessDevice(s.db, ua.Scope, id)
+	if !allowed {
+		NotFound(c, "设备不存在或无权访问")
+		return
+	}
+
+	var req struct {
+		Text      string `json:"text"`
+		Sensitive bool   `json:"sensitive"`
+		AutoPaste bool   `json:"autoPaste"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "剪贴板推送参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		BadRequest(c, "剪贴板文本不能为空")
+		return
+	}
+	if len(req.Text) > maxClipboardTextBytes {
+		BadRequest(c, "剪贴板文本长度不能超过 64 KiB")
+		return
+	}
+
+	if s.hub == nil || !s.hub.IsOnline(dev.DeviceUUID) {
+		Fail(c, http.StatusConflict, 409, "设备当前离线，剪贴板推送仅支持在线设备实时内存直传（不落库暂存）")
+		return
+	}
+
+	if err := s.hub.SendRPC(dev.DeviceUUID, tunnel.MsgClipboardPush, "", clipboardPushPayload{
+		Text:      req.Text,
+		Sensitive: req.Sensitive,
+		AutoPaste: req.AutoPaste,
+	}); err != nil {
+		Fail(c, http.StatusConflict, 409, "设备当前离线，剪贴板推送仅支持在线设备实时内存直传（不落库暂存）")
+		return
+	}
+
+	_ = s.db.Create(&model.SysAuditLog{
+		UserID:     ua.User.ID,
+		Username:   ua.User.Username,
+		Action:     "device_clipboard_push",
+		Resource:   "device",
+		ResourceID: fmt.Sprintf("%d", dev.ID),
+		Method:     http.MethodPost,
+		Path:       c.Request.URL.Path,
+		StatusCode: http.StatusOK,
+		ClientIP:   c.ClientIP(),
+		Detail: fmt.Sprintf(
+			"device=%s length=%d sensitive=%v autoPaste=%v",
+			dev.Name, utf8.RuneCountInString(req.Text), req.Sensitive, req.AutoPaste,
+		),
+		CreatedAt: time.Now().UTC(),
+	}).Error
+	c.Set(ctxSkipAuditMiddlewareKey, true)
+
+	OK(c, gin.H{
+		"dispatched": true,
+		"deviceId":   dev.ID,
 	})
 }
 
@@ -1353,10 +1464,13 @@ func (s *Server) handleDevicesWall(c *gin.Context) {
 	} else if cellStr == "false" || cellStr == "0" {
 		q = q.Where("cellular_ready = ?", false)
 	}
+	if osFamily := strings.TrimSpace(c.Query("osFamily")); osFamily != "" {
+		q = applyOsFamilyFilter(q, osFamily)
+	}
 	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
-		like := "%" + kw + "%"
-		q = q.Where("name LIKE ? OR device_uuid LIKE ? OR asset_code LIKE ? OR mcms_asset_code LIKE ? OR owner_name LIKE ? OR mcms_custodian_name LIKE ? OR wechat_account LIKE ? OR custom_fields LIKE ? OR model LIKE ? OR market_name LIKE ? OR public_ip LIKE ? OR public_ip_location LIKE ? OR carrier LIKE ?",
-			like, like, like, like, like, like, like, like, like, like, like, like, like)
+		like := "%" + strings.ToLower(kw) + "%"
+		q = q.Where("LOWER(name) LIKE ? OR LOWER(device_uuid) LIKE ? OR LOWER(asset_code) LIKE ? OR LOWER(mcms_asset_code) LIKE ? OR LOWER(owner_name) LIKE ? OR LOWER(mcms_custodian_name) LIKE ? OR LOWER(wechat_account) LIKE ? OR LOWER(custom_fields) LIKE ? OR LOWER(model) LIKE ? OR LOWER(market_name) LIKE ? OR LOWER(os_name) LIKE ? OR LOWER(os_version) LIKE ? OR LOWER(public_ip) LIKE ? OR LOWER(public_ip_location) LIKE ? OR LOWER(carrier) LIKE ?",
+			like, like, like, like, like, like, like, like, like, like, like, like, like, like, like)
 	}
 
 	onlineParam := strings.ToLower(strings.TrimSpace(c.Query("online")))

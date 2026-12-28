@@ -150,6 +150,14 @@ type HeartbeatPayload struct {
 	AdbdListening         bool    `json:"adbdListening"`
 	AdbdPort              int     `json:"adbdPort"`
 	AccessibilityEnabled  bool    `json:"accessibilityEnabled"`
+	AndroidVersion        string  `json:"androidVersion"`
+	SdkInt                int     `json:"sdkInt"`
+	OsName                string  `json:"osName"`
+	OsVersion             string  `json:"osVersion"`
+	OsBuild               string  `json:"osBuild"`
+	ImeEnabled            *bool   `json:"imeEnabled"`
+	ImeActive             *bool   `json:"imeActive"`
+	ImeAutoSwitch         *bool   `json:"imeAutoSwitch"`
 	VpnActive             *bool   `json:"vpnActive"`
 	AdbEnabled            *bool   `json:"adbEnabled"`
 	DevOptionsEnabled     *bool   `json:"devOptionsEnabled"`
@@ -323,6 +331,30 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 	}
 	if hb.AdbdPort > 0 {
 		updates["adbd_port"] = hb.AdbdPort
+	}
+	if v := strings.TrimSpace(hb.AndroidVersion); v != "" {
+		updates["android_version"] = v
+	}
+	if hb.SdkInt > 0 {
+		updates["sdk_int"] = hb.SdkInt
+	}
+	if v := strings.TrimSpace(hb.OsName); v != "" {
+		updates["os_name"] = v
+	}
+	if v := strings.TrimSpace(hb.OsVersion); v != "" {
+		updates["os_version"] = v
+	}
+	if v := strings.TrimSpace(hb.OsBuild); v != "" {
+		updates["os_build"] = v
+	}
+	if hb.ImeEnabled != nil {
+		updates["ime_enabled"] = *hb.ImeEnabled
+	}
+	if hb.ImeActive != nil {
+		updates["ime_active"] = *hb.ImeActive
+	}
+	if hb.ImeAutoSwitch != nil {
+		updates["ime_auto_switch"] = *hb.ImeAutoSwitch
 	}
 	if hb.Latitude != 0 || hb.Longitude != 0 {
 		updates["latitude"] = hb.Latitude

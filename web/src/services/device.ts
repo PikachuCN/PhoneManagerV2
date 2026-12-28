@@ -235,6 +235,17 @@ export function sendBatchDeviceCommand(
   return apiPost('/api/v1/devices/batch-command', { deviceIds, commandType, payload, groupId });
 }
 
+export function pushDeviceClipboard(
+  deviceId: number | string,
+  payload: API.PushDeviceClipboardPayload,
+) {
+  return apiPost<API.PushDeviceClipboardResult>(`/api/v1/devices/${deviceId}/clipboard`, payload);
+}
+
+export function pushBatchDeviceClipboard(payload: API.PushBatchDeviceClipboardPayload) {
+  return apiPost<API.PushBatchDeviceClipboardResult>('/api/v1/devices/batch/clipboard', payload);
+}
+
 export function updateEnterprisePolicy(id: number | string, policy: API.EnterprisePolicy) {
   return apiPut(`/api/v1/devices/${id}/enterprise-policy`, policy);
 }

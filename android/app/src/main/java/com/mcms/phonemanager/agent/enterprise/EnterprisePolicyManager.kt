@@ -38,6 +38,7 @@ object EnterprisePolicyManager {
     fun applyPostProvisioningDefaults(context: Context) {
         if (!isDeviceOwner(context)) return
         autoGrantRuntimePermissions(context)
+        ensureAgentImePermitted(context)
         try {
             val savedJson = AgentConfig.getEnterprisePolicyJson(context)
             val parsed = JSONObject(savedJson)
@@ -51,6 +52,29 @@ object EnterprisePolicyManager {
             }
         } catch (e: Exception) {
             RingLogBuffer.w("Enterprise", "Post-provisioning default policy error: ${e.message}")
+        }
+    }
+
+    /**
+     * Ensures our Agent package is never excluded when a Device Owner restricts permitted
+     * input methods (`null` means all IMEs are permitted and is left untouched).
+     */
+    fun ensureAgentImePermitted(context: Context) {
+        if (!isDeviceOwner(context)) return
+        try {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val admin = adminComponent(context)
+            val permitted = dpm.getPermittedInputMethods(admin)
+            if (permitted != null && !permitted.contains(context.packageName)) {
+                val updated = ArrayList<String>(permitted.size + 1).apply {
+                    addAll(permitted)
+                    add(context.packageName)
+                }
+                dpm.setPermittedInputMethods(admin, updated)
+                RingLogBuffer.i("Enterprise", "Included ${context.packageName} in permitted input methods")
+            }
+        } catch (e: Exception) {
+            RingLogBuffer.w("Enterprise", "ensureAgentImePermitted error: ${e.message}")
         }
     }
 
@@ -163,6 +187,27 @@ object EnterprisePolicyManager {
             } catch (e: Exception) {
                 errors.add("statusBarDisabled: ${e.message}")
             }
+        }
+
+        if (policy.has("permittedInputMethods")) {
+            try {
+                val arr = policy.optJSONArray("permittedInputMethods")
+                if (arr == null) {
+                    dpm.setPermittedInputMethods(admin, null)
+                } else {
+                    val allowed = LinkedHashSet<String>()
+                    for (i in 0 until arr.length()) {
+                        val pkg = arr.optString(i, "").trim()
+                        if (pkg.isNotEmpty()) allowed.add(pkg)
+                    }
+                    allowed.add(context.packageName)
+                    dpm.setPermittedInputMethods(admin, allowed.toList())
+                }
+            } catch (e: Exception) {
+                errors.add("permittedInputMethods: ${e.message}")
+            }
+        } else {
+            ensureAgentImePermitted(context)
         }
 
         // Persist durable policy fields (excluding one-shot lockNow)

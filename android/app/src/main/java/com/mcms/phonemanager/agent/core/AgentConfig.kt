@@ -58,6 +58,7 @@ object AgentConfig {
     internal const val K_PUBLIC_IP_SRC = "cached_public_ip_src"
     internal const val K_SILENT_KEEPALIVE = "silent_keepalive_enabled"
     internal const val K_DEVICE_PROFILE_JSON = "device_profile_json"
+    internal const val K_SAVED_PREVIOUS_IME_ID = "saved_previous_ime_id"
 
     const val MAX_CUSTOM_FIELDS = 12
 
@@ -1094,6 +1095,22 @@ object AgentConfig {
 
     fun setEnterprisePolicyJson(context: Context?, json: String) {
         coreStore(context).putString(K_ENTERPRISE_POLICY, json)
+    }
+
+    fun getSavedPreviousImeId(context: Context?): String =
+        (coreStore(context).getString(K_SAVED_PREVIOUS_IME_ID, "") ?: "").trim()
+
+    fun setSavedPreviousImeId(context: Context?, imeId: String) {
+        val clean = imeId.trim()
+        if (clean.isEmpty()) {
+            coreStore(context).remove(K_SAVED_PREVIOUS_IME_ID)
+        } else {
+            coreStore(context).putString(K_SAVED_PREVIOUS_IME_ID, clean)
+        }
+    }
+
+    fun clearSavedPreviousImeId(context: Context?) {
+        coreStore(context).remove(K_SAVED_PREVIOUS_IME_ID)
     }
 
     /** Converts http(s) server URL to ws(s) tunnel URL cleanly. */

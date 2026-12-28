@@ -157,8 +157,8 @@ func (a *AccessibilityHub) SetSnapshotStore(store *SnapshotStore) {
 	a.snapshots = store
 }
 
-// HandleAgentMessage relays acc_frame, acc_tree, acc_state, proj_state, and record_status messages
-// from the Agent to subscribed browser viewers.
+// HandleAgentMessage relays acc_frame, acc_tree, acc_state, acc_clipboard, acc_input_result,
+// proj_state, and record_status messages from the Agent to subscribed browser viewers.
 func (a *AccessibilityHub) HandleAgentMessage(sess *tunnel.AgentSession, msg *tunnel.ControlMessage) {
 	if msg == nil || sess == nil {
 		return
@@ -403,11 +403,14 @@ func (a *AccessibilityHub) ServeWS(c *gin.Context, dev *model.Device, userID uin
 		"type": tunnel.MsgAccState,
 		"ts":   time.Now().UnixMilli(),
 		"payload": map[string]any{
-			"enabled":   dev.AccessibilityEnabled,
-			"streaming": true,
-			"adbdPort":  dev.AdbdPort,
-			"mode":      mode,
-			"message":   "connected",
+			"enabled":       dev.AccessibilityEnabled,
+			"streaming":     true,
+			"adbdPort":      dev.AdbdPort,
+			"mode":          mode,
+			"imeEnabled":    dev.ImeEnabled,
+			"imeActive":     dev.ImeActive,
+			"imeAutoSwitch": dev.ImeAutoSwitch,
+			"message":       "connected",
 		},
 	})
 

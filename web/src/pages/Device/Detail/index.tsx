@@ -12,6 +12,7 @@ import { history, useAccess, useParams } from '@umijs/max';
 import { Badge, Button, Space, Tag, message } from 'antd';
 import React, { useCallback, useState } from 'react';
 import DeviceDetailContent from '@/components/Device/DeviceDetailContent';
+import OsBadge from '@/components/Device/OsBadge';
 import RemoteConsoleModal from '@/components/Device/RemoteConsoleModal';
 import { sendDeviceCommand } from '@/services/device';
 import { formatRelativeTime } from '@/utils/format';
@@ -41,6 +42,16 @@ const DeviceDetailPage: React.FC = () => {
         <Space size={8} wrap>
           <Badge status={device?.isOnline ? 'success' : 'default'} />
           <span>{device?.name || `设备 #${id}`}</span>
+          {device && (
+            <OsBadge
+              size="sm"
+              osName={device.osName}
+              osVersion={device.osVersion}
+              osBuild={device.osBuild}
+              androidVersion={device.androidVersion}
+              sdkInt={device.sdkInt}
+            />
+          )}
           {device?.isEnterpriseMode ? (
             <Tag color="purple" icon={<SafetyCertificateOutlined />} style={{ marginInlineEnd: 0 }}>
               企业专机 (Device Owner)

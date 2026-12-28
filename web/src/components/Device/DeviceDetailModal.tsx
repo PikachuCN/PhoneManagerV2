@@ -15,6 +15,7 @@ import WorkspaceModal from '@/components/Layout/WorkspaceModal';
 import { sendDeviceCommand } from '@/services/device';
 import { formatRelativeTime } from '@/utils/format';
 import DeviceDetailContent from './DeviceDetailContent';
+import OsBadge from './OsBadge';
 
 export interface DeviceDetailModalProps {
   deviceId: number | string | null;
@@ -82,6 +83,16 @@ const DeviceDetailModal: React.FC<DeviceDetailModalProps> = ({
           <span style={{ fontWeight: 600, fontSize: 16 }}>
             {device?.name || `设备 #${deviceId ?? ''}`}
           </span>
+          {device && (
+            <OsBadge
+              size="sm"
+              osName={device.osName}
+              osVersion={device.osVersion}
+              osBuild={device.osBuild}
+              androidVersion={device.androidVersion}
+              sdkInt={device.sdkInt}
+            />
+          )}
           {device?.isEnterpriseMode ? (
             <Tag color="purple" icon={<SafetyCertificateOutlined />} style={{ marginInlineEnd: 0 }}>
               企业专机 (DO)

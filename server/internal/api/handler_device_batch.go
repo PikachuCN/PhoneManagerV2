@@ -9,19 +9,30 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/phonemanager/phonemanager-server/internal/auth"
 	"github.com/phonemanager/phonemanager-server/internal/model"
+	"github.com/phonemanager/phonemanager-server/internal/tunnel"
 	"github.com/phonemanager/phonemanager-server/internal/worker"
 	"gorm.io/gorm"
 )
 
 const (
-	maxDeviceSelectIDs = 5000
-	csvBytesPerMB      = 1024.0 * 1024.0
+	maxDeviceSelectIDs    = 5000
+	csvBytesPerMB         = 1024.0 * 1024.0
+	maxClipboardTextBytes = 65536 // 64 KiB
 )
+
+type clipboardPushPayload struct {
+	Text      string `json:"text"`
+	Sensitive bool   `json:"sensitive"`
+	AutoPaste bool   `json:"autoPaste"`
+}
 
 type deviceSortSpec struct {
 	Field     string
@@ -165,6 +176,8 @@ func (s *Server) applyKeywordFuzzy(q *gorm.DB, kw string, portMatch int) *gorm.D
 		"brand",
 		"model",
 		"market_name",
+		"os_name",
+		"os_version",
 		"imei",
 		"imei2",
 		"serial_number",
@@ -215,6 +228,33 @@ func applyCarrierFilter(q *gorm.DB, rawCarrier string) *gorm.DB {
 		args = append(args, like, like)
 	}
 	return q.Where("("+strings.Join(conds, " OR ")+")", args...)
+}
+
+func applyOsFamilyFilter(q *gorm.DB, rawOsFamily string) *gorm.DB {
+	osFam := strings.ToLower(strings.TrimSpace(rawOsFamily))
+	if osFam == "" {
+		return q
+	}
+	compact := strings.ReplaceAll(osFam, " ", "")
+	if compact == "android" {
+		return q.Where("(LOWER(os_name) = ? OR os_name = '' OR os_name IS NULL)", "android")
+	}
+	spacedAliases := map[string][]string{
+		"hyperos":    {"hyperos", "hyper os"},
+		"harmonyos":  {"harmonyos", "harmony os"},
+		"magicos":    {"magicos", "magic os"},
+		"coloros":    {"coloros", "color os"},
+		"realmeui":   {"realmeui", "realme ui"},
+		"oxygenos":   {"oxygenos", "oxygen os"},
+		"originos":   {"originos", "origin os"},
+		"funtouchos": {"funtouchos", "funtouch os"},
+		"oneui":      {"oneui", "one ui"},
+		"redmagicos": {"redmagicos", "redmagic os"},
+	}
+	if variants, ok := spacedAliases[compact]; ok {
+		return q.Where("LOWER(os_name) IN ?", variants)
+	}
+	return q.Where("LOWER(os_name) = ?", osFam)
 }
 
 // buildDeviceListQuery constructs a dialect-portable GORM v2 query for devices strictly scoped to ua.Scope.
@@ -347,10 +387,17 @@ func (s *Server) buildDeviceListQuery(c *gin.Context, ua *auth.UserAccess) (*gor
 		q = q.Where("accessibility_enabled = ?", true)
 	case "adb":
 		q = q.Where("adbd_listening = ?", true)
+	case "ime":
+		q = q.Where("(ime_enabled = ? OR ime_auto_switch = ?)", true, true)
 	case "any":
 		q = q.Where("(accessibility_enabled = ? OR adbd_listening = ?)", true, true)
 	case "none":
 		q = q.Where("(accessibility_enabled = ? AND adbd_listening = ?)", false, false)
+	}
+
+	// OS / ROM Family
+	if osFamily := strings.TrimSpace(c.Query("osFamily")); osFamily != "" {
+		q = applyOsFamilyFilter(q, osFamily)
 	}
 
 	// Battery / Charging State
@@ -776,6 +823,7 @@ func (s *Server) handleExportDevicesCSV(c *gin.Context) {
 		"微信号",
 		"手机号",
 		"品牌机型",
+		"操作系统",
 		"Android版本",
 		"4G就绪",
 		"运营商",
@@ -894,14 +942,27 @@ func (s *Server) handleExportDevicesCSV(c *gin.Context) {
 		if d.BatteryTemp > 0 {
 			tempStr = fmt.Sprintf("%.1f", d.BatteryTemp)
 		}
+		remoteParts := make([]string, 0, 3)
+		if d.AccessibilityEnabled {
+			remoteParts = append(remoteParts, "无障碍")
+		}
+		if d.AdbdListening {
+			remoteParts = append(remoteParts, "ADB")
+		}
+		if d.ImeEnabled || d.ImeActive || d.ImeAutoSwitch {
+			remoteParts = append(remoteParts, "输入法")
+		}
 		remoteText := "未就绪"
-		switch {
-		case d.AccessibilityEnabled && d.AdbdListening:
-			remoteText = "无障碍+ADB"
-		case d.AccessibilityEnabled:
-			remoteText = "无障碍"
-		case d.AdbdListening:
-			remoteText = "ADB"
+		if len(remoteParts) > 0 {
+			remoteText = strings.Join(remoteParts, "+")
+		}
+		osLabel := strings.TrimSpace(d.OsName)
+		if osLabel != "" {
+			if v := strings.TrimSpace(d.OsVersion); v != "" {
+				osLabel = osLabel + " " + v
+			}
+		} else if v := strings.TrimSpace(d.AndroidVersion); v != "" {
+			osLabel = "Android " + v
 		}
 		entText := "否"
 		if d.IsEnterpriseMode {
@@ -933,6 +994,7 @@ func (s *Server) handleExportDevicesCSV(c *gin.Context) {
 			d.WechatAccount,
 			d.PhoneNumber,
 			modelLabel,
+			osLabel,
 			d.AndroidVersion,
 			cellText,
 			carrier,
@@ -1392,5 +1454,107 @@ func (s *Server) handleBatchEnterprisePolicy(c *gin.Context) {
 		"sentNow":             sentNow,
 		"queued":              queued,
 		"skippedStandardMode": skippedStandardMode,
+	})
+}
+
+// handleBatchDeviceClipboard pushes clipboard text directly in memory via Smux Control RPC
+// to authorized online devices without persisting plaintext into device_commands or sys_audit_logs.
+func (s *Server) handleBatchDeviceClipboard(c *gin.Context) {
+	ua := getUserAccess(c)
+	var req struct {
+		DeviceIDs []uint `json:"deviceIds"`
+		Text      string `json:"text"`
+		Sensitive bool   `json:"sensitive"`
+		AutoPaste bool   `json:"autoPaste"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "批量剪贴板推送参数格式错误")
+		return
+	}
+
+	targetIDs := dedupeUintIDs(req.DeviceIDs)
+	if len(targetIDs) == 0 {
+		BadRequest(c, "请选择至少一台设备")
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		BadRequest(c, "剪贴板文本不能为空")
+		return
+	}
+	if len(req.Text) > maxClipboardTextBytes {
+		BadRequest(c, "剪贴板文本长度不能超过 64 KiB")
+		return
+	}
+
+	onlineTargets := make([]*model.Device, 0, len(targetIDs))
+	skippedForbidden := 0
+	var skippedOffline atomic.Int64
+
+	for _, devID := range targetIDs {
+		dev, allowed := auth.CanAccessDevice(s.db, ua.Scope, devID)
+		if !allowed {
+			skippedForbidden++
+			continue
+		}
+		if dev.Status < 0 || s.hub == nil || !s.hub.IsOnline(dev.DeviceUUID) {
+			skippedOffline.Add(1)
+			continue
+		}
+		onlineTargets = append(onlineTargets, dev)
+	}
+
+	payload := clipboardPushPayload{
+		Text:      req.Text,
+		Sensitive: req.Sensitive,
+		AutoPaste: req.AutoPaste,
+	}
+
+	var dispatched atomic.Int64
+	if len(onlineTargets) > 0 {
+		const maxConcurrency = 16
+		sem := make(chan struct{}, maxConcurrency)
+		var wg sync.WaitGroup
+		for _, dev := range onlineTargets {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(d *model.Device) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if err := s.hub.SendRPC(d.DeviceUUID, tunnel.MsgClipboardPush, "", payload); err == nil {
+					dispatched.Add(1)
+				} else {
+					skippedOffline.Add(1)
+				}
+			}(dev)
+		}
+		wg.Wait()
+	}
+
+	dispatchedCount := int(dispatched.Load())
+	offlineCount := int(skippedOffline.Load())
+
+	_ = s.db.Create(&model.SysAuditLog{
+		UserID:     ua.User.ID,
+		Username:   ua.User.Username,
+		Action:     "device_batch_clipboard_push",
+		Resource:   "device",
+		Method:     http.MethodPost,
+		Path:       c.Request.URL.Path,
+		StatusCode: http.StatusOK,
+		ClientIP:   c.ClientIP(),
+		Detail: fmt.Sprintf(
+			"requested=%d dispatched=%d skippedOffline=%d skippedForbidden=%d length=%d sensitive=%v autoPaste=%v",
+			len(targetIDs), dispatchedCount, offlineCount, skippedForbidden,
+			utf8.RuneCountInString(req.Text), req.Sensitive, req.AutoPaste,
+		),
+		CreatedAt: time.Now().UTC(),
+	}).Error
+	c.Set(ctxSkipAuditMiddlewareKey, true)
+
+	OK(c, gin.H{
+		"requested":        len(targetIDs),
+		"dispatched":       dispatchedCount,
+		"skippedOffline":   offlineCount,
+		"skippedForbidden": skippedForbidden,
 	})
 }

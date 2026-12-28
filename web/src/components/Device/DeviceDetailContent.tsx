@@ -57,6 +57,7 @@ import {
 } from 'recharts';
 import AdaptiveDescriptions from '@/components/Layout/AdaptiveDescriptions';
 import DeviceRecordingsTab from './DeviceRecordingsTab';
+import OsBadge from './OsBadge';
 import {
   getDeviceAppEvents,
   getDeviceApps,
@@ -777,8 +778,35 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                         {device?.marketName || `${device?.brand || ''} ${device?.model || ''}`.trim() || '-'}
                       </Descriptions.Item>
                       <Descriptions.Item label="所属分组">{device?.groupName || '未分组'}</Descriptions.Item>
-                      <Descriptions.Item label="Android / SDK">
-                        {device?.androidVersion || '-'} (API {device?.sdkInt || '-'})
+                      <Descriptions.Item label="操作系统 / 固件">
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <Space size={6} wrap>
+                            <OsBadge
+                              size="sm"
+                              osName={device?.osName}
+                              osVersion={device?.osVersion}
+                              osBuild={device?.osBuild}
+                              androidVersion={device?.androidVersion}
+                              sdkInt={device?.sdkInt}
+                            />
+                            <span style={{ fontSize: 12, color: '#64748b' }}>
+                              Android {device?.androidVersion || '-'} (API {device?.sdkInt || '-'})
+                            </span>
+                          </Space>
+                          {device?.osBuild && (
+                            <span
+                              className="pm-mono"
+                              style={{
+                                fontSize: 11.5,
+                                color: '#64748b',
+                                overflowWrap: 'anywhere',
+                                wordBreak: 'break-word',
+                              }}
+                            >
+                              {device.osBuild}
+                            </span>
+                          )}
+                        </div>
                       </Descriptions.Item>
                       <Descriptions.Item label="IMEI (卡1)">
                         {renderCompactIdentifier(device?.imei)}
@@ -822,7 +850,7 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                       <Descriptions.Item label="本地 WiFi / IP">
                         {device?.wifiSsid || '-'} ({device?.localIp || '-'})
                       </Descriptions.Item>
-                      <Descriptions.Item label="远程 WebADB / 无障碍">
+                      <Descriptions.Item label="远控通道 / 输入法">
                         <Space size={4} wrap>
                           <Tag color={device?.adbdListening ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
                             ADB:{device?.adbdPort || 5555}
@@ -830,6 +858,21 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                           <Tag color={device?.accessibilityEnabled ? 'green' : 'warning'} style={{ marginInlineEnd: 0 }}>
                             无障碍:{device?.accessibilityEnabled ? '已启用' : '未启用'}
                           </Tag>
+                          {device?.imeActive ? (
+                            <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                              防风控输入法:已激活
+                            </Tag>
+                          ) : device?.imeAutoSwitch ? (
+                            <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
+                              防风控输入法:自动切换就绪
+                            </Tag>
+                          ) : device?.imeEnabled ? (
+                            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                              防风控输入法:已启用
+                            </Tag>
+                          ) : (
+                            <Tag style={{ marginInlineEnd: 0 }}>防风控输入法:未启用</Tag>
+                          )}
                         </Space>
                       </Descriptions.Item>
                       <Descriptions.Item label="电池 / 温度">

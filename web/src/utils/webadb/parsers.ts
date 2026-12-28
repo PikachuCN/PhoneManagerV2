@@ -12,6 +12,9 @@ export interface UsbDeviceInfo {
   model?: string;
   brand?: string;
   manufacturer?: string;
+  osName?: string;
+  osVersion?: string;
+  osBuild?: string;
   androidVersion?: string;
   sdkVersion?: string;
   serialNumber?: string;
@@ -178,4 +181,211 @@ export function parseCpuInfo(output: string): string {
   const mn = output.match(/model name\s*:\s*(.+)/);
   if (mn) return mn[1].trim();
   return output.trim().split('\n')[0] || '';
+}
+
+function extractShortVersion(raw: string): string {
+  const cleaned = raw.trim();
+  if (!cleaned) return '';
+  const match = cleaned.match(/(\d+(?:\.\d+){0,2})/);
+  if (!match) return '';
+  const parts = match[1].split('.');
+  if (parts.length >= 3 && parts[2] === '0') {
+    return `${parts[0]}.${parts[1]}`;
+  }
+  return match[1];
+}
+
+function parseMiuiVersion(raw: string): string {
+  const cleaned = raw.trim();
+  const compact = cleaned.match(/^V(\d{2})(\d)$/i);
+  if (compact) {
+    return compact[2] === '0' ? compact[1] : `${compact[1]}.${compact[2]}`;
+  }
+  return extractShortVersion(cleaned.replace(/^V/i, ''));
+}
+
+function parseOneUiVersion(raw: string): string {
+  const cleaned = raw.trim();
+  if (/^\d{5,6}$/.test(cleaned)) {
+    const num = Number(cleaned);
+    const major = Math.floor(num / 10000);
+    const minor = Math.floor((num % 10000) / 100);
+    const patch = num % 100;
+    return patch > 0 ? `${major}.${minor}.${patch}` : `${major}.${minor}`;
+  }
+  return extractShortVersion(cleaned);
+}
+
+/**
+ * 从 getprop 键值映射识别主流厂商定制系统 (ROM / OS) 名称、精简版本与完整固件号
+ */
+export function parseRomProps(
+  props: Record<string, string>,
+  fallback?: { brand?: string; manufacturer?: string; androidVersion?: string },
+): Pick<UsbDeviceInfo, 'osName' | 'osVersion' | 'osBuild'> {
+  const get = (k: string) => (props[k] || '').trim();
+  const displayId = get('ro.build.display.id');
+  const incremental = get('ro.build.version.incremental');
+  const brandLower = `${fallback?.brand || ''} ${fallback?.manufacturer || ''}`.toLowerCase();
+
+  // 1. Xiaomi HyperOS
+  const miOsName = get('ro.mi.os.version.name');
+  const miOsInc = get('ro.mi.os.version.incremental');
+  const miuiName = get('ro.miui.ui.version.name');
+  if (miOsName || miOsInc || /^V816/i.test(miuiName) || /^OS\d+\./i.test(incremental)) {
+    const ver =
+      extractShortVersion(miOsName.replace(/^OS/i, '')) ||
+      extractShortVersion(miOsInc.replace(/^OS/i, '')) ||
+      extractShortVersion(incremental.replace(/^OS/i, '')) ||
+      (/^V816/i.test(miuiName) ? '1.0' : '');
+    return {
+      osName: 'HyperOS',
+      osVersion: ver,
+      osBuild: miOsInc || incremental || displayId,
+    };
+  }
+
+  // 2. Xiaomi MIUI
+  if (miuiName) {
+    return {
+      osName: 'MIUI',
+      osVersion: parseMiuiVersion(miuiName),
+      osBuild: incremental || displayId,
+    };
+  }
+
+  // 3. Huawei HarmonyOS
+  const harmonyVer = get('hw_sc.build.platform.version');
+  if (harmonyVer) {
+    return {
+      osName: 'HarmonyOS',
+      osVersion: extractShortVersion(harmonyVer),
+      osBuild: displayId || harmonyVer,
+    };
+  }
+
+  // 4. Honor MagicOS
+  const magicVer = get('ro.build.version.magic');
+  if (magicVer) {
+    return {
+      osName: 'MagicOS',
+      osVersion: extractShortVersion(magicVer),
+      osBuild: displayId || magicVer,
+    };
+  }
+
+  // 5. Huawei EMUI
+  const emuiVer = get('ro.build.version.emui');
+  if (emuiVer) {
+    return {
+      osName: 'EMUI',
+      osVersion: extractShortVersion(emuiVer.replace(/^EmotionUI_/i, '')),
+      osBuild: displayId || emuiVer,
+    };
+  }
+
+  // 6. OnePlus OxygenOS / realme UI / OPPO ColorOS
+  const oxygenVer = get('ro.oxygen.version');
+  if (oxygenVer) {
+    return {
+      osName: 'OxygenOS',
+      osVersion: extractShortVersion(oxygenVer),
+      osBuild: displayId || oxygenVer,
+    };
+  }
+
+  const realmeVer = get('ro.build.version.realmeui');
+  const oplusVer = get('ro.build.version.oplusrom');
+  const oppoVer = get('ro.build.version.opporom');
+  if (realmeVer || ((oplusVer || oppoVer) && brandLower.includes('realme'))) {
+    const raw = realmeVer || oplusVer || oppoVer;
+    return {
+      osName: 'RealmeUI',
+      osVersion: extractShortVersion(raw.replace(/^V/i, '')),
+      osBuild: displayId || raw,
+    };
+  }
+  if (oplusVer || oppoVer) {
+    const raw = oplusVer || oppoVer;
+    return {
+      osName: 'ColorOS',
+      osVersion: extractShortVersion(raw.replace(/^V/i, '')),
+      osBuild: displayId || raw,
+    };
+  }
+
+  // 7. vivo / iQOO OriginOS & FuntouchOS
+  const vivoName = get('ro.vivo.os.name');
+  const vivoDisplay = get('ro.vivo.os.build.display.id');
+  const vivoVer = get('ro.vivo.os.version');
+  if (vivoName || vivoDisplay || vivoVer) {
+    const combined = `${vivoName} ${vivoDisplay}`;
+    if (/origin/i.test(combined)) {
+      const originMatch = vivoDisplay.match(/OriginOS[\s_]*([\d.]+)/i);
+      return {
+        osName: 'OriginOS',
+        osVersion: (originMatch && extractShortVersion(originMatch[1])) || extractShortVersion(vivoVer),
+        osBuild: vivoDisplay || displayId,
+      };
+    }
+    return {
+      osName: 'FuntouchOS',
+      osVersion: extractShortVersion(vivoVer) || extractShortVersion(vivoDisplay),
+      osBuild: vivoDisplay || displayId,
+    };
+  }
+
+  // 8. Samsung One UI
+  const oneUiVer = get('ro.build.version.oneui');
+  if (oneUiVer) {
+    return {
+      osName: 'OneUI',
+      osVersion: parseOneUiVersion(oneUiVer),
+      osBuild: displayId || oneUiVer,
+    };
+  }
+
+  // 9. Flyme / RedMagicOS / MyOS / ZUI
+  const flymeMatch = displayId.match(/Flyme[\s_]*([\d.]+)?/i);
+  if (flymeMatch) {
+    return {
+      osName: 'Flyme',
+      osVersion: flymeMatch[1] ? extractShortVersion(flymeMatch[1]) : '',
+      osBuild: displayId,
+    };
+  }
+
+  const redMagicMatch = displayId.match(/RedMagic(?:OS)?[\s_V]*([\d.]+)?/i);
+  if (redMagicMatch) {
+    return {
+      osName: 'RedMagicOS',
+      osVersion: redMagicMatch[1] ? extractShortVersion(redMagicMatch[1]) : '',
+      osBuild: displayId,
+    };
+  }
+
+  const myOsMatch = displayId.match(/MyOS[\s_V]*([\d.]+)?/i);
+  if (myOsMatch) {
+    return {
+      osName: 'MyOS',
+      osVersion: myOsMatch[1] ? extractShortVersion(myOsMatch[1]) : '',
+      osBuild: displayId,
+    };
+  }
+
+  const zuiMatch = displayId.match(/ZUI[\s_V]*([\d.]+)?/i);
+  if (zuiMatch) {
+    return {
+      osName: 'ZUI',
+      osVersion: zuiMatch[1] ? extractShortVersion(zuiMatch[1]) : '',
+      osBuild: displayId,
+    };
+  }
+
+  // 10. 默认回退原生 Android
+  return {
+    osName: 'Android',
+    osVersion: (fallback?.androidVersion || '').trim(),
+    osBuild: displayId,
+  };
 }

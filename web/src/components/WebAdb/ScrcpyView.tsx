@@ -1,5 +1,6 @@
 import {
   AppstoreOutlined,
+  CopyOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
   HomeOutlined,
@@ -8,6 +9,7 @@ import {
   RollbackOutlined,
   SendOutlined,
   SettingOutlined,
+  SnippetsOutlined,
   SoundOutlined,
   StopOutlined,
   VideoCameraOutlined,
@@ -33,10 +35,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatRecordDuration, useCanvasRecorder } from '@/hooks/useCanvasRecorder';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { useStageFullscreen } from '@/hooks/useStageFullscreen';
-import { formatBytes } from '@/utils/format';
+import { copyText, formatBytes } from '@/utils/format';
 import {
   KeyCode,
   MotionAction,
+  readClipboardViaAdb,
   startScrcpy,
   type ScrcpyClientHandle,
 } from '@/utils/webadb/scrcpyClient';
@@ -84,6 +87,10 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
   const [canvasKey, setCanvasKey] = useState(0);
   const [fps, setFps] = useState(0);
   const [quickText, setQuickText] = useState('');
+  const [phoneClipboard, setPhoneClipboard] = useState('');
+  const [readingClip, setReadingClip] = useState(false);
+  const lastWrittenClipRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const unregClipboardRef = useRef<(() => void) | null>(null);
 
   const [maxSize, setMaxSize] = useState(1080);
   const [maxFps, setMaxFps] = useState(60);
@@ -91,6 +98,8 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
 
   const stop = useCallback(async () => {
     stopRecorderRef.current();
+    unregClipboardRef.current?.();
+    unregClipboardRef.current = null;
     const h = handleRef.current;
     handleRef.current = null;
     if (h) {
@@ -120,6 +129,14 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
       setDecoderName(h.decoderName);
       setControlEnabled(h.controlEnabled);
       h.onSizeChanged((w, hh) => setDeviceSize({ w, h: hh }));
+      unregClipboardRef.current?.();
+      unregClipboardRef.current = h.onClipboardChanged((clipText) => {
+        const recent = lastWrittenClipRef.current;
+        if (clipText === recent.text && Date.now() - recent.at < 2000) {
+          return;
+        }
+        setPhoneClipboard(clipText);
+      });
       setRunning(true);
     } catch (e: any) {
       const msg = e?.message || String(e);
@@ -276,6 +293,10 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
       void exitFullscreen();
       return;
     }
+    // 放行 Ctrl+V / Cmd+V 以便触发原生 onPaste 实现顺畅的中文/多行剪贴板粘贴
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+      return;
+    }
     const h = handleRef.current;
     if (!h) return;
     e.preventDefault();
@@ -293,15 +314,75 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
     }
   };
 
+  const pushClipboardToPhone = async (text: string, paste: boolean) => {
+    const h = handleRef.current;
+    if (!h || !controlEnabled || !text) return;
+    try {
+      lastWrittenClipRef.current = { text, at: Date.now() };
+      await h.setClipboard(text, paste);
+      message.success(paste ? '已写入剪贴板并粘贴到手机（支持中文）' : '已写入手机剪贴板');
+    } catch {
+      message.error('剪贴板写入失败，请确认设备控制通道已就绪');
+    }
+  };
+
+  const onCanvasPaste = async (e: React.ClipboardEvent) => {
+    if (!running || !controlEnabled) return;
+    const text = e.clipboardData?.getData('text/plain');
+    if (!text) return;
+    e.preventDefault();
+    await pushClipboardToPhone(text, true);
+  };
+
+  const resolveOutgoingText = async (): Promise<string | null> => {
+    if (quickText) return quickText;
+    try {
+      if (navigator.clipboard?.readText) {
+        const clip = await navigator.clipboard.readText();
+        if (clip) return clip;
+      }
+    } catch {
+      // ignore permission denial
+    }
+    message.warning('请先在输入框输入文本，或授予浏览器剪贴板读取权限');
+    return null;
+  };
+
   const handleSendQuickText = async () => {
     const h = handleRef.current;
-    if (!h || !quickText.trim()) return;
+    if (!h || !quickText) return;
+    // 默认通过 Scrcpy 剪贴板粘贴通道，原生 100% 兼容中文、Emoji 与长文本
+    await pushClipboardToPhone(quickText, true);
+    setQuickText('');
+  };
+
+  const handleWriteClipboardOnly = async () => {
+    const text = await resolveOutgoingText();
+    if (!text) return;
+    await pushClipboardToPhone(text, false);
+    if (quickText) setQuickText('');
+  };
+
+  const handleWriteAndPasteClipboard = async () => {
+    const text = await resolveOutgoingText();
+    if (!text) return;
+    await pushClipboardToPhone(text, true);
+    if (quickText) setQuickText('');
+  };
+
+  const handleReadPhoneClipboard = async () => {
+    setReadingClip(true);
     try {
-      await h.injectText(quickText);
-      setQuickText('');
-      message.success('已发送文本到设备');
-    } catch {
-      message.error('文本注入失败（部分字符需在手机端切换英文输入法或改用无障碍通道输入）');
+      const synced = handleRef.current?.getLastClipboard() || phoneClipboard;
+      const text = synced || (await readClipboardViaAdb(adb));
+      if (text) {
+        setPhoneClipboard(text);
+        await copyText(text, `已同步手机剪贴板到电脑（${text.length} 字）`);
+      } else {
+        message.info('暂未收到手机剪贴板内容，请先在手机上执行一次“复制”操作后自动同步');
+      }
+    } finally {
+      setReadingClip(false);
     }
   };
 
@@ -597,6 +678,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
             onMouseLeave={onMouseUp}
             onContextMenu={onContextMenu}
             onKeyDown={onKeyDown}
+            onPaste={onCanvasPaste}
             style={{
               display: running ? 'block' : 'none',
               width: fittedCanvasBox ? fittedCanvasBox.width : undefined,
@@ -624,7 +706,7 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
             textOverflow: 'ellipsis',
           }}
         >
-          左键点按/拖拽 = 触控滑动 · 右键 = 返回 · 点击画布支持键盘直接输入
+          左键点按/拖拽 = 触控滑动 · 右键 = 返回 · 聚焦画布 Ctrl+V 支持中文直接粘贴
         </div>
 
         {/* 全屏态顶部半透明可折叠悬浮控制条 */}
@@ -823,33 +905,112 @@ const ScrcpyView: React.FC<Props> = ({ adb, autoStart = false, deviceName }) => 
           </div>
         </div>
 
-        {/* 快捷文本注入 */}
+        {/* 快捷文本与剪贴板（支持中文粘贴） */}
         <div>
           <Typography.Text
             type="secondary"
             style={{ fontSize: 12, display: 'block', marginBottom: 6 }}
           >
-            快捷文本输入
+            剪贴板与中文快速输入
           </Typography.Text>
-          <Space.Compact style={{ width: '100%' }}>
+          <Space.Compact style={{ width: '100%', marginBottom: 6 }}>
             <Input
               size="small"
-              placeholder="输入文本并回车发送..."
+              placeholder="输入中文/文本，回车直接粘贴至手机..."
               value={quickText}
               onChange={(e) => setQuickText(e.target.value)}
-              onPressEnter={handleSendQuickText}
+              onPressEnter={() => void handleSendQuickText()}
               disabled={!running || !controlEnabled}
             />
             <Button
               size="small"
               type="primary"
               icon={<SendOutlined />}
-              disabled={!running || !controlEnabled}
-              onClick={handleSendQuickText}
+              disabled={!running || !controlEnabled || !quickText}
+              onClick={() => void handleSendQuickText()}
             >
-              发送
+              粘贴
             </Button>
           </Space.Compact>
+
+          <Space size={6} wrap style={{ width: '100%' }}>
+            <Tooltip title="读取并同步手机最新剪贴板文本至本机电脑">
+              <Button
+                size="small"
+                icon={<CopyOutlined />}
+                loading={readingClip}
+                disabled={!running}
+                onClick={() => void handleReadPhoneClipboard()}
+              >
+                读取/同步剪贴板
+              </Button>
+            </Tooltip>
+            <Tooltip title="将输入框内容（或电脑剪贴板）写入手机剪贴板">
+              <Button
+                size="small"
+                icon={<SnippetsOutlined />}
+                disabled={!running || !controlEnabled}
+                onClick={() => void handleWriteClipboardOnly()}
+              >
+                写入剪贴板
+              </Button>
+            </Tooltip>
+            <Tooltip title="写入手机剪贴板并立即粘贴到当前输入框（支持中文与 Emoji）">
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<SnippetsOutlined />}
+                disabled={!running || !controlEnabled}
+                onClick={() => void handleWriteAndPasteClipboard()}
+              >
+                写入并粘贴(支持中文)
+              </Button>
+            </Tooltip>
+          </Space>
+
+          {phoneClipboard && (
+            <div
+              style={{
+                marginTop: 6,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                background: '#f0fdf4',
+                border: '1px solid #bbf7d0',
+                borderRadius: 6,
+                padding: '4px 8px',
+                fontSize: 11.5,
+                minWidth: 0,
+              }}
+            >
+              <Tooltip title={phoneClipboard}>
+                <span
+                  className="pm-mono"
+                  style={{
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    minWidth: 0,
+                    flex: 1,
+                    color: '#0f172a',
+                  }}
+                >
+                  手机: {phoneClipboard}
+                </span>
+              </Tooltip>
+              <Button
+                size="small"
+                type="link"
+                style={{ padding: '0 4px', height: 18, fontSize: 11.5, flexShrink: 0 }}
+                icon={<CopyOutlined />}
+                onClick={() => void copyText(phoneClipboard, '已复制到电脑剪贴板')}
+              >
+                复制
+              </Button>
+            </div>
+          )}
         </div>
 
         {/* 宽屏下直接展开内联画质滑块，一屏直调无需二次弹窗 */}

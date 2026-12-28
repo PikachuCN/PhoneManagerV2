@@ -88,6 +88,9 @@ type Device struct {
 	CpuAbi           string `gorm:"size:64" json:"cpuAbi"`
 	AndroidVersion   string `gorm:"size:32" json:"androidVersion"`
 	SdkInt           int    `json:"sdkInt"`
+	OsName           string `gorm:"size:64;index" json:"osName"`
+	OsVersion        string `gorm:"size:64" json:"osVersion"`
+	OsBuild          string `gorm:"size:128" json:"osBuild"`
 	TotalRamMB       int64  `json:"totalRamMb"`
 	TotalStorageGB   int64  `json:"totalStorageGb"`
 	ScreenResolution string `gorm:"size:64" json:"screenResolution"`
@@ -136,6 +139,9 @@ type Device struct {
 	AdbdListening        bool   `json:"adbdListening"`
 	AdbdPort             int    `gorm:"default:5555" json:"adbdPort"`
 	AccessibilityEnabled bool   `json:"accessibilityEnabled"`
+	ImeEnabled           bool   `gorm:"default:false" json:"imeEnabled"`
+	ImeActive            bool   `gorm:"default:false" json:"imeActive"`
+	ImeAutoSwitch        bool   `gorm:"default:false" json:"imeAutoSwitch"`
 	VpnActive            *bool  `json:"vpnActive"`
 	AdbEnabled           *bool  `json:"adbEnabled"`
 	DevOptionsEnabled    *bool  `json:"devOptionsEnabled"`

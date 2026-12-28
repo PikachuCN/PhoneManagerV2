@@ -68,6 +68,10 @@ import type { SortOrder } from 'antd/es/table/interface';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { openDeviceQuickJump } from '@/components/Device/DeviceQuickJumpModal';
 import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
+import OsBadge, {
+  normalizeOsFamily,
+  OS_FAMILY_VALUE_ENUM,
+} from '@/components/Device/OsBadge';
 import WorkspaceModal, { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import ProxyBatchExportModal from '@/pages/Proxy/Endpoints/ProxyBatchExportModal';
@@ -108,6 +112,7 @@ import {
   serializeDeviceCustomFields,
 } from '@/utils/format';
 import {
+  BatchClipboardPushModal,
   BatchEditProfileModal,
   BatchEnterprisePolicyModal,
   BatchLifecycleModal,
@@ -134,6 +139,7 @@ const FORM_FILTER_KEYS = [
   'agentChannel',
   'agentVersion',
   'brand',
+  'osFamily',
   'tag',
   'securityRisk',
   'mcmsStatus',
@@ -301,6 +307,8 @@ const DeviceListPage: React.FC = () => {
   const [batchWallpaperOpen, setBatchWallpaperOpen] = useState(false);
   const [batchPolicyOpen, setBatchPolicyOpen] = useState(false);
   const [batchProxyTestOpen, setBatchProxyTestOpen] = useState(false);
+  const [batchClipboardOpen, setBatchClipboardOpen] = useState(false);
+  const [clipboardSingleDevice, setClipboardSingleDevice] = useState<API.Device | null>(null);
   const [batchLifecycleOpen, setBatchLifecycleOpen] = useState(false);
   const [batchLifecycleAction, setBatchLifecycleAction] = useState<
     'disable' | 'reactivate' | 'permanent_delete'
@@ -841,6 +849,17 @@ const DeviceListPage: React.FC = () => {
   const opsBatchMenu: MenuProps['items'] = useMemo(
     () => [
       {
+        key: 'clipboard_push',
+        label: '批量推送剪贴板文本',
+        icon: <CopyOutlined />,
+        disabled: !access.canAny('device:command', 'device:accessibility:control'),
+        onClick: () => {
+          setClipboardSingleDevice(null);
+          setBatchClipboardOpen(true);
+        },
+      },
+      { type: 'divider' },
+      {
         key: 'ring',
         label: '批量响铃找机',
         icon: <BellOutlined />,
@@ -903,7 +922,7 @@ const DeviceListPage: React.FC = () => {
         onClick: () => handleBatchCommand('reconnect', '重连管控隧道'),
       },
     ],
-    [selectedRowKeys],
+    [selectedRowKeys, access],
   );
 
   const lifecycleBatchMenu: MenuProps['items'] = useMemo(
@@ -1059,6 +1078,13 @@ const DeviceListPage: React.FC = () => {
       fieldProps: { placeholder: '例如 Xiaomi / OPPO / vivo / Samsung' },
     },
     {
+      title: '操作系统',
+      dataIndex: 'osFamily',
+      hideInTable: true,
+      valueType: 'select',
+      valueEnum: OS_FAMILY_VALUE_ENUM,
+    },
+    {
       title: '标签',
       dataIndex: 'tag',
       hideInTable: true,
@@ -1105,7 +1131,7 @@ const DeviceListPage: React.FC = () => {
     {
       title: '设备名称 / 标识',
       dataIndex: 'name',
-      width: 256,
+      width: 274,
       fixed: unpinTableFixed ? undefined : 'left',
       search: false,
       sorter: true,
@@ -1115,9 +1141,10 @@ const DeviceListPage: React.FC = () => {
         const modelText = r.marketName || `${r.brand || ''} ${r.model || ''}`.trim() || '-';
         const starred = isStarred(r.id);
         const tagList = parseTags(r.tags);
+        const rowOsFamily = normalizeOsFamily(r.osName);
 
         return (
-          <div style={{ minWidth: 0, maxWidth: 238 }}>
+          <div style={{ minWidth: 0, maxWidth: 256 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
               <Tooltip title={starred ? '取消星标常用' : '加入星标常用'}>
                 <button
@@ -1184,7 +1211,8 @@ const DeviceListPage: React.FC = () => {
                 marginTop: 2,
                 display: 'flex',
                 alignItems: 'center',
-                gap: 5,
+                flexWrap: 'wrap',
+                gap: 4,
                 minWidth: 0,
               }}
             >
@@ -1195,10 +1223,21 @@ const DeviceListPage: React.FC = () => {
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
                   minWidth: 0,
+                  maxWidth: 132,
                 }}
               >
                 {modelText}
               </span>
+              <OsBadge
+                size="xs"
+                osName={r.osName}
+                osVersion={r.osVersion}
+                osBuild={r.osBuild}
+                androidVersion={r.androidVersion}
+                sdkInt={r.sdkInt}
+                active={activeFilters.osFamily === rowOsFamily}
+                onClickFilter={(family) => applyFilterPatch({ osFamily: family })}
+              />
               {(r.mcmsAssetCode || r.assetCode) && (
                 <Tag color="geekblue" style={{ marginInlineEnd: 0, fontSize: 11, flexShrink: 0 }}>
                   {r.mcmsAssetCode || r.assetCode}
@@ -1677,12 +1716,13 @@ const DeviceListPage: React.FC = () => {
     {
       title: '远程通道',
       dataIndex: 'remoteChannel',
-      width: 114,
+      width: 132,
       valueType: 'select',
       valueEnum: {
         any: { text: '任一远控就绪' },
         accessibility: { text: '无障碍已开' },
         adb: { text: 'WebADB 监听中' },
+        ime: { text: '防风控输入法就绪' },
         none: { text: '远控未就绪' },
       },
       render: (_, r) => (
@@ -1694,6 +1734,24 @@ const DeviceListPage: React.FC = () => {
             <Tag color="green" style={{ marginInlineEnd: 0 }}>
               无障碍
             </Tag>
+          )}
+          {(r.imeActive || r.imeAutoSwitch || r.imeEnabled) && (
+            <Tooltip
+              title={
+                r.imeActive
+                  ? '防风控远控输入法当前已激活'
+                  : r.imeAutoSwitch
+                  ? '已授权 WRITE_SECURE_SETTINGS，远控时自动无感切换防风控输入法'
+                  : '防风控远控输入法已在系统启用'
+              }
+            >
+              <Tag
+                color={r.imeActive ? 'cyan' : r.imeAutoSwitch ? 'geekblue' : 'blue'}
+                style={{ marginInlineEnd: 0 }}
+              >
+                输入法
+              </Tag>
+            </Tooltip>
           )}
         </Space>
       ),
@@ -1720,6 +1778,7 @@ const DeviceListPage: React.FC = () => {
       fixed: unpinTableFixed ? undefined : 'right',
       render: (_, r) => {
         const canCmd = access.can('device:command');
+        const canClipboard = access.canAny('device:command', 'device:accessibility:control');
         const canSnap = access.can('device:list');
         const rowMenuItems: MenuProps['items'] = [
           {
@@ -1757,6 +1816,16 @@ const DeviceListPage: React.FC = () => {
             type: 'group',
             label: '单机快捷指令',
             children: [
+              {
+                key: 'cmd-clipboard',
+                label: '推送剪贴板文本',
+                icon: <CopyOutlined />,
+                disabled: !canClipboard || !r.isOnline,
+                onClick: () => {
+                  setClipboardSingleDevice(r);
+                  setBatchClipboardOpen(true);
+                },
+              },
               {
                 key: 'cmd-ring',
                 label: '响铃找机',
@@ -2074,7 +2143,9 @@ const DeviceListPage: React.FC = () => {
               </Dropdown>
             )}
 
-            {(access.can('device:command') || access.canEditDevice) && (
+            {(access.can('device:command') ||
+              access.can('device:accessibility:control') ||
+              access.canEditDevice) && (
               <Dropdown menu={{ items: opsBatchMenu }} trigger={['click']}>
                 <Button size="small" icon={<ThunderboltOutlined />}>
                   远程运维指令 <DownOutlined />
@@ -2528,6 +2599,16 @@ const DeviceListPage: React.FC = () => {
           openProxyExportForDevices(passedIds);
         }}
         onTested={() => actionRef.current?.reload()}
+      />
+
+      <BatchClipboardPushModal
+        open={batchClipboardOpen}
+        deviceIds={selectedRowKeys}
+        singleDevice={clipboardSingleDevice}
+        onClose={() => {
+          setBatchClipboardOpen(false);
+          setClipboardSingleDevice(null);
+        }}
       />
 
       <BatchLifecycleModal

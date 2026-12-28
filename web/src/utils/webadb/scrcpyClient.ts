@@ -17,6 +17,8 @@ import {
   WebCodecsVideoDecoder,
   WebGLVideoFrameRenderer,
 } from '@yume-chan/scrcpy-decoder-webcodecs';
+import { WritableStream } from '@yume-chan/stream-extra';
+import { execAdbShell } from './deviceInfoCollector';
 import { pushScrcpyServer, SCRCPY_DEVICE_PATH } from './scrcpyServerLoader';
 
 export interface ScrcpyStartOptions {
@@ -33,6 +35,9 @@ export interface ScrcpyClientHandle {
   injectTouch(action: number, x: number, y: number): Promise<void>;
   injectKey(keyCode: number, action?: number): Promise<void>;
   injectText(text: string): Promise<void>;
+  setClipboard(text: string, paste?: boolean): Promise<void>;
+  onClipboardChanged(cb: (text: string) => void): () => void;
+  getLastClipboard(): string;
   back(): Promise<void>;
   home(): Promise<void>;
   appSwitch(): Promise<void>;
@@ -77,7 +82,7 @@ async function launchScrcpyClientWithFallback(
       maxSize: options.maxSize ?? 1080,
       videoBitRate: options.videoBitRate ?? 4_000_000,
       maxFps: options.maxFps ?? 60,
-      clipboardAutosync: false,
+      clipboardAutosync: control,
     });
 
   // 1. 优先使用默认反向隧道 + 完整触控通道
@@ -179,6 +184,27 @@ export async function startScrcpy(
     sizeListeners.forEach((cb) => cb(w, h));
   });
 
+  let lastClipboard = '';
+  let clipboardListeners: ((text: string) => void)[] = [];
+  if (client.clipboard) {
+    client.clipboard
+      .pipeTo(
+        new WritableStream<string>({
+          write(text) {
+            lastClipboard = text;
+            clipboardListeners.forEach((cb) => {
+              try {
+                cb(text);
+              } catch {
+                // ignore listener error
+              }
+            });
+          },
+        }),
+      )
+      .catch(() => {});
+  }
+
   const controller = client.controller;
   const ensureController = () => {
     if (!controller) throw new Error('控制通道未启用');
@@ -243,6 +269,26 @@ export async function startScrcpy(
       await ensureController().injectText(text);
     },
 
+    async setClipboard(text: string, paste = false) {
+      await ensureController().setClipboard({
+        sequence: BigInt(0),
+        paste,
+        content: text,
+      });
+      lastClipboard = text;
+    },
+
+    onClipboardChanged(cb: (text: string) => void) {
+      clipboardListeners.push(cb);
+      return () => {
+        clipboardListeners = clipboardListeners.filter((x) => x !== cb);
+      };
+    },
+
+    getLastClipboard() {
+      return lastClipboard;
+    },
+
     async back() {
       await handle.injectKey(AndroidKeyCode.AndroidBack);
     },
@@ -264,6 +310,7 @@ export async function startScrcpy(
 
     async close() {
       unregSize();
+      clipboardListeners = [];
       try {
         decoder.dispose();
       } catch {}
@@ -285,6 +332,15 @@ export async function startScrcpy(
   };
 
   return handle;
+}
+
+export async function readClipboardViaAdb(adb: Adb): Promise<string> {
+  // 部分 Android 版本支持 cmd clipboard get
+  const raw = (await execAdbShell(adb, 'cmd clipboard get')).trim();
+  if (raw && !/unknown|error|exception|usage:|not found|inaccessible/i.test(raw)) {
+    return raw;
+  }
+  return '';
 }
 
 export const MotionAction = AndroidMotionEventAction;

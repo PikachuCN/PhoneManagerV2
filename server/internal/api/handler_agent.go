@@ -90,6 +90,12 @@ func (s *Server) handleAgentEnroll(c *gin.Context) {
 		CpuAbi           string `json:"cpuAbi"`
 		AndroidVersion   string `json:"androidVersion"`
 		SdkInt           int    `json:"sdkInt"`
+		OsName           string `json:"osName"`
+		OsVersion        string `json:"osVersion"`
+		OsBuild          string `json:"osBuild"`
+		ImeEnabled       *bool  `json:"imeEnabled"`
+		ImeActive        *bool  `json:"imeActive"`
+		ImeAutoSwitch    *bool  `json:"imeAutoSwitch"`
 		TotalRamMB       int64  `json:"totalRamMb"`
 		TotalStorageGB   int64  `json:"totalStorageGb"`
 		ScreenResolution string `json:"screenResolution"`
@@ -199,6 +205,12 @@ func (s *Server) handleAgentEnroll(c *gin.Context) {
 			CpuAbi:           req.CpuAbi,
 			AndroidVersion:   req.AndroidVersion,
 			SdkInt:           req.SdkInt,
+			OsName:           strings.TrimSpace(req.OsName),
+			OsVersion:        strings.TrimSpace(req.OsVersion),
+			OsBuild:          strings.TrimSpace(req.OsBuild),
+			ImeEnabled:       req.ImeEnabled != nil && *req.ImeEnabled,
+			ImeActive:        req.ImeActive != nil && *req.ImeActive,
+			ImeAutoSwitch:    req.ImeAutoSwitch != nil && *req.ImeAutoSwitch,
 			TotalRamMB:       req.TotalRamMB,
 			TotalStorageGB:   req.TotalStorageGB,
 			ScreenResolution: req.ScreenResolution,
@@ -253,6 +265,24 @@ func (s *Server) handleAgentEnroll(c *gin.Context) {
 		}
 		if req.SdkInt > 0 {
 			updates["sdk_int"] = req.SdkInt
+		}
+		if v := strings.TrimSpace(req.OsName); v != "" {
+			updates["os_name"] = v
+		}
+		if v := strings.TrimSpace(req.OsVersion); v != "" {
+			updates["os_version"] = v
+		}
+		if v := strings.TrimSpace(req.OsBuild); v != "" {
+			updates["os_build"] = v
+		}
+		if req.ImeEnabled != nil {
+			updates["ime_enabled"] = *req.ImeEnabled
+		}
+		if req.ImeActive != nil {
+			updates["ime_active"] = *req.ImeActive
+		}
+		if req.ImeAutoSwitch != nil {
+			updates["ime_auto_switch"] = *req.ImeAutoSwitch
 		}
 		if req.TotalRamMB > 0 {
 			updates["total_ram_mb"] = req.TotalRamMB
