@@ -42,9 +42,10 @@ type Server struct {
 	accHub    *remote.AccessibilityHub
 	otaSvc    *ota.Service
 	mcmsSvc   *mcms.SyncService
-	cfgCache  *worker.RemoteConfigCache
-	hbProc    *worker.HeartbeatProcessor
-	alertEval *worker.AlertEvaluator
+	cfgCache      *worker.RemoteConfigCache
+	quotaGuard    *worker.TrafficQuotaGuard
+	hbProc        *worker.HeartbeatProcessor
+	alertEval     *worker.AlertEvaluator
 	geo           *netiputil.GeoResolver
 	snapshots     *remote.SnapshotStore
 	phoneProbes   *netdiag.PhoneProbeStore
@@ -66,6 +67,7 @@ type Dependencies struct {
 	OtaSvc        *ota.Service
 	McmsSvc       *mcms.SyncService
 	CfgCache      *worker.RemoteConfigCache
+	QuotaGuard    *worker.TrafficQuotaGuard
 	HbProc        *worker.HeartbeatProcessor
 	AlertEval     *worker.AlertEvaluator
 	Geo           *netiputil.GeoResolver
@@ -87,14 +89,33 @@ func NewServer(deps Dependencies) *Server {
 	if snaps == nil {
 		snaps = remote.NewSnapshotStore(filepath.Join(dataDir, "snapshots"))
 	}
+	quotaGuard := deps.QuotaGuard
+	if quotaGuard == nil && deps.HbProc != nil {
+		quotaGuard = deps.HbProc.QuotaGuard()
+	}
+	if quotaGuard == nil && deps.Store != nil {
+		quotaGuard = worker.NewTrafficQuotaGuard(deps.Store.DB, deps.CfgCache)
+	}
 	if deps.AccHub != nil {
 		deps.AccHub.SetSnapshotStore(snaps)
 	}
 	if deps.HbProc != nil {
 		deps.HbProc.SetGeoResolver(geo)
+		if quotaGuard != nil {
+			deps.HbProc.SetQuotaGuard(quotaGuard)
+		}
+	}
+	if deps.AlertEval != nil && quotaGuard != nil {
+		deps.AlertEval.SetQuotaGuard(quotaGuard)
+	}
+	if deps.SocksSrv != nil && quotaGuard != nil {
+		deps.SocksSrv.SetQuotaChecker(quotaGuard)
 	}
 	if deps.PortMgr != nil {
 		deps.PortMgr.SetGeoResolver(geo)
+		if quotaGuard != nil {
+			deps.PortMgr.SetQuotaChecker(quotaGuard)
+		}
 	}
 
 	probes := deps.PhoneProbes
@@ -118,6 +139,7 @@ func NewServer(deps Dependencies) *Server {
 		otaSvc:        deps.OtaSvc,
 		mcmsSvc:       deps.McmsSvc,
 		cfgCache:      deps.CfgCache,
+		quotaGuard:    quotaGuard,
 		hbProc:        deps.HbProc,
 		alertEval:     deps.AlertEval,
 		geo:           geo,
@@ -221,6 +243,7 @@ func (s *Server) Router() *gin.Engine {
 
 			devs.GET("/:id", s.RequirePerm("device:list"), s.handleGetDevice)
 			devs.PUT("/:id", s.RequirePerm("device:edit"), s.handleUpdateDevice)
+			devs.POST("/:id/quota-bypass", s.RequirePerm("device:edit"), s.handleDeviceQuotaBypass)
 			devs.DELETE("/:id", s.RequirePerm("device:delete"), s.handleDeleteDevice)
 			devs.POST("/:id/reactivate", s.RequirePerm("device:delete"), s.handleReactivateDevice)
 			devs.POST("/:id/reset-secret", s.RequirePerm("device:delete"), s.handleResetDeviceSecret)

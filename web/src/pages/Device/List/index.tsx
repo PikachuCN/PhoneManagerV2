@@ -9,10 +9,16 @@ import {
   EyeOutlined,
   GlobalOutlined,
   MergeCellsOutlined,
+  MinusCircleOutlined,
+  PlusOutlined,
   SafetyCertificateOutlined,
+  StopOutlined,
   SwapOutlined,
   ThunderboltOutlined,
+  UnlockOutlined,
   UsbOutlined,
+  UserOutlined,
+  WechatOutlined,
 } from '@ant-design/icons';
 import {
   PageContainer,
@@ -28,10 +34,13 @@ import {
   Alert,
   Badge,
   Button,
+  Col,
   Dropdown,
+  Form,
   Input,
   Modal,
   Radio,
+  Row,
   Select,
   Space,
   Tag,
@@ -39,7 +48,7 @@ import {
   Typography,
   message,
 } from 'antd';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useDeviceWorkspace } from '@/components/Device/DeviceWorkspaceModals';
 import WorkspaceModal, { WorkspaceModalForm } from '@/components/Layout/WorkspaceModal';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
@@ -51,11 +60,20 @@ import {
   mergeDeviceFrom,
   reactivateDevice,
   sendBatchDeviceCommand,
+  setDeviceQuotaBypass,
   updateDevice,
 } from '@/services/device';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import { assignProxyPorts, getProxyOverview, testDeviceProxy } from '@/services/proxy';
-import { copyText, formatRelativeTime, MCMS_STATUS_MAP } from '@/utils/format';
+import {
+  copyText,
+  formatBytes,
+  formatRelativeTime,
+  formatSizeMB,
+  MCMS_STATUS_MAP,
+  parseDeviceCustomFields,
+  serializeDeviceCustomFields,
+} from '@/utils/format';
 
 const DeviceListPage: React.FC = () => {
   const access = useAccess();
@@ -84,6 +102,33 @@ const DeviceListPage: React.FC = () => {
     typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1',
   );
   const [testingProxyId, setTestingProxyId] = useState<number | null>(null);
+  const [quotaBypassingId, setQuotaBypassingId] = useState<number | null>(null);
+
+  const handleQuotaBypass = async (record: API.Device, mode: API.DeviceQuotaBypassMode) => {
+    setQuotaBypassingId(record.id);
+    try {
+      await setDeviceQuotaBypass(record.id, mode);
+      const labelMap: Record<API.DeviceQuotaBypassMode, string> = {
+        today: '已解除今日流量限流（当日内豁免熔断）',
+        month: '已解除本月流量限流（当月内豁免熔断）',
+        clear: '已恢复流量配额自动熔断保护',
+      };
+      message.success(`${record.name || `设备 #${record.id}`}：${labelMap[mode]}`);
+      actionRef.current?.reload();
+    } finally {
+      setQuotaBypassingId(null);
+    }
+  };
+
+  const editInitialValues = useMemo(() => {
+    if (!editingDevice) return undefined;
+    return {
+      ...editingDevice,
+      dailyQuotaMb: editingDevice.dailyQuotaMb ?? 0,
+      monthlyQuotaMb: editingDevice.monthlyQuotaMb ?? 0,
+      customFieldList: parseDeviceCustomFields(editingDevice.customFields),
+    };
+  }, [editingDevice]);
 
   const loadMeta = async () => {
     try {
@@ -196,7 +241,7 @@ const DeviceListPage: React.FC = () => {
       title: '关键词',
       dataIndex: 'keyword',
       hideInTable: true,
-      fieldProps: { placeholder: '名称 / UUID / IMEI / SN / 资产编号 / 保管人' },
+      fieldProps: { placeholder: '名称 / 手机编号 / 归属人 / 微信号 / UUID / IMEI / SN' },
     },
     {
       title: '设备名称 / 标识',
@@ -311,6 +356,225 @@ const DeviceListPage: React.FC = () => {
         ) : (
           <Tag style={{ marginInlineEnd: 0 }}>未分组</Tag>
         ),
+    },
+    {
+      title: '归属人 / 微信号',
+      dataIndex: 'ownerName',
+      width: 162,
+      search: false,
+      render: (_, r) => {
+        const effectiveOwner = r.ownerName?.trim() || r.mcmsCustodianName?.trim() || '';
+        const fromMcms = !r.ownerName?.trim() && Boolean(r.mcmsCustodianName?.trim());
+        const wechat = r.wechatAccount?.trim() || '';
+        const customList = parseDeviceCustomFields(r.customFields);
+
+        if (!effectiveOwner && !wechat && customList.length === 0) {
+          return <Typography.Text type="secondary">未登记</Typography.Text>;
+        }
+        return (
+          <div style={{ fontSize: 12, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+              <UserOutlined style={{ color: '#64748b', flexShrink: 0 }} />
+              <Tooltip
+                title={
+                  fromMcms
+                    ? `${effectiveOwner}（兼容显示 MCMS 保管人）`
+                    : effectiveOwner || '未填写归属人'
+                }
+              >
+                <span
+                  style={{
+                    fontWeight: effectiveOwner ? 500 : 400,
+                    color: effectiveOwner ? '#0f172a' : '#94a3b8',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {effectiveOwner || '-'}
+                </span>
+              </Tooltip>
+              {fromMcms && (
+                <Tag
+                  style={{
+                    marginInlineEnd: 0,
+                    fontSize: 10,
+                    lineHeight: '16px',
+                    padding: '0 4px',
+                    flexShrink: 0,
+                  }}
+                >
+                  MCMS
+                </Tag>
+              )}
+            </div>
+            {wechat && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  marginTop: 2,
+                  color: '#15803d',
+                  minWidth: 0,
+                }}
+              >
+                <WechatOutlined style={{ flexShrink: 0 }} />
+                <Tooltip title={`微信号/业务账号：${wechat}（点击复制）`}>
+                  <span
+                    className="pm-mono"
+                    style={{
+                      cursor: 'pointer',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    onClick={() => copyText(wechat, `已复制微信号 ${wechat}`)}
+                  >
+                    {wechat}
+                  </span>
+                </Tooltip>
+              </div>
+            )}
+            {customList.length > 0 && (
+              <Tooltip
+                title={
+                  <div>
+                    {customList.map((cf, idx) => (
+                      <div key={idx}>
+                        {cf.label}：{cf.value}
+                      </div>
+                    ))}
+                  </div>
+                }
+              >
+                <Tag
+                  style={{
+                    marginTop: 2,
+                    marginInlineEnd: 0,
+                    fontSize: 10,
+                    lineHeight: '16px',
+                  }}
+                >
+                  +{customList.length} 项自定义字段
+                </Tag>
+              </Tooltip>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      title: '今日 / 本月流量',
+      width: 196,
+      search: false,
+      render: (_, r) => {
+        const todayMetered = Math.max(r.todayCellularBytes || 0, r.todayProxyBytes || 0);
+        const todayMain = (r.todayAgentBytes || 0) > 0 ? r.todayAgentBytes || 0 : todayMetered;
+        const monthMetered = Math.max(r.monthCellularBytes || 0, r.monthProxyBytes || 0);
+        const monthMain = (r.monthAgentBytes || 0) > 0 ? r.monthAgentBytes || 0 : monthMetered;
+        const dailyLimit = r.effectiveDailyQuotaMb ?? r.dailyQuotaMb ?? 0;
+        const monthLimit = r.effectiveMonthlyQuotaMb ?? r.monthlyQuotaMb ?? 0;
+
+        const quotaMenuItems = [
+          {
+            key: 'bypass-today',
+            label: '解除今日限流',
+            icon: <UnlockOutlined />,
+            disabled: !access.canEditDevice,
+            onClick: () => handleQuotaBypass(r, 'today'),
+          },
+          {
+            key: 'bypass-month',
+            label: '解除本月限流',
+            icon: <UnlockOutlined />,
+            disabled: !access.canEditDevice,
+            onClick: () => handleQuotaBypass(r, 'month'),
+          },
+          {
+            key: 'bypass-clear',
+            label: '恢复限流',
+            icon: <StopOutlined />,
+            disabled: !access.canEditDevice,
+            onClick: () => handleQuotaBypass(r, 'clear'),
+          },
+        ];
+
+        return (
+          <div style={{ fontSize: 12, minWidth: 0 }}>
+            <Tooltip
+              title={
+                <div style={{ fontSize: 12 }}>
+                  <div>
+                    <b>今日</b>：Agent 总 {formatBytes(r.todayAgentBytes ?? 0)} / 4G 代理{' '}
+                    {formatBytes(r.todayProxyBytes ?? 0)} / 蜂窝{' '}
+                    {formatBytes(r.todayCellularBytes ?? 0)}
+                    {dailyLimit > 0 ? `（限额 ${formatSizeMB(dailyLimit)}）` : '（不限额）'}
+                  </div>
+                  <div style={{ marginTop: 4 }}>
+                    <b>本月</b>：Agent 总 {formatBytes(r.monthAgentBytes ?? 0)} / 4G 代理{' '}
+                    {formatBytes(r.monthProxyBytes ?? 0)} / 蜂窝{' '}
+                    {formatBytes(r.monthCellularBytes ?? 0)}
+                    {monthLimit > 0 ? `（限额 ${formatSizeMB(monthLimit)}）` : '（不限额）'}
+                  </div>
+                  {r.quotaBypassPeriod && (
+                    <div style={{ marginTop: 4, color: '#fde68a' }}>
+                      当前临时解封周期：{r.quotaBypassPeriod}
+                    </div>
+                  )}
+                  {r.quotaReason && (
+                    <div style={{ marginTop: 4, color: '#fca5a5' }}>熔断原因：{r.quotaReason}</div>
+                  )}
+                </div>
+              }
+            >
+              <div>
+                <div>
+                  <span style={{ color: '#64748b' }}>今日 </span>
+                  <b className="pm-mono">{formatBytes(todayMain)}</b>
+                  {dailyLimit > 0 && (
+                    <span style={{ color: '#94a3b8' }}> / {formatSizeMB(dailyLimit)}</span>
+                  )}
+                </div>
+                <div style={{ color: '#475569' }}>
+                  <span style={{ color: '#64748b' }}>本月 </span>
+                  <span className="pm-mono">{formatBytes(monthMain)}</span>
+                  {monthLimit > 0 && (
+                    <span style={{ color: '#94a3b8' }}> / {formatSizeMB(monthLimit)}</span>
+                  )}
+                </div>
+              </div>
+            </Tooltip>
+            {(r.quotaExceeded || r.quotaBypassPeriod) && (
+              <Space size={4} wrap style={{ marginTop: 3 }}>
+                {r.quotaExceeded ? (
+                  <Tooltip title={r.quotaReason || '已达日/月流量上限，4G 代理已自动暂停保护'}>
+                    <Tag color="error" icon={<StopOutlined />} style={{ marginInlineEnd: 0 }}>
+                      超额熔断
+                    </Tag>
+                  </Tooltip>
+                ) : (
+                  <Tag color="gold" icon={<UnlockOutlined />} style={{ marginInlineEnd: 0 }}>
+                    已解封({r.quotaBypassPeriod})
+                  </Tag>
+                )}
+                {access.canEditDevice && (
+                  <Dropdown menu={{ items: quotaMenuItems }} trigger={['click']}>
+                    <Button
+                      type="link"
+                      size="small"
+                      loading={quotaBypassingId === r.id}
+                      style={{ padding: 0, height: 20, fontSize: 12 }}
+                    >
+                      解封/恢复
+                    </Button>
+                  </Dropdown>
+                )}
+              </Space>
+            )}
+          </div>
+        );
+      },
     },
     {
       title: '网络与 4G 代理',
@@ -511,6 +775,33 @@ const DeviceListPage: React.FC = () => {
                   disabled: !access.canEditDevice,
                   onClick: () => openEditModal(r),
                 },
+                {
+                  type: 'divider' as const,
+                },
+                {
+                  key: 'quota-bypass-today',
+                  label: '解除今日限流',
+                  icon: <UnlockOutlined />,
+                  disabled: !access.canEditDevice,
+                  onClick: () => handleQuotaBypass(r, 'today'),
+                },
+                {
+                  key: 'quota-bypass-month',
+                  label: '解除本月限流',
+                  icon: <UnlockOutlined />,
+                  disabled: !access.canEditDevice,
+                  onClick: () => handleQuotaBypass(r, 'month'),
+                },
+                {
+                  key: 'quota-bypass-clear',
+                  label: '恢复限流',
+                  icon: <StopOutlined />,
+                  disabled: !access.canEditDevice,
+                  onClick: () => handleQuotaBypass(r, 'clear'),
+                },
+                {
+                  type: 'divider' as const,
+                },
                 ...(r.status < 0
                   ? [
                       {
@@ -574,7 +865,7 @@ const DeviceListPage: React.FC = () => {
         actionRef={actionRef}
         rowKey="id"
         size="middle"
-        scroll={{ x: 1340 }}
+        scroll={{ x: 1680 }}
         search={{ defaultCollapsed: true, labelWidth: 'auto' }}
         rowSelection={{
           selectedRowKeys,
@@ -656,17 +947,30 @@ const DeviceListPage: React.FC = () => {
       <WorkspaceModalForm
         title={`编辑设备信息${editingDevice ? ` (#${editingDevice.id})` : ''}`}
         open={editOpen}
-        onOpenChange={setEditOpen}
-        initialValues={editingDevice || undefined}
+        onOpenChange={(nextOpen) => {
+          setEditOpen(nextOpen);
+          if (!nextOpen) {
+            setEditingDevice(null);
+          }
+        }}
+        initialValues={editInitialValues}
+        modalProps={{ destroyOnClose: true }}
         grid
         rowProps={{ gutter: 16 }}
-        defaultWidth="min(760px, 94vw)"
+        defaultWidth="min(820px, 94vw)"
         allowFullscreen
         onFinish={async (values) => {
           if (!editingDevice) return false;
-          await updateDevice(editingDevice.id, values);
-          message.success('设备信息已保存');
+          const { customFieldList, ...rest } = values;
+          await updateDevice(editingDevice.id, {
+            ...rest,
+            dailyQuotaMb: Number(rest.dailyQuotaMb ?? 0),
+            monthlyQuotaMb: Number(rest.monthlyQuotaMb ?? 0),
+            customFields: serializeDeviceCustomFields(customFieldList),
+          });
+          message.success('设备信息已保存，将在下一次心跳热同步至手机');
           setEditOpen(false);
+          setEditingDevice(null);
           actionRef.current?.reload();
           return true;
         }}
@@ -674,21 +978,54 @@ const DeviceListPage: React.FC = () => {
         <ProFormText
           name="name"
           label="设备名称"
-          colProps={{ xs: 24, sm: 12, md: 12 }}
+          colProps={{ xs: 24, sm: 12 }}
           rules={[{ required: true }]}
         />
         <ProFormSelect
           name="groupId"
           label="所属分组"
-          colProps={{ xs: 24, sm: 12, md: 12 }}
+          colProps={{ xs: 24, sm: 12 }}
           options={groups.map((g) => ({ label: g.name, value: g.id }))}
         />
-        <ProFormText name="assetCode" label="资产编号" colProps={{ xs: 24, sm: 12, md: 12 }} />
-        <ProFormText name="phoneNumber" label="手机号码" colProps={{ xs: 24, sm: 12, md: 12 }} />
+        <ProFormText
+          name="assetCode"
+          label="手机编号"
+          placeholder="例如 SJ-2026-001"
+          colProps={{ xs: 24, sm: 12 }}
+        />
+        <ProFormText name="phoneNumber" label="手机号码" colProps={{ xs: 24, sm: 12 }} />
+        <ProFormText
+          name="ownerName"
+          label="归属人"
+          placeholder="为空时兼容显示 MCMS 保管人"
+          colProps={{ xs: 24, sm: 12 }}
+        />
+        <ProFormText
+          name="wechatAccount"
+          label="微信号 / 业务账号"
+          placeholder="主微信号或主业务账号"
+          colProps={{ xs: 24, sm: 12 }}
+        />
+        <ProFormDigit
+          name="dailyQuotaMb"
+          label="日流量上限 (MB)"
+          tooltip="单机覆盖日流量上限，0 表示跟随全局/分组远程配置默认日限额"
+          colProps={{ xs: 24, sm: 12 }}
+          min={0}
+          fieldProps={{ precision: 0 }}
+        />
+        <ProFormDigit
+          name="monthlyQuotaMb"
+          label="月流量上限 (MB)"
+          tooltip="单机覆盖月流量上限，0 表示跟随全局/分组远程配置默认月限额"
+          colProps={{ xs: 24, sm: 12 }}
+          min={0}
+          fieldProps={{ precision: 0 }}
+        />
         <ProFormSelect
           name="agentChannel"
           label="OTA 升级通道"
-          colProps={{ xs: 24, sm: 12, md: 8 }}
+          colProps={{ xs: 24, sm: 12 }}
           options={[
             { label: 'stable (正式版)', value: 'stable' },
             { label: 'beta (灰度版)', value: 'beta' },
@@ -698,18 +1035,74 @@ const DeviceListPage: React.FC = () => {
         <ProFormDigit
           name="adbdPort"
           label="本机 ADB 端口"
-          colProps={{ xs: 24, sm: 12, md: 8 }}
+          colProps={{ xs: 24, sm: 12 }}
           min={1}
           max={65535}
-        />
-        <ProFormDigit
-          name="monthlyQuotaMb"
-          label="月流量告警阈值 (MB)"
-          colProps={{ xs: 24, sm: 12, md: 8 }}
-          min={0}
+          fieldProps={{ precision: 0 }}
         />
         <ProFormText name="tags" label="标签（逗号分隔）" colProps={{ xs: 24 }} />
         <ProFormTextArea name="remark" label="备注说明" colProps={{ xs: 24 }} />
+        <Col span={24}>
+          <Form.Item
+            label="自定义展示字段（标签 + 内容，最多 12 项）"
+            extra="将实时同步展示于手机端业务档案卡片（如抖音号、工位号、业务线），空项自动过滤"
+            style={{ marginBottom: 4 }}
+          >
+            <Form.List name="customFieldList">
+              {(fields, { add, remove }) => (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {fields.map(({ key, name, ...restField }) => (
+                    <Row key={key} gutter={8} align="top">
+                      <Col xs={24} sm={9}>
+                        <Form.Item
+                          {...restField}
+                          name={[name, 'label']}
+                          rules={[
+                            { required: true, whitespace: true, message: '请输入字段标签' },
+                          ]}
+                          style={{ marginBottom: 0 }}
+                        >
+                          <Input placeholder="标签（如 抖音号 / 工位号）" maxLength={32} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={20} sm={13}>
+                        <Form.Item
+                          {...restField}
+                          name={[name, 'value']}
+                          rules={[
+                            { required: true, whitespace: true, message: '请输入展示内容' },
+                          ]}
+                          style={{ marginBottom: 0 }}
+                        >
+                          <Input placeholder="展示内容（如 dy_01 / A区-12）" maxLength={128} />
+                        </Form.Item>
+                      </Col>
+                      <Col xs={4} sm={2} style={{ textAlign: 'right' }}>
+                        <Tooltip title="删除此项">
+                          <Button
+                            type="text"
+                            danger
+                            icon={<MinusCircleOutlined />}
+                            onClick={() => remove(name)}
+                          />
+                        </Tooltip>
+                      </Col>
+                    </Row>
+                  ))}
+                  <Button
+                    type="dashed"
+                    icon={<PlusOutlined />}
+                    disabled={fields.length >= 12}
+                    onClick={() => add({ label: '', value: '' })}
+                    block
+                  >
+                    添加自定义展示字段 ({fields.length}/12)
+                  </Button>
+                </div>
+              )}
+            </Form.List>
+          </Form.Item>
+        </Col>
       </WorkspaceModalForm>
 
       <Modal

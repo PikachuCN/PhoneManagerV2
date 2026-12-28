@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.provider.Settings
 import com.mcms.phonemanager.agent.BuildConfig
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -46,6 +47,36 @@ object AgentConfig {
     internal const val K_PUBLIC_IP_AT = "cached_public_ip_at"
     internal const val K_PUBLIC_IP_SRC = "cached_public_ip_src"
     internal const val K_SILENT_KEEPALIVE = "silent_keepalive_enabled"
+    internal const val K_DEVICE_PROFILE_JSON = "device_profile_json"
+
+    const val MAX_CUSTOM_FIELDS = 12
+
+    data class CustomField(
+        val label: String,
+        val value: String
+    )
+
+    data class DeviceProfile(
+        val deviceName: String = "",
+        val marketName: String = "",
+        val assetCode: String = "",
+        val groupName: String = "",
+        val ownerName: String = "",
+        val wechatAccount: String = "",
+        val phoneNumber: String = "",
+        val remark: String = "",
+        val proxyPort: Int = 0,
+        val proxyPortEnabled: Boolean = false,
+        val publicIpLocation: String = "",
+        val publicIpIsp: String = "",
+        val customFields: List<CustomField> = emptyList()
+    )
+
+    data class SyncBundleResult(
+        val profileChanged: Boolean,
+        val remoteConfigChanged: Boolean,
+        val quotaSynced: Boolean
+    )
 
     /** Lightweight KV interface so unit tests can exercise real [AgentConfig] logic in pure JVM. */
     internal interface KeyValueStore {
@@ -95,6 +126,9 @@ object AgentConfig {
         return if (appCtx.isDeviceProtectedStorage) appCtx
         else appCtx.createDeviceProtectedStorageContext()
     }
+
+    internal fun openPrefStore(context: Context, prefName: String): KeyValueStore =
+        SharedPrefsStore(deviceContext(context).getSharedPreferences(prefName, Context.MODE_PRIVATE))
 
     private fun coreStore(context: Context?): KeyValueStore {
         testCoreStore?.let { return it }
@@ -329,6 +363,240 @@ object AgentConfig {
             val clean = groupName.trim()
             if (clean.isEmpty()) store.remove(K_GROUP_NAME) else store.putString(K_GROUP_NAME, clean)
         }
+        val existingProfileRaw = store.getString(K_DEVICE_PROFILE_JSON, null)
+        if (!existingProfileRaw.isNullOrBlank()) {
+            val cur = getDeviceProfile(context)
+            val updated = cur.copy(
+                deviceName = if (!deviceName.isNullOrBlank()) deviceName.trim() else cur.deviceName,
+                assetCode = if (assetCode != null) assetCode.trim() else cur.assetCode,
+                groupName = if (groupName != null) groupName.trim() else cur.groupName
+            )
+            store.putString(K_DEVICE_PROFILE_JSON, serializeDeviceProfile(updated).toString())
+        }
+    }
+
+    /** Persists the full server-managed business profile in Device Protected Storage. */
+    fun saveDeviceProfile(context: Context?, profile: DeviceProfile) {
+        val store = coreStore(context)
+        val cleanFields = profile.customFields
+            .map { CustomField(it.label.trim(), it.value.trim()) }
+            .filter { it.label.isNotEmpty() && it.value.isNotEmpty() }
+            .take(MAX_CUSTOM_FIELDS)
+        val normalized = profile.copy(
+            deviceName = profile.deviceName.trim(),
+            marketName = profile.marketName.trim(),
+            assetCode = profile.assetCode.trim(),
+            groupName = profile.groupName.trim(),
+            ownerName = profile.ownerName.trim(),
+            wechatAccount = profile.wechatAccount.trim(),
+            phoneNumber = profile.phoneNumber.trim(),
+            remark = profile.remark.trim(),
+            proxyPort = profile.proxyPort.coerceAtLeast(0),
+            publicIpLocation = profile.publicIpLocation.trim(),
+            publicIpIsp = profile.publicIpIsp.trim(),
+            customFields = cleanFields
+        )
+        store.putString(K_DEVICE_PROFILE_JSON, serializeDeviceProfile(normalized).toString())
+
+        if (normalized.deviceName.isNotEmpty()) {
+            store.putString(K_DEVICE_NAME, normalized.deviceName)
+        }
+        if (normalized.assetCode.isEmpty()) {
+            store.remove(K_ASSET_CODE)
+        } else {
+            store.putString(K_ASSET_CODE, normalized.assetCode)
+        }
+        if (normalized.groupName.isEmpty()) {
+            store.remove(K_GROUP_NAME)
+        } else {
+            store.putString(K_GROUP_NAME, normalized.groupName)
+        }
+    }
+
+    /** Loads the persisted [DeviceProfile], falling back to legacy name/asset/group keys if absent. */
+    fun getDeviceProfile(context: Context?): DeviceProfile {
+        val store = coreStore(context)
+        val raw = store.getString(K_DEVICE_PROFILE_JSON, null)
+        val fallbackName = store.getString(K_DEVICE_NAME, "") ?: ""
+        val fallbackAsset = store.getString(K_ASSET_CODE, "") ?: ""
+        val fallbackGroup = store.getString(K_GROUP_NAME, "") ?: ""
+        if (raw.isNullOrBlank()) {
+            return DeviceProfile(
+                deviceName = fallbackName,
+                assetCode = fallbackAsset,
+                groupName = fallbackGroup
+            )
+        }
+        return try {
+            parseDeviceProfile(
+                json = JSONObject(raw),
+                fallbackDeviceName = fallbackName,
+                fallbackAssetCode = fallbackAsset,
+                fallbackGroupName = fallbackGroup
+            )
+        } catch (_: Exception) {
+            DeviceProfile(
+                deviceName = fallbackName,
+                assetCode = fallbackAsset,
+                groupName = fallbackGroup
+            )
+        }
+    }
+
+    fun parseDeviceProfile(
+        json: JSONObject,
+        fallbackDeviceName: String = "",
+        fallbackAssetCode: String = "",
+        fallbackGroupName: String = ""
+    ): DeviceProfile {
+        val deviceName = json.optString("deviceName", "")
+            .ifBlank { json.optString("name", "") }
+            .trim()
+            .ifBlank { fallbackDeviceName.trim() }
+        val assetCode = when {
+            json.has("assetCode") -> json.optString("assetCode", "").trim()
+                .ifBlank { json.optString("mcmsAssetCode", "").trim() }
+            json.has("mcmsAssetCode") -> json.optString("mcmsAssetCode", "").trim()
+            else -> fallbackAssetCode.trim()
+        }
+        val groupName = if (json.has("groupName")) {
+            json.optString("groupName", "").trim()
+        } else {
+            fallbackGroupName.trim()
+        }
+        val ownerName = json.optString("ownerName", "")
+            .ifBlank { json.optString("mcmsCustodianName", "") }
+            .trim()
+        val customFields = parseCustomFields(json.opt("customFields"))
+        return DeviceProfile(
+            deviceName = deviceName,
+            marketName = json.optString("marketName", "").trim(),
+            assetCode = assetCode,
+            groupName = groupName,
+            ownerName = ownerName,
+            wechatAccount = json.optString("wechatAccount", "").trim(),
+            phoneNumber = json.optString("phoneNumber", "").trim(),
+            remark = json.optString("remark", "").trim(),
+            proxyPort = json.optInt("proxyPort", 0).coerceAtLeast(0),
+            proxyPortEnabled = json.optBoolean("proxyPortEnabled", false),
+            publicIpLocation = json.optString("publicIpLocation", "").trim(),
+            publicIpIsp = json.optString("publicIpIsp", "").trim(),
+            customFields = customFields
+        )
+    }
+
+    private fun parseCustomFields(raw: Any?): List<CustomField> {
+        val arr: JSONArray = when (raw) {
+            is JSONArray -> raw
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.isEmpty() || trimmed == "null") return emptyList()
+                try {
+                    JSONArray(trimmed)
+                } catch (_: Exception) {
+                    return emptyList()
+                }
+            }
+            else -> return emptyList()
+        }
+        val out = ArrayList<CustomField>(minOf(arr.length(), MAX_CUSTOM_FIELDS))
+        for (i in 0 until arr.length()) {
+            if (out.size >= MAX_CUSTOM_FIELDS) break
+            val item = arr.optJSONObject(i) ?: continue
+            val label = item.optString("label", "").trim()
+            val value = item.optString("value", "").trim()
+            if (label.isNotEmpty() && value.isNotEmpty()) {
+                out.add(CustomField(label = label, value = value))
+            }
+        }
+        return out
+    }
+
+    private fun serializeDeviceProfile(profile: DeviceProfile): JSONObject {
+        val cfArr = JSONArray()
+        for (cf in profile.customFields) {
+            cfArr.put(
+                JSONObject()
+                    .put("label", cf.label)
+                    .put("value", cf.value)
+            )
+        }
+        return JSONObject().apply {
+            put("deviceName", profile.deviceName)
+            put("marketName", profile.marketName)
+            put("assetCode", profile.assetCode)
+            put("groupName", profile.groupName)
+            put("ownerName", profile.ownerName)
+            put("wechatAccount", profile.wechatAccount)
+            put("phoneNumber", profile.phoneNumber)
+            put("remark", profile.remark)
+            put("proxyPort", profile.proxyPort)
+            put("proxyPortEnabled", profile.proxyPortEnabled)
+            put("publicIpLocation", profile.publicIpLocation)
+            put("publicIpIsp", profile.publicIpIsp)
+            put("customFields", cfArr)
+        }
+    }
+
+    /**
+     * Parses and persists `deviceProfile`, `trafficQuota`, and `remoteConfig` returned by both
+     * `POST /api/v1/agent/enroll` (`data`) and `CONTROL_RPC heartbeat_ack` (`payload`).
+     */
+    fun applyServerSyncBundle(context: Context?, payload: JSONObject): SyncBundleResult {
+        val prevProfile = getDeviceProfile(context)
+        val profileObj = payload.optJSONObject("deviceProfile")
+        if (profileObj != null) {
+            val profileDeviceId = profileObj.optLong("deviceId", 0L)
+            if (profileDeviceId > 0L) {
+                coreStore(context).putLong(K_DEVICE_ID, profileDeviceId)
+            }
+            val parsed = parseDeviceProfile(
+                json = profileObj,
+                fallbackDeviceName = payload.optString("deviceName", "").ifBlank { payload.optString("name", "") },
+                fallbackAssetCode = payload.optString("assetCode", "").ifBlank { payload.optString("mcmsAssetCode", "") },
+                fallbackGroupName = payload.optString("groupName", "")
+            )
+            saveDeviceProfile(context, parsed)
+        } else {
+            val ackName = payload.optString("deviceName", "").ifBlank { payload.optString("name", "") }.trim().ifBlank { null }
+            val ackAsset = when {
+                payload.has("assetCode") -> payload.optString("assetCode", "").trim()
+                payload.has("mcmsAssetCode") -> payload.optString("mcmsAssetCode", "").trim()
+                else -> null
+            }
+            val ackGroup = if (payload.has("groupName")) payload.optString("groupName", "").trim() else null
+            updateDeviceMeta(
+                context = context,
+                deviceName = ackName,
+                assetCode = ackAsset,
+                groupName = ackGroup
+            )
+        }
+        val profileChanged = prevProfile != getDeviceProfile(context)
+
+        var remoteConfigChanged = false
+        val rc = payload.optJSONObject("remoteConfig")
+        if (rc != null) {
+            val hash = rc.optString("hash", "")
+            val values = rc.optJSONObject("values")
+            if (hash.isNotBlank() && (values != null || hash != getRemoteConfigHash(context))) {
+                saveRemoteConfig(context, hash, values ?: JSONObject())
+                remoteConfigChanged = true
+            }
+        }
+
+        var quotaSynced = false
+        val quotaObj = payload.optJSONObject("trafficQuota")
+        if (quotaObj != null) {
+            TrafficStatsTracker.syncFromServer(context, quotaObj)
+            quotaSynced = true
+        }
+
+        return SyncBundleResult(
+            profileChanged = profileChanged,
+            remoteConfigChanged = remoteConfigChanged,
+            quotaSynced = quotaSynced
+        )
     }
 
     /** Explicit manual unbind by an operator clears both active and backup credentials. */
@@ -344,6 +612,7 @@ object AgentConfig {
         store.remove(K_ASSET_CODE)
         store.remove(K_GROUP_ID)
         store.remove(K_GROUP_NAME)
+        store.remove(K_DEVICE_PROFILE_JSON)
         synchronized(fallbackLock) {
             consecutiveNewServerFailures = 0
         }
@@ -414,6 +683,23 @@ object AgentConfig {
     fun setSilentKeepAliveEnabled(context: Context?, enabled: Boolean) {
         coreStore(context).putBoolean(K_SILENT_KEEPALIVE, enabled)
     }
+
+    fun getKeepAliveMode(context: Context?): String =
+        ScreenKeepAliveCoordinator.normalizeMode(
+            getRemoteString(context, ScreenKeepAliveCoordinator.KEY_KEEPALIVE_MODE, ScreenKeepAliveCoordinator.MODE_SMART)
+        )
+
+    fun isTunnelCellularFailoverEnabled(context: Context?): Boolean =
+        getRemoteBool(context, ScreenKeepAliveCoordinator.KEY_TUNNEL_CELLULAR_FAILOVER, true)
+
+    fun isShowPublicIp(context: Context?): Boolean =
+        getRemoteBool(context, "ui.showPublicIp", true)
+
+    fun isShowProxyPort(context: Context?): Boolean =
+        getRemoteBool(context, "ui.showProxyPort", true)
+
+    fun isShowHardwareIds(context: Context?): Boolean =
+        getRemoteBool(context, "ui.showHardwareIds", true)
 
     /**
      * Caches a detected public IP while enforcing `PublicIPPreference`:

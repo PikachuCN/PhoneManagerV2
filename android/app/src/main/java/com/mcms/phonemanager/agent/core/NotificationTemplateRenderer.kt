@@ -7,7 +7,8 @@ package com.mcms.phonemanager.agent.core
  *
  * Supported placeholders:
  * `{deviceName}`, `{assetCode}`, `{groupName}`, `{mode}`,
- * `{status}`, `{network}`, `{publicIp}`, `{version}`.
+ * `{status}`, `{network}`, `{publicIp}`, `{version}`,
+ * `{ownerName}`, `{wechatAccount}`, `{todayTraffic}`.
  *
  * When any optional placeholder resolves to an empty string, adjacent template separators
  * (such as `" · "`, `" - "`, `" | "`, `" / "`, `","` or empty brackets) are intelligently
@@ -40,7 +41,10 @@ object NotificationTemplateRenderer {
         val status: String = "",
         val network: String = "",
         val publicIp: String = "",
-        val version: String = ""
+        val version: String = "",
+        val ownerName: String = "",
+        val wechatAccount: String = "",
+        val todayTraffic: String = ""
     )
 
     data class RenderedNotification(
@@ -71,7 +75,10 @@ object NotificationTemplateRenderer {
             "{status}" to data.status.trim(),
             "{network}" to data.network.trim(),
             "{publicIp}" to data.publicIp.trim(),
-            "{version}" to data.version.trim()
+            "{version}" to data.version.trim(),
+            "{ownerName}" to data.ownerName.trim(),
+            "{wechatAccount}" to data.wechatAccount.trim(),
+            "{todayTraffic}" to data.todayTraffic.trim()
         )
 
         var rendered = rawTemplate

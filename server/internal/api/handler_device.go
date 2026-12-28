@@ -40,6 +40,11 @@ func (s *Server) enrichDevices(devices []model.Device) {
 		portMap[p.DeviceID] = p
 	}
 
+	var quotaMap map[uint]worker.TrafficQuotaSnapshot
+	if s.quotaGuard != nil {
+		quotaMap = s.quotaGuard.EvaluateDevicesBatch(devices)
+	}
+
 	for i := range devices {
 		d := &devices[i]
 		if sess, ok := s.hub.GetByDeviceID(d.ID); ok {
@@ -57,6 +62,18 @@ func (s *Server) enrichDevices(devices []model.Device) {
 		if p, ok := portMap[d.ID]; ok {
 			d.ProxyPort = p.Port
 			d.ProxyPortEnabled = p.Enabled
+		}
+		if snap, ok := quotaMap[d.ID]; ok {
+			d.TodayAgentBytes = snap.TodayAgentBytes
+			d.TodayProxyBytes = snap.TodayProxyBytes
+			d.TodayCellularBytes = snap.TodayCellularBytes
+			d.MonthAgentBytes = snap.MonthAgentBytes
+			d.MonthProxyBytes = snap.MonthProxyBytes
+			d.MonthCellularBytes = snap.MonthCellularBytes
+			d.EffectiveDailyQuotaMB = snap.DailyQuotaMB
+			d.EffectiveMonthlyQuotaMB = snap.MonthlyQuotaMB
+			d.QuotaExceeded = snap.QuotaExceeded
+			d.QuotaReason = snap.QuotaReason
 		}
 	}
 }
@@ -81,8 +98,8 @@ func (s *Server) handleListDevices(c *gin.Context) {
 
 	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
 		like := "%" + kw + "%"
-		q = q.Where("name LIKE ? OR device_uuid LIKE ? OR asset_code LIKE ? OR mcms_asset_code LIKE ? OR mcms_custodian_name LIKE ? OR model LIKE ? OR market_name LIKE ? OR imei LIKE ? OR serial_number LIKE ? OR phone_number LIKE ? OR tags LIKE ?",
-			like, like, like, like, like, like, like, like, like, like, like)
+		q = q.Where("name LIKE ? OR device_uuid LIKE ? OR asset_code LIKE ? OR mcms_asset_code LIKE ? OR owner_name LIKE ? OR mcms_custodian_name LIKE ? OR wechat_account LIKE ? OR custom_fields LIKE ? OR model LIKE ? OR market_name LIKE ? OR imei LIKE ? OR serial_number LIKE ? OR phone_number LIKE ? OR tags LIKE ?",
+			like, like, like, like, like, like, like, like, like, like, like, like, like, like)
 	}
 	if grpStr := strings.TrimSpace(c.Query("groupId")); grpStr != "" && grpStr != "0" {
 		q = q.Where("group_id = ?", grpStr)
@@ -145,6 +162,73 @@ func (s *Server) handleGetDevice(c *gin.Context) {
 	OK(c, slice[0])
 }
 
+func normalizeDeviceCustomFieldsInput(raw json.RawMessage) (string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "[]", nil
+	}
+	var items []model.DeviceCustomField
+	var asStr string
+	if err := json.Unmarshal(raw, &asStr); err == nil {
+		asStr = strings.TrimSpace(asStr)
+		if asStr == "" {
+			return "[]", nil
+		}
+		if err := json.Unmarshal([]byte(asStr), &items); err != nil {
+			return "", fmt.Errorf("自定义字段 JSON 格式无效: %w", err)
+		}
+	} else {
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return "", fmt.Errorf("自定义字段格式无效，需为 [{\"label\",\"value\"}] 数组")
+		}
+	}
+
+	cleaned := make([]model.DeviceCustomField, 0, len(items))
+	for _, it := range items {
+		lbl := strings.TrimSpace(it.Label)
+		val := strings.TrimSpace(it.Value)
+		if lbl == "" && val == "" {
+			continue
+		}
+		if lbl == "" {
+			return "", fmt.Errorf("自定义字段标签不能为空")
+		}
+		if len([]rune(lbl)) > 64 {
+			return "", fmt.Errorf("自定义字段标签长度不能超过 64 个字符")
+		}
+		if len([]rune(val)) > 256 {
+			return "", fmt.Errorf("自定义字段内容长度不能超过 256 个字符")
+		}
+		cleaned = append(cleaned, model.DeviceCustomField{Label: lbl, Value: val})
+	}
+	if len(cleaned) > 12 {
+		return "", fmt.Errorf("自定义展示字段最多支持 12 项")
+	}
+	encoded, err := json.Marshal(cleaned)
+	if err != nil {
+		return "", err
+	}
+	return string(encoded), nil
+}
+
+func validateQuotaBypassPeriod(period string) error {
+	p := strings.TrimSpace(period)
+	if p == "" {
+		return nil
+	}
+	if len(p) == 10 {
+		if _, err := time.Parse("2006-01-02", p); err == nil {
+			return nil
+		}
+	}
+	if len(p) == 7 {
+		if _, err := time.Parse("2006-01", p); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("quotaBypassPeriod 格式须为 YYYY-MM-DD、YYYY-MM 或空")
+}
+
 func (s *Server) handleUpdateDevice(c *gin.Context) {
 	ua := getUserAccess(c)
 	id, ok := parseUintParam(c, "id")
@@ -159,16 +243,21 @@ func (s *Server) handleUpdateDevice(c *gin.Context) {
 	}
 
 	var req struct {
-		Name                *string `json:"name"`
-		AssetCode           *string `json:"assetCode"`
-		GroupID             *uint   `json:"groupId"`
-		PhoneNumber         *string `json:"phoneNumber"`
-		Tags                *string `json:"tags"`
-		Remark              *string `json:"remark"`
-		AgentChannel        *string `json:"agentChannel"`
-		HeartbeatIntervalMs *int64  `json:"heartbeatIntervalMs"`
-		MonthlyQuotaMB      *int64  `json:"monthlyQuotaMb"`
-		AdbdPort            *int    `json:"adbdPort"`
+		Name                *string         `json:"name"`
+		AssetCode           *string         `json:"assetCode"`
+		GroupID             *uint           `json:"groupId"`
+		OwnerName           *string         `json:"ownerName"`
+		WechatAccount       *string         `json:"wechatAccount"`
+		CustomFields        json.RawMessage `json:"customFields"`
+		PhoneNumber         *string         `json:"phoneNumber"`
+		Tags                *string         `json:"tags"`
+		Remark              *string         `json:"remark"`
+		AgentChannel        *string         `json:"agentChannel"`
+		HeartbeatIntervalMs *int64          `json:"heartbeatIntervalMs"`
+		DailyQuotaMB        *int64          `json:"dailyQuotaMb"`
+		MonthlyQuotaMB      *int64          `json:"monthlyQuotaMb"`
+		QuotaBypassPeriod   *string         `json:"quotaBypassPeriod"`
+		AdbdPort            *int            `json:"adbdPort"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		BadRequest(c, "参数格式错误")
@@ -188,6 +277,20 @@ func (s *Server) handleUpdateDevice(c *gin.Context) {
 			return
 		}
 		updates["group_id"] = *req.GroupID
+	}
+	if req.OwnerName != nil {
+		updates["owner_name"] = strings.TrimSpace(*req.OwnerName)
+	}
+	if req.WechatAccount != nil {
+		updates["wechat_account"] = strings.TrimSpace(*req.WechatAccount)
+	}
+	if len(req.CustomFields) > 0 {
+		normalized, err := normalizeDeviceCustomFieldsInput(req.CustomFields)
+		if err != nil {
+			BadRequest(c, err.Error())
+			return
+		}
+		updates["custom_fields"] = normalized
 	}
 	if req.PhoneNumber != nil {
 		updates["phone_number"] = strings.TrimSpace(*req.PhoneNumber)
@@ -211,8 +314,27 @@ func (s *Server) handleUpdateDevice(c *gin.Context) {
 		}
 		updates["heartbeat_interval_ms"] = iv
 	}
-	if req.MonthlyQuotaMB != nil && *req.MonthlyQuotaMB >= 0 {
+	if req.DailyQuotaMB != nil {
+		if *req.DailyQuotaMB < 0 {
+			BadRequest(c, "日流量上限不能为负数")
+			return
+		}
+		updates["daily_quota_mb"] = *req.DailyQuotaMB
+	}
+	if req.MonthlyQuotaMB != nil {
+		if *req.MonthlyQuotaMB < 0 {
+			BadRequest(c, "月流量上限不能为负数")
+			return
+		}
 		updates["monthly_quota_mb"] = *req.MonthlyQuotaMB
+	}
+	if req.QuotaBypassPeriod != nil {
+		bp := strings.TrimSpace(*req.QuotaBypassPeriod)
+		if err := validateQuotaBypassPeriod(bp); err != nil {
+			BadRequest(c, err.Error())
+			return
+		}
+		updates["quota_bypass_period"] = bp
 	}
 	if req.AdbdPort != nil && *req.AdbdPort > 0 && *req.AdbdPort <= 65535 {
 		updates["adbd_port"] = *req.AdbdPort
@@ -223,11 +345,82 @@ func (s *Server) handleUpdateDevice(c *gin.Context) {
 			ServerError(c, "更新设备失败: "+err.Error())
 			return
 		}
+		if s.quotaGuard != nil {
+			s.quotaGuard.InvalidateDevice(dev.ID)
+		}
 	}
 	_ = s.db.First(dev, dev.ID)
 	slice := []model.Device{*dev}
 	s.enrichDevices(slice)
 	OK(c, slice[0])
+}
+
+// handleDeviceQuotaBypass toggles temporary daily/monthly traffic quota circuit-break exemption
+// and immediately pushes a heartbeat trigger command when the device is online.
+func (s *Server) handleDeviceQuotaBypass(c *gin.Context) {
+	ua := getUserAccess(c)
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		BadRequest(c, "无效的设备 ID")
+		return
+	}
+	dev, allowed := auth.CanAccessDevice(s.db, ua.Scope, id)
+	if !allowed {
+		NotFound(c, "设备不存在或无权访问")
+		return
+	}
+
+	var req struct {
+		Mode string `json:"mode" binding:"required"` // today | month | clear
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "请提供 mode 参数（today / month / clear）")
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	var period string
+	switch mode {
+	case "today":
+		period = time.Now().Format("2006-01-02")
+	case "month":
+		period = time.Now().Format("2006-01")
+	case "clear":
+		period = ""
+	default:
+		BadRequest(c, "mode 仅支持 today、month 或 clear")
+		return
+	}
+
+	if err := s.db.Model(&model.Device{}).Where("id = ?", dev.ID).Update("quota_bypass_period", period).Error; err != nil {
+		ServerError(c, "更新流量限流豁免状态失败: "+err.Error())
+		return
+	}
+	if s.quotaGuard != nil {
+		s.quotaGuard.InvalidateDevice(dev.ID)
+	}
+
+	syncedNow := false
+	if s.hub != nil && (s.hub.IsDeviceIDOnline(dev.ID) || s.hub.IsOnline(dev.DeviceUUID)) {
+		_, syncedNow = s.dispatchCommandToDevice(dev, "heartbeat", map[string]any{
+			"reason":            "quota_bypass",
+			"mode":              mode,
+			"quotaBypassPeriod": period,
+		}, ua.User.Username)
+	}
+
+	_ = s.db.First(dev, dev.ID)
+	slice := []model.Device{*dev}
+	s.enrichDevices(slice)
+	OK(c, struct {
+		model.Device
+		Mode      string `json:"mode"`
+		SyncedNow bool   `json:"syncedNow"`
+	}{
+		Device:    slice[0],
+		Mode:      mode,
+		SyncedNow: syncedNow,
+	})
 }
 
 // handleDeleteDevice supports dual-mode delete:
@@ -255,6 +448,9 @@ func (s *Server) handleDeleteDevice(c *gin.Context) {
 	}
 
 	if permanent {
+		if s.quotaGuard != nil {
+			s.quotaGuard.InvalidateDevice(dev.ID)
+		}
 		if err := s.hardDeleteDevice(dev.ID); err != nil {
 			ServerError(c, "永久删除设备失败: "+err.Error())
 			return
@@ -492,8 +688,23 @@ func (s *Server) mergeDevicesInternal(survivorID, loserID uint, adoptUUID string
 		if survivor.AssetCode == "" && loser.AssetCode != "" {
 			updates["asset_code"] = loser.AssetCode
 		}
+		if survivor.OwnerName == "" && loser.OwnerName != "" {
+			updates["owner_name"] = loser.OwnerName
+		}
+		if survivor.WechatAccount == "" && loser.WechatAccount != "" {
+			updates["wechat_account"] = loser.WechatAccount
+		}
+		if (survivor.CustomFields == "" || survivor.CustomFields == "[]") && loser.CustomFields != "" {
+			updates["custom_fields"] = loser.CustomFields
+		}
 		if len(updates) > 0 {
-			return tx.Model(&model.Device{}).Where("id = ?", survivorID).Updates(updates).Error
+			if err := tx.Model(&model.Device{}).Where("id = ?", survivorID).Updates(updates).Error; err != nil {
+				return err
+			}
+		}
+		if s.quotaGuard != nil {
+			s.quotaGuard.InvalidateDevice(survivorID)
+			s.quotaGuard.InvalidateDevice(loserID)
 		}
 		return nil
 	})
@@ -855,6 +1066,11 @@ func (s *Server) handleBatchDeviceCommand(c *gin.Context) {
 		}
 		if len(ids) > 0 {
 			_ = s.db.Model(&model.Device{}).Where("id IN ?", ids).Update("group_id", req.GroupID).Error
+			if s.quotaGuard != nil {
+				for _, devID := range ids {
+					s.quotaGuard.InvalidateDevice(devID)
+				}
+			}
 		}
 		OK(c, gin.H{"updated": len(ids)})
 		return
@@ -939,7 +1155,8 @@ func (s *Server) handleDeviceTraffic(c *gin.Context) {
 		BadRequest(c, "无效的设备 ID")
 		return
 	}
-	if _, allowed := auth.CanAccessDevice(s.db, ua.Scope, id); !allowed {
+	dev, allowed := auth.CanAccessDevice(s.db, ua.Scope, id)
+	if !allowed {
 		NotFound(c, "设备不存在或无权访问")
 		return
 	}
@@ -954,20 +1171,43 @@ func (s *Server) handleDeviceTraffic(c *gin.Context) {
 	var list []model.DeviceTrafficDaily
 	s.db.Where("device_id = ? AND date >= ?", id, since).Order("date ASC").Find(&list)
 
-	var totalProxy, totalSystem, totalMobile, totalWifi int64
+	var totalProxy, totalSystem, totalMobile, totalWifi, totalAgent, totalAgentCellular int64
 	for _, r := range list {
 		totalProxy += r.ProxyTxBytes + r.ProxyRxBytes
 		totalSystem += r.ApkDownloadBytes + r.LogUploadBytes
 		totalMobile += r.MobileTxBytes + r.MobileRxBytes
 		totalWifi += r.WifiTxBytes + r.WifiRxBytes
+		totalAgent += r.AgentTxBytes + r.AgentRxBytes
+		totalAgentCellular += r.AgentCellularBytes
 	}
+
+	var snap worker.TrafficQuotaSnapshot
+	if s.quotaGuard != nil {
+		snap = s.quotaGuard.EvaluateDevice(dev)
+	}
+
 	OK(c, gin.H{
 		"daily": list,
 		"summary": gin.H{
-			"proxyBytes":  totalProxy,
-			"systemBytes": totalSystem,
-			"mobileBytes": totalMobile,
-			"wifiBytes":   totalWifi,
+			"proxyBytes":              totalProxy,
+			"systemBytes":             totalSystem,
+			"mobileBytes":             totalMobile,
+			"wifiBytes":               totalWifi,
+			"agentBytes":              totalAgent,
+			"agentCellularBytes":      totalAgentCellular,
+			"todayAgentBytes":         snap.TodayAgentBytes,
+			"todayCellularBytes":      snap.TodayCellularBytes,
+			"todayProxyBytes":         snap.TodayProxyBytes,
+			"monthAgentBytes":         snap.MonthAgentBytes,
+			"monthCellularBytes":      snap.MonthCellularBytes,
+			"monthProxyBytes":         snap.MonthProxyBytes,
+			"effectiveDailyQuotaMb":   snap.DailyQuotaMB,
+			"effectiveMonthlyQuotaMb": snap.MonthlyQuotaMB,
+			"autoCircuitBreak":        snap.AutoCircuitBreak,
+			"quotaMetric":             snap.QuotaMetric,
+			"quotaBypassPeriod":       snap.QuotaBypassPeriod,
+			"quotaExceeded":           snap.QuotaExceeded,
+			"quotaReason":             snap.QuotaReason,
 		},
 	})
 }
@@ -1148,8 +1388,8 @@ func (s *Server) handleDevicesWall(c *gin.Context) {
 	}
 	if kw := strings.TrimSpace(c.Query("keyword")); kw != "" {
 		like := "%" + kw + "%"
-		q = q.Where("name LIKE ? OR device_uuid LIKE ? OR asset_code LIKE ? OR mcms_asset_code LIKE ? OR model LIKE ? OR market_name LIKE ? OR public_ip LIKE ? OR public_ip_location LIKE ? OR carrier LIKE ?",
-			like, like, like, like, like, like, like, like, like)
+		q = q.Where("name LIKE ? OR device_uuid LIKE ? OR asset_code LIKE ? OR mcms_asset_code LIKE ? OR owner_name LIKE ? OR mcms_custodian_name LIKE ? OR wechat_account LIKE ? OR custom_fields LIKE ? OR model LIKE ? OR market_name LIKE ? OR public_ip LIKE ? OR public_ip_location LIKE ? OR carrier LIKE ?",
+			like, like, like, like, like, like, like, like, like, like, like, like, like)
 	}
 
 	onlineParam := strings.ToLower(strings.TrimSpace(c.Query("online")))

@@ -645,9 +645,22 @@ class OtaUpgradeManager(
     }
 
     private suspend fun proceedTask(initial: OtaTaskState) {
-        if (!initial.allowMetered && !isUnmeteredWifi()) {
-            updateAndReport(initial, STATE_WAITING_WIFI, "等待连接 Wi-Fi 后自动下载更新", progress = 5)
-            return
+        val unmeteredWifi = isUnmeteredWifi()
+        if (!unmeteredWifi) {
+            val quota = TrafficStatsTracker.evaluateQuota(context)
+            if (quota.circuitOpen && !initial.manualTriggered) {
+                updateAndReport(
+                    initial,
+                    STATE_WAITING_WIFI,
+                    "流量配额保护已触发，已阻止移动数据自动下载更新（连接 Wi-Fi 后继续）",
+                    progress = 5
+                )
+                return
+            }
+            if (!initial.allowMetered) {
+                updateAndReport(initial, STATE_WAITING_WIFI, "等待连接 Wi-Fi 后自动下载更新", progress = 5)
+                return
+            }
         }
 
         val downloading = updateAndReport(initial, STATE_DOWNLOADING, "正在下载更新...", progress = 5)

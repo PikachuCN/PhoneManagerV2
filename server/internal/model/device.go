@@ -1,6 +1,38 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// DeviceCustomField represents an admin-configured key-value attribute displayed on the Android Agent.
+type DeviceCustomField struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+}
+
+// ParseDeviceCustomFields decodes Device.CustomFields JSON into a normalized non-nil slice.
+func ParseDeviceCustomFields(raw string) []DeviceCustomField {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return []DeviceCustomField{}
+	}
+	var parsed []DeviceCustomField
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || len(parsed) == 0 {
+		return []DeviceCustomField{}
+	}
+	out := make([]DeviceCustomField, 0, len(parsed))
+	for _, item := range parsed {
+		lbl := strings.TrimSpace(item.Label)
+		val := strings.TrimSpace(item.Value)
+		if lbl == "" && val == "" {
+			continue
+		}
+		out = append(out, DeviceCustomField{Label: lbl, Value: val})
+	}
+	return out
+}
 
 // DeviceGroup organizes managed phones for RBAC DataScope, proxy routing, and remote config scoping.
 type DeviceGroup struct {
@@ -120,9 +152,14 @@ type Device struct {
 	AppListHash         string     `gorm:"size:128" json:"appListHash"`
 	AppCount            int        `json:"appCount"`
 	AppsReportedAt      *time.Time `json:"appsReportedAt"`
-	MonthlyQuotaMB      int64      `gorm:"default:0" json:"monthlyQuotaMb"`
-	Tags                string     `gorm:"size:500" json:"tags"`
-	Remark              string     `gorm:"size:500" json:"remark"`
+	MonthlyQuotaMB    int64  `gorm:"default:0" json:"monthlyQuotaMb"`
+	DailyQuotaMB      int64  `gorm:"default:0" json:"dailyQuotaMb"`
+	QuotaBypassPeriod string `gorm:"size:16" json:"quotaBypassPeriod"`
+	OwnerName         string `gorm:"size:100;index" json:"ownerName"`
+	WechatAccount     string `gorm:"size:128;index" json:"wechatAccount"`
+	CustomFields      string `gorm:"type:text" json:"customFields"`
+	Tags              string `gorm:"size:500" json:"tags"`
+	Remark            string `gorm:"size:500" json:"remark"`
 
 	// MCMS V5 Asset Integration Snapshot
 	McmsPhoneID       int        `gorm:"index" json:"mcmsPhoneId"`
@@ -138,11 +175,21 @@ type Device struct {
 	UpdatedAt       time.Time  `json:"updatedAt"`
 
 	// Live / Computed fields (not stored in DB)
-	IsOnline          bool       `gorm:"-" json:"isOnline"`
-	TunnelConnectedAt *time.Time `gorm:"-" json:"tunnelConnectedAt,omitempty"`
-	GroupName         string     `gorm:"-" json:"groupName,omitempty"`
-	ProxyPort         int        `gorm:"-" json:"proxyPort,omitempty"`
-	ProxyPortEnabled  bool       `gorm:"-" json:"proxyPortEnabled,omitempty"`
+	IsOnline                bool       `gorm:"-" json:"isOnline"`
+	TunnelConnectedAt       *time.Time `gorm:"-" json:"tunnelConnectedAt,omitempty"`
+	GroupName               string     `gorm:"-" json:"groupName,omitempty"`
+	ProxyPort               int        `gorm:"-" json:"proxyPort,omitempty"`
+	ProxyPortEnabled        bool       `gorm:"-" json:"proxyPortEnabled,omitempty"`
+	TodayAgentBytes         int64      `gorm:"-" json:"todayAgentBytes"`
+	TodayProxyBytes         int64      `gorm:"-" json:"todayProxyBytes"`
+	TodayCellularBytes      int64      `gorm:"-" json:"todayCellularBytes"`
+	MonthAgentBytes         int64      `gorm:"-" json:"monthAgentBytes"`
+	MonthProxyBytes         int64      `gorm:"-" json:"monthProxyBytes"`
+	MonthCellularBytes      int64      `gorm:"-" json:"monthCellularBytes"`
+	EffectiveDailyQuotaMB   int64      `gorm:"-" json:"effectiveDailyQuotaMb"`
+	EffectiveMonthlyQuotaMB int64      `gorm:"-" json:"effectiveMonthlyQuotaMb"`
+	QuotaExceeded           bool       `gorm:"-" json:"quotaExceeded"`
+	QuotaReason             string     `gorm:"-" json:"quotaReason,omitempty"`
 }
 
 // DeviceMarketName maps internal Android Build.MODEL values to human-readable market & CPU names.
@@ -183,11 +230,14 @@ type DeviceTrafficDaily struct {
 	MobileRxBytes    int64     `json:"mobileRxBytes"`
 	WifiTxBytes      int64     `json:"wifiTxBytes"`
 	WifiRxBytes      int64     `json:"wifiRxBytes"`
-	ProxyTxBytes     int64     `json:"proxyTxBytes"`
-	ProxyRxBytes     int64     `json:"proxyRxBytes"`
-	ApkDownloadBytes int64     `json:"apkDownloadBytes"`
-	LogUploadBytes   int64     `json:"logUploadBytes"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	ProxyTxBytes       int64     `json:"proxyTxBytes"`
+	ProxyRxBytes       int64     `json:"proxyRxBytes"`
+	AgentTxBytes       int64     `json:"agentTxBytes"`
+	AgentRxBytes       int64     `json:"agentRxBytes"`
+	AgentCellularBytes int64     `json:"agentCellularBytes"`
+	ApkDownloadBytes   int64     `json:"apkDownloadBytes"`
+	LogUploadBytes     int64     `json:"logUploadBytes"`
+	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
 // DeviceApp represents an installed app snapshot on a device.

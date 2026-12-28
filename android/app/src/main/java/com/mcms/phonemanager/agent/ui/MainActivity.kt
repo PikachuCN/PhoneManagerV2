@@ -15,56 +15,77 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import com.mcms.phonemanager.agent.R
 import com.mcms.phonemanager.agent.core.AgentConfig
 import com.mcms.phonemanager.agent.core.CoreManageService
 import com.mcms.phonemanager.agent.core.DeviceInfoCollector
 import com.mcms.phonemanager.agent.core.NetworkDiagnostics
 import com.mcms.phonemanager.agent.core.OemKeepAliveHelper
+import com.mcms.phonemanager.agent.core.OpsPasswordGuard
 import com.mcms.phonemanager.agent.core.OtaUpgradeManager
 import com.mcms.phonemanager.agent.core.RingLogBuffer
+import com.mcms.phonemanager.agent.core.ScreenKeepAliveCoordinator
+import com.mcms.phonemanager.agent.core.TrafficStatsTracker
 import com.mcms.phonemanager.agent.enterprise.EnterpriseAdminReceiver
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
 import com.mcms.phonemanager.agent.tunnel.TunnelClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Ultra-clean, zero-bloat single-screen native [Activity] (NO AppCompat, NO Material, NO ConstraintLayout).
  *
  * Lifecycle discipline:
- * - Registers in-process state listener strictly in [onStart] and unregisters in [onStop].
+ * - Registers in-process state listener + 3-second lightweight foreground telemetry refresh strictly
+ *   in [onStart] and immediately cancels/unregisters them in [onStop].
  * - Never leaks Activity context to any singleton or background service.
  * - Enrollment form automatically collapses & locks once bound to prevent employee tampering.
- * - Long-pressing the version row opens a compact ops diagnostics / unbind dialog.
+ * - Long-pressing the version row / footer gates ops diagnostics behind [OpsPasswordGuard] when enabled.
  */
 class MainActivity : Activity() {
 
+    private companion object {
+        private const val FOREGROUND_REFRESH_INTERVAL_MS = 3_000L
+    }
+
+    // Header Card views
     private lateinit var svMainRoot: ScrollView
     private lateinit var tvDeviceTitle: TextView
+    private lateinit var tvAssetCodeBadge: TextView
     private lateinit var tvDeviceSubtitle: TextView
     private lateinit var viewStatusDot: View
     private lateinit var tvOnlineStatus: TextView
+    private lateinit var tvTunnelTransport: TextView
     private lateinit var tvModeBadge: TextView
 
+    // Enrollment Card views
     private lateinit var cardEnroll: LinearLayout
     private lateinit var etServerUrl: EditText
     private lateinit var etEnrollToken: EditText
@@ -72,10 +93,78 @@ class MainActivity : Activity() {
     private lateinit var btnNetworkDiag: Button
     private lateinit var tvEnrollError: TextView
 
+    // Business Profile Card views
+    private lateinit var cardProfile: LinearLayout
+    private lateinit var rowProfileOwner: LinearLayout
+    private lateinit var tvProfileOwner: TextView
+    private lateinit var divProfileWechat: View
+    private lateinit var rowProfileWechat: LinearLayout
+    private lateinit var tvProfileWechat: TextView
+    private lateinit var divProfileGroup: View
+    private lateinit var rowProfileGroup: LinearLayout
+    private lateinit var tvProfileGroup: TextView
+    private lateinit var divProfileProxyPort: View
+    private lateinit var rowProfileProxyPort: LinearLayout
+    private lateinit var tvProfileProxyPort: TextView
+    private lateinit var divProfileRemark: View
+    private lateinit var rowProfileRemark: LinearLayout
+    private lateinit var tvProfileRemark: TextView
+    private lateinit var divProfileCustom: View
+    private lateinit var layoutCustomFields: LinearLayout
+
+    // Traffic & Quota Card views
+    private lateinit var tvQuotaStatusBadge: TextView
+    private lateinit var bannerQuotaCircuit: LinearLayout
+    private lateinit var tvQuotaBannerTitle: TextView
+    private lateinit var tvQuotaBannerReason: TextView
+    private lateinit var tvTrafficTodayValue: TextView
+    private lateinit var pbTrafficToday: ProgressBar
+    private lateinit var tvTrafficMonthValue: TextView
+    private lateinit var pbTrafficMonth: ProgressBar
+    private lateinit var tvTrafficBreakdownToday: TextView
+    private lateinit var tvTrafficBreakdownMonth: TextView
+
+    // Local Telemetry Card views
+    private lateinit var tvTelModel: TextView
+    private lateinit var tvTelAndroid: TextView
+    private lateinit var tvTelBattery: TextView
+    private lateinit var tvTelTemp: TextView
+    private lateinit var tvTelMemory: TextView
+    private lateinit var tvTelStorage: TextView
+    private lateinit var tvTelCarrier: TextView
+    private lateinit var tvTelSignalPhone: TextView
+    private lateinit var tilePublicIp: LinearLayout
+    private lateinit var tvTelPublicIpCopy: TextView
+    private lateinit var tvTelPublicIp: TextView
+    private lateinit var tvTelPublicIpMeta: TextView
+    private lateinit var tileWifiLan: LinearLayout
+    private lateinit var tvTelTunnelTag: TextView
+    private lateinit var tvTelWifiLan: TextView
+    private lateinit var tileHardwareIds: LinearLayout
+    private lateinit var tvTelHardwareIds: TextView
+
+    // Health Check Card views
+    private lateinit var rowKeepAlive: LinearLayout
+    private lateinit var tvKeepAliveDesc: TextView
+    private lateinit var tvKeepAliveBadge: TextView
+    private lateinit var rowAccessibility: LinearLayout
+    private lateinit var tvAccessibilityBadge: TextView
+    private lateinit var rowCellular: LinearLayout
+    private lateinit var tvCellularBadge: TextView
+    private lateinit var rowVersion: LinearLayout
+    private lateinit var tvVersionDesc: TextView
+    private lateinit var tvVersionBadge: TextView
+    private lateinit var tvFooterHint: TextView
+
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var foregroundRefreshJob: Job? = null
     private var diagJob: Job? = null
+    private var opsLockoutJob: Job? = null
+
     private var activeDiagDialog: AlertDialog? = null
     private var activeOtaDialog: AlertDialog? = null
+    private var activeOpsPasswordDialog: AlertDialog? = null
+    private var activeCopyDialog: AlertDialog? = null
     private var onDiagPausedByStop: (() -> Unit)? = null
 
     private var checkingUpdate: Boolean = false
@@ -84,23 +173,17 @@ class MainActivity : Activity() {
     private var awaitingManualOtaResult: Boolean = false
     private var lastShownOtaErrorSeq: Long = -1L
 
-    private lateinit var rowKeepAlive: LinearLayout
-    private lateinit var tvKeepAliveBadge: TextView
-
-    private lateinit var rowAccessibility: LinearLayout
-    private lateinit var tvAccessibilityBadge: TextView
-
-    private lateinit var rowCellular: LinearLayout
-    private lateinit var tvCellularBadge: TextView
-
-    private lateinit var rowVersion: LinearLayout
-    private lateinit var tvVersionDesc: TextView
-    private lateinit var tvVersionBadge: TextView
-
-    private lateinit var tvFooterHint: TextView
+    private var latestSnapshot: CoreManageService.UiSnapshot? = null
+    private var lastCustomFieldsRendered: List<AgentConfig.CustomField> = emptyList()
+    private var lastTodayBarResId: Int = R.drawable.progress_bar_blue
+    private var lastMonthBarResId: Int = R.drawable.progress_bar_blue
 
     private val stateListener: (CoreManageService.UiSnapshot) -> Unit = { snap ->
-        runOnUiThread { renderSnapshot(snap) }
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                renderSnapshot(snap)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -129,6 +212,7 @@ class MainActivity : Activity() {
         OtaUpgradeManager.attachForegroundActivity(this)
         CoreManageService.addUiListener(stateListener)
         renderSnapshot(CoreManageService.buildSnapshot(this))
+        startForegroundRefreshLoop()
     }
 
     override fun onResume() {
@@ -137,6 +221,9 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        stopForegroundRefreshLoop()
+        opsLockoutJob?.cancel()
+        opsLockoutJob = null
         val wasRunning = diagJob?.isActive == true
         cancelNetworkDiagnostics()
         if (wasRunning) {
@@ -148,16 +235,50 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        stopForegroundRefreshLoop()
+        opsLockoutJob?.cancel()
+        opsLockoutJob = null
         onDiagPausedByStop = null
         cancelNetworkDiagnostics()
         activeDiagDialog?.dismiss()
         activeDiagDialog = null
         activeOtaDialog?.dismiss()
         activeOtaDialog = null
+        activeOpsPasswordDialog?.dismiss()
+        activeOpsPasswordDialog = null
+        activeCopyDialog?.dismiss()
+        activeCopyDialog = null
         pendingManualOtaRelease = null
         waitingUnknownSourcesPermission = false
         activityScope.cancel()
         super.onDestroy()
+    }
+
+    private fun startForegroundRefreshLoop() {
+        foregroundRefreshJob?.cancel()
+        val appCtx = applicationContext
+        foregroundRefreshJob = activityScope.launch {
+            while (isActive) {
+                delay(FOREGROUND_REFRESH_INTERVAL_MS)
+                val snap = try {
+                    withContext(Dispatchers.IO) {
+                        CoreManageService.buildSnapshot(appCtx)
+                    }
+                } catch (_: CancellationException) {
+                    break
+                } catch (_: Exception) {
+                    continue
+                }
+                if (!isFinishing && !isDestroyed) {
+                    renderSnapshot(snap)
+                }
+            }
+        }
+    }
+
+    private fun stopForegroundRefreshLoop() {
+        foregroundRefreshJob?.cancel()
+        foregroundRefreshJob = null
     }
 
     private fun cancelNetworkDiagnostics() {
@@ -214,12 +335,11 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun applySafeWindowInsets() {
-        val extraHorizontalPx = dp(20)
-        val extraTopPx = dp(20)
+        val extraHorizontalPx = dp(18)
+        val extraTopPx = dp(16)
         val extraBottomPx = dp(28)
         val fallbackTopPx = readFallbackStatusBarHeightPx()
 
-        // Apply sensible initial safe padding immediately before first insets callback arrives.
         svMainRoot.setPadding(
             extraHorizontalPx,
             fallbackTopPx + extraTopPx,
@@ -278,9 +398,11 @@ class MainActivity : Activity() {
     private fun bindViews() {
         svMainRoot = findViewById(R.id.sv_main_root)
         tvDeviceTitle = findViewById(R.id.tv_device_title)
+        tvAssetCodeBadge = findViewById(R.id.tv_asset_code_badge)
         tvDeviceSubtitle = findViewById(R.id.tv_device_subtitle)
         viewStatusDot = findViewById(R.id.view_status_dot)
         tvOnlineStatus = findViewById(R.id.tv_online_status)
+        tvTunnelTransport = findViewById(R.id.tv_tunnel_transport)
         tvModeBadge = findViewById(R.id.tv_mode_badge)
 
         cardEnroll = findViewById(R.id.card_enroll)
@@ -290,7 +412,55 @@ class MainActivity : Activity() {
         btnNetworkDiag = findViewById(R.id.btn_network_diag)
         tvEnrollError = findViewById(R.id.tv_enroll_error)
 
+        cardProfile = findViewById(R.id.card_profile)
+        rowProfileOwner = findViewById(R.id.row_profile_owner)
+        tvProfileOwner = findViewById(R.id.tv_profile_owner)
+        divProfileWechat = findViewById(R.id.div_profile_wechat)
+        rowProfileWechat = findViewById(R.id.row_profile_wechat)
+        tvProfileWechat = findViewById(R.id.tv_profile_wechat)
+        divProfileGroup = findViewById(R.id.div_profile_group)
+        rowProfileGroup = findViewById(R.id.row_profile_group)
+        tvProfileGroup = findViewById(R.id.tv_profile_group)
+        divProfileProxyPort = findViewById(R.id.div_profile_proxy_port)
+        rowProfileProxyPort = findViewById(R.id.row_profile_proxy_port)
+        tvProfileProxyPort = findViewById(R.id.tv_profile_proxy_port)
+        divProfileRemark = findViewById(R.id.div_profile_remark)
+        rowProfileRemark = findViewById(R.id.row_profile_remark)
+        tvProfileRemark = findViewById(R.id.tv_profile_remark)
+        divProfileCustom = findViewById(R.id.div_profile_custom)
+        layoutCustomFields = findViewById(R.id.layout_custom_fields)
+
+        tvQuotaStatusBadge = findViewById(R.id.tv_quota_status_badge)
+        bannerQuotaCircuit = findViewById(R.id.banner_quota_circuit)
+        tvQuotaBannerTitle = findViewById(R.id.tv_quota_banner_title)
+        tvQuotaBannerReason = findViewById(R.id.tv_quota_banner_reason)
+        tvTrafficTodayValue = findViewById(R.id.tv_traffic_today_value)
+        pbTrafficToday = findViewById(R.id.pb_traffic_today)
+        tvTrafficMonthValue = findViewById(R.id.tv_traffic_month_value)
+        pbTrafficMonth = findViewById(R.id.pb_traffic_month)
+        tvTrafficBreakdownToday = findViewById(R.id.tv_traffic_breakdown_today)
+        tvTrafficBreakdownMonth = findViewById(R.id.tv_traffic_breakdown_month)
+
+        tvTelModel = findViewById(R.id.tv_tel_model)
+        tvTelAndroid = findViewById(R.id.tv_tel_android)
+        tvTelBattery = findViewById(R.id.tv_tel_battery)
+        tvTelTemp = findViewById(R.id.tv_tel_temp)
+        tvTelMemory = findViewById(R.id.tv_tel_memory)
+        tvTelStorage = findViewById(R.id.tv_tel_storage)
+        tvTelCarrier = findViewById(R.id.tv_tel_carrier)
+        tvTelSignalPhone = findViewById(R.id.tv_tel_signal_phone)
+        tilePublicIp = findViewById(R.id.tile_public_ip)
+        tvTelPublicIpCopy = findViewById(R.id.tv_tel_public_ip_copy)
+        tvTelPublicIp = findViewById(R.id.tv_tel_public_ip)
+        tvTelPublicIpMeta = findViewById(R.id.tv_tel_public_ip_meta)
+        tileWifiLan = findViewById(R.id.tile_wifi_lan)
+        tvTelTunnelTag = findViewById(R.id.tv_tel_tunnel_tag)
+        tvTelWifiLan = findViewById(R.id.tv_tel_wifi_lan)
+        tileHardwareIds = findViewById(R.id.tile_hardware_ids)
+        tvTelHardwareIds = findViewById(R.id.tv_tel_hardware_ids)
+
         rowKeepAlive = findViewById(R.id.row_keepalive)
+        tvKeepAliveDesc = findViewById(R.id.tv_keepalive_desc)
         tvKeepAliveBadge = findViewById(R.id.tv_keepalive_badge)
 
         rowAccessibility = findViewById(R.id.row_accessibility)
@@ -305,7 +475,6 @@ class MainActivity : Activity() {
 
         tvFooterHint = findViewById(R.id.tv_footer_hint)
 
-        // Pre-fill server URL / token if injected via BuildConfig or USB provisioning
         val savedUrl = AgentConfig.getServerUrl(this)
         if (savedUrl.isNotBlank()) etServerUrl.setText(savedUrl)
         val savedToken = AgentConfig.getEnrollmentToken(this)
@@ -324,6 +493,49 @@ class MainActivity : Activity() {
     }
 
     private fun setupInteractions() {
+        tvAssetCodeBadge.setOnClickListener {
+            val code = latestSnapshot?.let { it.assetCode.ifBlank { it.profile.assetCode } }.orEmpty()
+            copyToClipboard("手机编号", code)
+        }
+
+        tvDeviceSubtitle.setOnClickListener {
+            val uuid = latestSnapshot?.deviceUuid.orEmpty()
+            copyToClipboard("设备 UUID", uuid)
+        }
+
+        rowProfileWechat.setOnClickListener {
+            val wechat = latestSnapshot?.profile?.wechatAccount.orEmpty()
+            copyToClipboard("微信号/账号", wechat)
+        }
+
+        rowProfileProxyPort.setOnClickListener {
+            val port = latestSnapshot?.profile?.proxyPort ?: 0
+            if (port > 0) {
+                copyToClipboard("专属代理端口", port.toString())
+            }
+        }
+
+        tilePublicIp.setOnClickListener {
+            val ip = latestSnapshot?.publicIp.orEmpty()
+            if (ip.isNotBlank()) {
+                copyToClipboard("4G 公网 IP", ip)
+            } else {
+                Toast.makeText(this, "当前尚未探测到 4G 公网出口 IP", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        tileWifiLan.setOnClickListener {
+            val ip = latestSnapshot?.localIp.orEmpty()
+            if (ip.isNotBlank()) {
+                copyToClipboard("局域网 IP", ip)
+            }
+        }
+
+        tileHardwareIds.setOnClickListener {
+            val snap = latestSnapshot ?: return@setOnClickListener
+            showHardwareIdCopyDialog(snap)
+        }
+
         btnConnect.setOnClickListener {
             val url = etServerUrl.text?.toString()?.trim() ?: ""
             val token = etEnrollToken.text?.toString()?.trim() ?: ""
@@ -339,7 +551,6 @@ class MainActivity : Activity() {
             AgentConfig.setEnrollmentToken(this, token)
             CoreManageService.start(this, triggerEnroll = false)
 
-            // Wait briefly for service instance if just starting
             val svc = CoreManageService.getInstance()
             if (svc != null) {
                 svc.enrollWithCredentials(url, token) { ok, msg ->
@@ -433,7 +644,11 @@ class MainActivity : Activity() {
         }
 
         val openOpsDialog = View.OnLongClickListener {
-            showDiagnosticDialog()
+            if (OpsPasswordGuard.isPasswordRequired(this)) {
+                showOpsPasswordDialog()
+            } else {
+                showDiagnosticDialog()
+            }
             true
         }
         rowVersion.setOnLongClickListener(openOpsDialog)
@@ -441,42 +656,50 @@ class MainActivity : Activity() {
     }
 
     private fun renderSnapshot(snap: CoreManageService.UiSnapshot) {
-        val displayTitle = if (snap.assetCode.isNotBlank()) {
-            "${snap.deviceName} · ${snap.assetCode}"
+        latestSnapshot = snap
+
+        // 1. Header Status Card
+        val resolvedAsset = snap.assetCode.ifBlank { snap.profile.assetCode }.trim()
+        tvDeviceTitle.text = snap.deviceName.ifBlank { snap.modelDisplay.ifBlank { "PhoneManager" } }
+        if (resolvedAsset.isNotBlank()) {
+            tvAssetCodeBadge.text = resolvedAsset
+            tvAssetCodeBadge.visibility = View.VISIBLE
         } else {
-            snap.deviceName
+            tvAssetCodeBadge.visibility = View.GONE
         }
-        tvDeviceTitle.text = displayTitle
         tvDeviceSubtitle.text = "UUID: ${snap.deviceUuid}"
 
-        // Online indicator dot & text
+        // Online indicator dot, active stream count & tunnel transport badge
         when {
             !snap.enrolled -> {
                 viewStatusDot.setBackgroundResource(R.drawable.dot_amber)
                 tvOnlineStatus.text = "未绑定"
                 tvOnlineStatus.setTextColor(Color.parseColor("#B45309"))
+                tvTunnelTransport.visibility = View.GONE
             }
             snap.tunnelState == TunnelClient.STATE_CONNECTED -> {
                 viewStatusDot.setBackgroundResource(R.drawable.dot_green)
                 val connSuffix = if (snap.activeConnections > 0) " (${snap.activeConnections}流)" else ""
                 tvOnlineStatus.text = "运行正常$connSuffix"
                 tvOnlineStatus.setTextColor(Color.parseColor("#15803D"))
+                renderTransportBadge(snap.tunnelTransport)
             }
             snap.tunnelState == TunnelClient.STATE_CONNECTING || snap.enrolling -> {
                 viewStatusDot.setBackgroundResource(R.drawable.dot_amber)
                 tvOnlineStatus.text = "连接中"
                 tvOnlineStatus.setTextColor(Color.parseColor("#B45309"))
+                renderTransportBadge(snap.tunnelTransport)
             }
             else -> {
                 viewStatusDot.setBackgroundResource(R.drawable.dot_red)
                 tvOnlineStatus.text = "重连中"
                 tvOnlineStatus.setTextColor(Color.parseColor("#B91C1C"))
+                renderTransportBadge(snap.tunnelTransport)
             }
         }
 
-        // Enterprise vs Standard badge
         if (snap.enterpriseMode) {
-            tvModeBadge.text = "企业专机 (Device Owner)"
+            tvModeBadge.text = "企业专机 (DO)"
             tvModeBadge.setBackgroundResource(R.drawable.pill_enterprise)
             tvModeBadge.setTextColor(Color.parseColor("#1D4ED8"))
         } else {
@@ -488,17 +711,586 @@ class MainActivity : Activity() {
         // Collapse & lock enrollment form once bound
         cardEnroll.visibility = if (snap.enrolled) View.GONE else View.VISIBLE
 
-        // Health row 1: Battery & OEM Keep-Alive
+        // 2. Business Profile Card
+        renderProfileCard(snap)
+
+        // 3. Agent Traffic & Quota Card
+        renderTrafficQuotaCard(snap.quota)
+
+        // 4. Local Hardware & Network Telemetry Card
+        renderTelemetryCard(snap)
+
+        // 5. Health Check Card & Keep-Alive Mode subtitle
+        tvKeepAliveDesc.text = "息屏策略：${keepAliveModeLabel(snap.keepAliveMode)} · 忽略电池优化与自启保护"
         applyPill(tvKeepAliveBadge, snap.batteryWhitelisted, "已就绪", "去开启")
-
-        // Health row 2: Accessibility Service
         applyPill(tvAccessibilityBadge, snap.accessibilityEnabled, "已开启", "去开启")
-
-        // Health row 3: 4G/5G Cellular Proxy NIC
         applyPill(tvCellularBadge, snap.cellularReady, "已就绪", "未就绪")
-
-        // Health row 4: Agent Version + live OTA progress/diagnostic status
         renderVersionRow(snap)
+
+        // Footer hint reflecting ops password protection status
+        tvFooterHint.text = if (snap.opsPasswordRequired) {
+            "PhoneManager v2 · 长按版本号进入运维诊断（已设密码保护）"
+        } else {
+            "PhoneManager v2 · 长按版本号进入运维诊断（免密）"
+        }
+    }
+
+    private fun renderTransportBadge(transport: String) {
+        val label = transport.trim()
+        if (label.isEmpty()) {
+            tvTunnelTransport.visibility = View.GONE
+            return
+        }
+        tvTunnelTransport.visibility = View.VISIBLE
+        tvTunnelTransport.text = label
+        if (label == TunnelClient.TRANSPORT_CELLULAR_FAILOVER) {
+            tvTunnelTransport.setBackgroundResource(R.drawable.pill_transport_failover)
+            tvTunnelTransport.setTextColor(Color.parseColor("#B45309"))
+        } else {
+            tvTunnelTransport.setBackgroundResource(R.drawable.pill_transport)
+            tvTunnelTransport.setTextColor(Color.parseColor("#1D4ED8"))
+        }
+    }
+
+    private fun renderProfileCard(snap: CoreManageService.UiSnapshot) {
+        if (!snap.enrolled) {
+            cardProfile.visibility = View.GONE
+            return
+        }
+        val profile = snap.profile
+        val owner = profile.ownerName.trim()
+        val wechat = profile.wechatAccount.trim()
+        val group = snap.groupName.ifBlank { profile.groupName }.trim()
+        val showPort = snap.showProxyPort && profile.proxyPort > 0
+        val remark = profile.remark.trim()
+        val customFields = profile.customFields.filter { it.label.isNotBlank() && it.value.isNotBlank() }
+
+        val hasAny = owner.isNotEmpty() ||
+            wechat.isNotEmpty() ||
+            group.isNotEmpty() ||
+            showPort ||
+            remark.isNotEmpty() ||
+            customFields.isNotEmpty()
+
+        if (!hasAny) {
+            cardProfile.visibility = View.GONE
+            return
+        }
+        cardProfile.visibility = View.VISIBLE
+
+        var hasPrev = false
+
+        if (owner.isNotEmpty()) {
+            rowProfileOwner.visibility = View.VISIBLE
+            tvProfileOwner.text = owner
+            hasPrev = true
+        } else {
+            rowProfileOwner.visibility = View.GONE
+        }
+
+        if (wechat.isNotEmpty()) {
+            divProfileWechat.visibility = if (hasPrev) View.VISIBLE else View.GONE
+            rowProfileWechat.visibility = View.VISIBLE
+            tvProfileWechat.text = wechat
+            hasPrev = true
+        } else {
+            divProfileWechat.visibility = View.GONE
+            rowProfileWechat.visibility = View.GONE
+        }
+
+        if (group.isNotEmpty()) {
+            divProfileGroup.visibility = if (hasPrev) View.VISIBLE else View.GONE
+            rowProfileGroup.visibility = View.VISIBLE
+            tvProfileGroup.text = group
+            hasPrev = true
+        } else {
+            divProfileGroup.visibility = View.GONE
+            rowProfileGroup.visibility = View.GONE
+        }
+
+        if (showPort) {
+            divProfileProxyPort.visibility = if (hasPrev) View.VISIBLE else View.GONE
+            rowProfileProxyPort.visibility = View.VISIBLE
+            val stateHint = if (profile.proxyPortEnabled) "启用" else "停用"
+            tvProfileProxyPort.text = ":${profile.proxyPort} ($stateHint)"
+            hasPrev = true
+        } else {
+            divProfileProxyPort.visibility = View.GONE
+            rowProfileProxyPort.visibility = View.GONE
+        }
+
+        if (remark.isNotEmpty()) {
+            divProfileRemark.visibility = if (hasPrev) View.VISIBLE else View.GONE
+            rowProfileRemark.visibility = View.VISIBLE
+            tvProfileRemark.text = remark
+            hasPrev = true
+        } else {
+            divProfileRemark.visibility = View.GONE
+            rowProfileRemark.visibility = View.GONE
+        }
+
+        if (customFields.isNotEmpty()) {
+            divProfileCustom.visibility = if (hasPrev) View.VISIBLE else View.GONE
+            layoutCustomFields.visibility = View.VISIBLE
+            if (customFields != lastCustomFieldsRendered) {
+                lastCustomFieldsRendered = customFields
+                rebuildCustomFieldViews(customFields)
+            }
+        } else {
+            divProfileCustom.visibility = View.GONE
+            layoutCustomFields.visibility = View.GONE
+            if (lastCustomFieldsRendered.isNotEmpty()) {
+                lastCustomFieldsRendered = emptyList()
+                layoutCustomFields.removeAllViews()
+            }
+        }
+    }
+
+    private fun rebuildCustomFieldViews(fields: List<AgentConfig.CustomField>) {
+        layoutCustomFields.removeAllViews()
+        fields.forEachIndexed { idx, field ->
+            if (idx > 0) {
+                val div = View(this).apply {
+                    setBackgroundColor(Color.parseColor("#EEF2F6"))
+                }
+                layoutCustomFields.addView(
+                    div,
+                    LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+                )
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                setPadding(0, dp(8), 0, dp(8))
+                setOnClickListener {
+                    copyToClipboard(field.label, field.value)
+                }
+            }
+            val tvLabel = TextView(this).apply {
+                text = field.label
+                textSize = 13f
+                setTextColor(Color.parseColor("#6B7280"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val tvValue = TextView(this).apply {
+                text = field.value
+                textSize = 13.5f
+                setTextColor(Color.parseColor("#1677FF"))
+                gravity = Gravity.END
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            row.addView(tvLabel, LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.WRAP_CONTENT))
+            row.addView(
+                tvValue,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(8)
+                }
+            )
+            layoutCustomFields.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+    }
+
+    private fun renderTrafficQuotaCard(quota: TrafficStatsTracker.QuotaStatus) {
+        val isCircuitOrExceeded = quota.circuitOpen || quota.exceeded
+        when {
+            isCircuitOrExceeded -> {
+                tvQuotaStatusBadge.text = if (quota.circuitOpen) "已达上限·熔断" else "已达上限"
+                tvQuotaStatusBadge.setBackgroundResource(R.drawable.pill_danger)
+                tvQuotaStatusBadge.setTextColor(Color.parseColor("#B91C1C"))
+                bannerQuotaCircuit.visibility = View.VISIBLE
+                tvQuotaBannerTitle.text = if (quota.circuitOpen) {
+                    "已达流量上限 · 4G 代理已自动暂停保护"
+                } else {
+                    "流量已达到配额上限"
+                }
+                val reasonPrefix = if (quota.reason.isNotBlank()) "${quota.reason}。" else ""
+                tvQuotaBannerReason.text = "${reasonPrefix}管控心跳保持在线，可由后台提额或临时解除限流。"
+            }
+            quota.warning -> {
+                tvQuotaStatusBadge.text = "流量预警"
+                tvQuotaStatusBadge.setBackgroundResource(R.drawable.pill_warn)
+                tvQuotaStatusBadge.setTextColor(Color.parseColor("#B45309"))
+                bannerQuotaCircuit.visibility = View.GONE
+            }
+            else -> {
+                tvQuotaStatusBadge.text = "流量正常"
+                tvQuotaStatusBadge.setBackgroundResource(R.drawable.pill_ok)
+                tvQuotaStatusBadge.setTextColor(Color.parseColor("#15803D"))
+                bannerQuotaCircuit.visibility = View.GONE
+            }
+        }
+
+        // Daily usage & progress bar
+        if (quota.dailyQuotaMb > 0L) {
+            val pct = quota.dailyPercent.coerceIn(0, 100)
+            tvTrafficTodayValue.text =
+                "${formatBytes(quota.dailyUsedBytes)} / ${formatQuotaMb(quota.dailyQuotaMb)} (${quota.dailyPercent}%)"
+            pbTrafficToday.visibility = View.VISIBLE
+            val barRes = selectQuotaProgressRes(quota.dailyPercent, quota.circuitOpen && quota.dailyPercent >= 100)
+            if (barRes != lastTodayBarResId) {
+                lastTodayBarResId = barRes
+                applyProgressBarDrawable(pbTrafficToday, barRes)
+            }
+            pbTrafficToday.progress = pct
+        } else {
+            val displayToday = maxOf(quota.dailyUsedBytes, quota.todayAgentBytes)
+            tvTrafficTodayValue.text = "${formatBytes(displayToday)} (不限)"
+            pbTrafficToday.visibility = View.GONE
+        }
+
+        // Monthly usage & progress bar
+        if (quota.monthlyQuotaMb > 0L) {
+            val pct = quota.monthlyPercent.coerceIn(0, 100)
+            tvTrafficMonthValue.text =
+                "${formatBytes(quota.monthlyUsedBytes)} / ${formatQuotaMb(quota.monthlyQuotaMb)} (${quota.monthlyPercent}%)"
+            pbTrafficMonth.visibility = View.VISIBLE
+            val barRes = selectQuotaProgressRes(quota.monthlyPercent, quota.circuitOpen && quota.monthlyPercent >= 100)
+            if (barRes != lastMonthBarResId) {
+                lastMonthBarResId = barRes
+                applyProgressBarDrawable(pbTrafficMonth, barRes)
+            }
+            pbTrafficMonth.progress = pct
+        } else {
+            val displayMonth = maxOf(quota.monthlyUsedBytes, quota.monthAgentBytes)
+            tvTrafficMonthValue.text = "${formatBytes(displayMonth)} (不限)"
+            pbTrafficMonth.visibility = View.GONE
+        }
+
+        tvTrafficBreakdownToday.text =
+            "今日拆分：4G 代理转发 ${formatBytes(quota.todayProxyBytes)} · 管控/OTA ${formatBytes(quota.todayControlOtaBytes)}"
+        tvTrafficBreakdownMonth.text =
+            "本月拆分：4G 代理转发 ${formatBytes(quota.monthProxyBytes)} · 管控/OTA ${formatBytes(quota.monthControlOtaBytes)}"
+    }
+
+    private fun selectQuotaProgressRes(percent: Int, hardRed: Boolean): Int = when {
+        hardRed || percent >= 100 -> R.drawable.progress_bar_danger
+        percent >= 80 -> R.drawable.progress_bar_warn
+        else -> R.drawable.progress_bar_blue
+    }
+
+    private fun applyProgressBarDrawable(bar: ProgressBar, resId: Int) {
+        val bounds = bar.progressDrawable?.bounds
+        val drawable = getDrawable(resId) ?: return
+        if (bounds != null && !bounds.isEmpty) {
+            drawable.bounds = bounds
+        }
+        bar.progressDrawable = drawable
+        val cur = bar.progress
+        bar.progress = 0
+        bar.progress = cur
+    }
+
+    private fun renderTelemetryCard(snap: CoreManageService.UiSnapshot) {
+        // Model & Android Version
+        tvTelModel.text = snap.modelDisplay.ifBlank { "${Build.BRAND} ${Build.MODEL}".trim() }
+        tvTelAndroid.text = snap.androidVersionDisplay.ifBlank { "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})" }
+
+        // Battery & Temperature
+        val batText = if (snap.batteryLevel >= 0) {
+            if (snap.isCharging) "${snap.batteryLevel}% (充电中)" else "${snap.batteryLevel}%"
+        } else {
+            "--%"
+        }
+        tvTelBattery.text = batText
+        tvTelBattery.setTextColor(
+            when {
+                snap.isCharging -> Color.parseColor("#15803D")
+                snap.batteryLevel in 0..19 -> Color.parseColor("#DC2626")
+                else -> Color.parseColor("#111827")
+            }
+        )
+        tvTelTemp.text = if (snap.batteryTempC > 0.1) {
+            String.format(Locale.US, "温度 %.1f°C", snap.batteryTempC)
+        } else {
+            "温度 --"
+        }
+
+        // Memory & Storage
+        tvTelMemory.text = if (snap.memoryTotalMb > 0L) {
+            "RAM ${formatMbToGb(snap.memoryUsedMb)}/${formatMbToGb(snap.memoryTotalMb)}"
+        } else {
+            "RAM --"
+        }
+        tvTelStorage.text = if (snap.storageTotalGb > 0L) {
+            String.format(Locale.US, "存储 %.1f/%d GB", snap.storageUsedGb, snap.storageTotalGb)
+        } else {
+            "存储 --"
+        }
+
+        // SIM Carrier, Network Type, Signal & Phone Number
+        val carrierPart = snap.carrier.trim()
+        val netPart = snap.networkType.trim()
+        tvTelCarrier.text = when {
+            carrierPart.isNotEmpty() && netPart.isNotEmpty() -> "$carrierPart · $netPart"
+            carrierPart.isNotEmpty() -> carrierPart
+            netPart.isNotEmpty() -> netPart
+            else -> "未检测到 SIM"
+        }
+        val signalStr = if (snap.signalDbm in -160..-1) "${snap.signalDbm} dBm" else "信号 --"
+        val phoneStr = snap.phoneNumber.trim()
+        tvTelSignalPhone.text = if (phoneStr.isNotEmpty()) "$signalStr · $phoneStr" else signalStr
+
+        // 4G Public Exit IP & Geo/ISP (Controlled by showPublicIp)
+        if (snap.showPublicIp) {
+            tilePublicIp.visibility = View.VISIBLE
+            val ip = snap.publicIp.trim()
+            if (ip.isNotEmpty()) {
+                tvTelPublicIp.text = ip
+                tvTelPublicIp.setTextColor(Color.parseColor("#111827"))
+                tvTelPublicIpCopy.visibility = View.VISIBLE
+            } else {
+                tvTelPublicIp.text = "等待蜂窝公网探测..."
+                tvTelPublicIp.setTextColor(Color.parseColor("#6B7280"))
+                tvTelPublicIpCopy.visibility = View.GONE
+            }
+            val metaParts = listOf(
+                snap.profile.publicIpLocation.trim(),
+                snap.profile.publicIpIsp.trim()
+            ).filter { it.isNotEmpty() }
+            if (metaParts.isNotEmpty()) {
+                tvTelPublicIpMeta.text = metaParts.joinToString(" · ")
+                tvTelPublicIpMeta.visibility = View.VISIBLE
+            } else {
+                tvTelPublicIpMeta.visibility = View.GONE
+            }
+        } else {
+            tilePublicIp.visibility = View.GONE
+        }
+
+        // Wi-Fi & Local LAN IP
+        val ssid = snap.wifiSsid.trim().ifBlank { "未连接 Wi-Fi" }
+        val lan = snap.localIp.trim().ifBlank { "--" }
+        tvTelWifiLan.text = "$ssid · $lan"
+        tvTelTunnelTag.text = "隧道: ${snap.tunnelTransport.ifBlank { TunnelClient.TRANSPORT_DEFAULT }}"
+
+        // Hardware IDs: IMEI / SN / UUID (Controlled by showHardwareIds)
+        if (snap.showHardwareIds) {
+            tileHardwareIds.visibility = View.VISIBLE
+            val parts = mutableListOf<String>()
+            if (snap.imei.isNotBlank()) parts.add("IMEI: ${snap.imei}")
+            if (snap.serialNumber.isNotBlank()) parts.add("SN: ${snap.serialNumber}")
+            parts.add("UUID: ${snap.deviceUuid}")
+            tvTelHardwareIds.text = parts.joinToString("  ·  ")
+        } else {
+            tileHardwareIds.visibility = View.GONE
+        }
+    }
+
+    private fun keepAliveModeLabel(mode: String): String =
+        when (ScreenKeepAliveCoordinator.normalizeMode(mode)) {
+            ScreenKeepAliveCoordinator.MODE_AGGRESSIVE -> "全天候强力"
+            ScreenKeepAliveCoordinator.MODE_STANDARD -> "标准省电"
+            else -> "智能息屏防杀"
+        }
+
+    private fun copyToClipboard(label: String, value: String) {
+        val clean = value.trim()
+        if (clean.isEmpty()) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(label, clean))
+            Toast.makeText(this, "已复制 $label", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "剪贴板服务不可用", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showHardwareIdCopyDialog(snap: CoreManageService.UiSnapshot) {
+        val items = mutableListOf<Pair<String, String>>()
+        if (snap.imei.isNotBlank()) items.add("IMEI" to snap.imei)
+        if (snap.serialNumber.isNotBlank()) items.add("SN 序列号" to snap.serialNumber)
+        if (snap.deviceUuid.isNotBlank()) items.add("设备 UUID" to snap.deviceUuid)
+
+        if (items.isEmpty()) return
+        if (items.size == 1) {
+            copyToClipboard(items[0].first, items[0].second)
+            return
+        }
+
+        val labels = mutableListOf<String>()
+        labels.add("复制全部硬件标识")
+        items.forEach { (k, v) -> labels.add("复制 $k ($v)") }
+
+        activeCopyDialog?.dismiss()
+        activeCopyDialog = AlertDialog.Builder(this)
+            .setTitle("复制硬件标识")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == 0) {
+                    val all = items.joinToString("\n") { "${it.first}: ${it.second}" }
+                    copyToClipboard("硬件标识", all)
+                } else {
+                    val pair = items[which - 1]
+                    copyToClipboard(pair.first, pair.second)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showOpsPasswordDialog() {
+        opsLockoutJob?.cancel()
+        activeOpsPasswordDialog?.dismiss()
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(14), dp(22), dp(6))
+        }
+
+        val tvHint = TextView(this).apply {
+            text = "已开启运维密码保护，请验证密码后进入运维诊断（离线断网亦可本地校验）。"
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#4B5563"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        container.addView(tvHint)
+
+        val etPassword = EditText(this).apply {
+            hint = "请输入运维密码"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            isSingleLine = true
+            setBackgroundResource(R.drawable.bg_input)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            textSize = 14f
+            setTextColor(Color.parseColor("#111827"))
+        }
+        container.addView(
+            etPassword,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            )
+        )
+
+        val cbShowPwd = CheckBox(this).apply {
+            text = "显示密码"
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#4B5563"))
+            setOnCheckedChangeListener { _, checked ->
+                val sel = etPassword.selectionEnd.coerceAtLeast(0)
+                etPassword.inputType = if (checked) {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                } else {
+                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                etPassword.setSelection(sel.coerceAtMost(etPassword.text?.length ?: 0))
+            }
+        }
+        container.addView(
+            cbShowPwd,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(6)
+            }
+        )
+
+        val tvError = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#DC2626"))
+            visibility = View.GONE
+            setPadding(0, dp(6), 0, 0)
+        }
+        container.addView(tvError)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("运维诊断密码验证")
+            .setView(container)
+            .setPositiveButton("验证并进入", null)
+            .setNegativeButton("取消", null)
+            .create()
+
+        fun startLockoutCountdown() {
+            opsLockoutJob?.cancel()
+            opsLockoutJob = activityScope.launch {
+                while (isActive && dialog.isShowing) {
+                    val remain = OpsPasswordGuard.checkLockoutRemainingSec(this@MainActivity)
+                    val posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                    if (remain > 0L) {
+                        posBtn?.isEnabled = false
+                        posBtn?.text = "已锁定 (${remain}s)"
+                        etPassword.isEnabled = false
+                        tvError.text = "连续输错次数过多，请 $remain 秒后再试"
+                        tvError.visibility = View.VISIBLE
+                        delay(1_000L)
+                    } else {
+                        posBtn?.isEnabled = true
+                        posBtn?.text = "验证并进入"
+                        etPassword.isEnabled = true
+                        if (tvError.text?.contains("秒后再试") == true || tvError.text?.contains("已锁定") == true) {
+                            tvError.visibility = View.GONE
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
+        fun submitPassword() {
+            val lockedSec = OpsPasswordGuard.checkLockoutRemainingSec(this)
+            if (lockedSec > 0L) {
+                startLockoutCountdown()
+                return
+            }
+            val pwd = etPassword.text?.toString().orEmpty()
+            if (pwd.isEmpty()) {
+                tvError.text = "请输入运维密码"
+                tvError.visibility = View.VISIBLE
+                return
+            }
+            val res = OpsPasswordGuard.verify(this, pwd)
+            if (res.ok) {
+                opsLockoutJob?.cancel()
+                dialog.dismiss()
+                showDiagnosticDialog()
+            } else {
+                tvError.text = res.message.ifBlank { "运维密码错误" }
+                tvError.visibility = View.VISIBLE
+                etPassword.selectAll()
+                if (res.lockedRemainingSec > 0L) {
+                    startLockoutCountdown()
+                }
+            }
+        }
+
+        etPassword.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitPassword()
+                true
+            } else {
+                false
+            }
+        }
+
+        dialog.setOnDismissListener {
+            opsLockoutJob?.cancel()
+            opsLockoutJob = null
+            if (activeOpsPasswordDialog === dialog) {
+                activeOpsPasswordDialog = null
+            }
+        }
+
+        activeOpsPasswordDialog = dialog
+        dialog.show()
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+            submitPassword()
+        }
+
+        if (OpsPasswordGuard.checkLockoutRemainingSec(this) > 0L) {
+            startLockoutCountdown()
+        }
     }
 
     private fun renderVersionRow(snap: CoreManageService.UiSnapshot) {
@@ -694,7 +1486,15 @@ class MainActivity : Activity() {
             sb.append("分组: ").append(snap.groupName).append('\n')
         }
         sb.append("状态: ").append(snap.tunnelState)
+            .append(" | 通道: ").append(snap.tunnelTransport)
         if (snap.statusDetail.isNotBlank()) sb.append(" · ").append(snap.statusDetail)
+        sb.append("\n保活策略: ").append(keepAliveModeLabel(snap.keepAliveMode))
+            .append(" | 运维锁: ").append(if (snap.opsPasswordRequired) "已开启" else "免密")
+        sb.append("\n今日/本月流量: ").append(formatBytes(maxOf(snap.quota.dailyUsedBytes, snap.quota.todayAgentBytes)))
+            .append(" / ").append(formatBytes(maxOf(snap.quota.monthlyUsedBytes, snap.quota.monthAgentBytes)))
+        if (snap.quota.circuitOpen) {
+            sb.append(" [已熔断保护]")
+        }
         if (snap.otaPhase.isNotBlank()) {
             sb.append("\nOTA: ").append(snap.otaPhase)
             if (snap.otaMessage.isNotBlank()) sb.append(" · ").append(snap.otaMessage)
@@ -1101,5 +1901,27 @@ class MainActivity : Activity() {
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun formatBytes(raw: Long): String {
+        val bytes = raw.coerceAtLeast(0L)
+        return when {
+            bytes < 1024L -> "$bytes B"
+            bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+            else -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    private fun formatQuotaMb(mb: Long): String = when {
+        mb >= 1024L && mb % 1024L == 0L -> "${mb / 1024L} GB"
+        mb >= 1024L -> String.format(Locale.US, "%.1f GB", mb / 1024.0)
+        else -> "$mb MB"
+    }
+
+    private fun formatMbToGb(mb: Long): String = when {
+        mb <= 0L -> "--"
+        mb < 1024L -> "${mb}M"
+        else -> String.format(Locale.US, "%.1fG", mb / 1024.0)
     }
 }

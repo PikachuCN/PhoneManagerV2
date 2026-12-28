@@ -165,10 +165,13 @@ type HeartbeatPayload struct {
 	MobileRxDelta         int64   `json:"mobileRxDelta"`
 	WifiTxDelta           int64   `json:"wifiTxDelta"`
 	WifiRxDelta           int64   `json:"wifiRxDelta"`
-	ProxyTxDelta          int64   `json:"proxyTxDelta"`
-	ProxyRxDelta          int64   `json:"proxyRxDelta"`
-	ApkDownloadBytesDelta int64   `json:"apkDownloadBytesDelta"`
-	LogUploadBytesDelta   int64   `json:"logUploadBytesDelta"`
+	ProxyTxDelta            int64   `json:"proxyTxDelta"`
+	ProxyRxDelta            int64   `json:"proxyRxDelta"`
+	AgentTxDelta            int64   `json:"agentTxDelta"`
+	AgentRxDelta            int64   `json:"agentRxDelta"`
+	AgentCellularBytesDelta int64   `json:"agentCellularBytesDelta"`
+	ApkDownloadBytesDelta   int64   `json:"apkDownloadBytesDelta"`
+	LogUploadBytesDelta     int64   `json:"logUploadBytesDelta"`
 	RemoteConfigHash      string  `json:"remoteConfigHash"`
 	PendingApk            *struct {
 		TaskID   uint   `json:"taskId"`
@@ -180,15 +183,17 @@ type HeartbeatPayload struct {
 
 // HeartbeatAckPayload is sent back to the Agent inside "heartbeat_ack".
 type HeartbeatAckPayload struct {
-	ServerTime          int64                `json:"serverTime"`
-	HeartbeatIntervalMs int64                `json:"heartbeatIntervalMs"`
-	RequestAppList      bool                 `json:"requestAppList"`
-	DeviceName          string               `json:"deviceName"`
-	AssetCode           string               `json:"assetCode"`
-	GroupName           string               `json:"groupName"`
-	RemoteConfig        RemoteConfigSnapshot `json:"remoteConfig"`
-	PendingCommands     []map[string]any     `json:"pendingCommands,omitempty"`
-	EnterprisePolicy    json.RawMessage      `json:"enterprisePolicy,omitempty"`
+	ServerTime          int64                 `json:"serverTime"`
+	HeartbeatIntervalMs int64                 `json:"heartbeatIntervalMs"`
+	RequestAppList      bool                  `json:"requestAppList"`
+	DeviceName          string                `json:"deviceName"`
+	AssetCode           string                `json:"assetCode"`
+	GroupName           string                `json:"groupName"`
+	DeviceProfile       *DeviceProfilePayload `json:"deviceProfile,omitempty"`
+	TrafficQuota        *TrafficQuotaSnapshot `json:"trafficQuota,omitempty"`
+	RemoteConfig        RemoteConfigSnapshot  `json:"remoteConfig"`
+	PendingCommands     []map[string]any      `json:"pendingCommands,omitempty"`
+	EnterprisePolicy    json.RawMessage       `json:"enterprisePolicy,omitempty"`
 }
 
 // HeartbeatProcessor handles incoming Agent heartbeats, logs, command acks, and app list diffs.
@@ -196,6 +201,7 @@ type HeartbeatProcessor struct {
 	db          *gorm.DB
 	otaSvc      *ota.Service
 	cfgCache    *RemoteConfigCache
+	quotaGuard  *TrafficQuotaGuard
 	seqGuard    *HeartbeatSeqGuard
 	geocoder    *Geocoder
 	ipIntel     *IPIntelService
@@ -208,11 +214,24 @@ func NewHeartbeatProcessor(db *gorm.DB, otaSvc *ota.Service, cfgCache *RemoteCon
 		db:          db,
 		otaSvc:      otaSvc,
 		cfgCache:    cfgCache,
+		quotaGuard:  NewTrafficQuotaGuard(db, cfgCache),
 		seqGuard:    NewHeartbeatSeqGuard(),
 		geocoder:    geocoder,
 		ipIntel:     ipIntel,
 		externalURL: externalURL,
 	}
+}
+
+// SetQuotaGuard attaches a shared TrafficQuotaGuard instance.
+func (p *HeartbeatProcessor) SetQuotaGuard(g *TrafficQuotaGuard) {
+	if g != nil {
+		p.quotaGuard = g
+	}
+}
+
+// QuotaGuard returns the active TrafficQuotaGuard used by this processor.
+func (p *HeartbeatProcessor) QuotaGuard() *TrafficQuotaGuard {
+	return p.quotaGuard
 }
 
 // SetGeoResolver attaches the offline OwnCore GeoIP/ASN/QQWry resolver for zero-rate-limit IP enrichment.
@@ -346,8 +365,9 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 	}
 
 	// Idempotent traffic accounting protected by HeartbeatSeqGuard
+	var refreshedQuota *TrafficQuotaSnapshot
 	if p.seqGuard.ShouldApply(dev.ID, hb.HeartbeatSeq) {
-		p.applyTrafficDelta(dev.ID, &hb)
+		refreshedQuota = p.applyTrafficDelta(dev.ID, &hb)
 	}
 
 	// Trigger async AMap reverse geocoding (500m cache) and fallback IP risk intel enrichment
@@ -413,6 +433,12 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 		pendingCmds = append(pendingCmds, p.otaSvc.PendingCommandsForDevice(dev.ID, p.externalURL)...)
 	}
 
+	// Reload latest device snapshot so profile reflects updated geo/phoneNumber/etc.
+	var freshDev model.Device
+	if err := p.db.First(&freshDev, dev.ID).Error; err == nil {
+		dev = freshDev
+	}
+
 	groupName := ""
 	if dev.GroupID > 0 {
 		var grp model.DeviceGroup
@@ -425,6 +451,14 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 		assetCode = strings.TrimSpace(dev.McmsAssetCode)
 	}
 
+	profile := BuildDeviceProfile(p.db, &dev, groupName)
+	var quotaSnap TrafficQuotaSnapshot
+	if refreshedQuota != nil {
+		quotaSnap = *refreshedQuota
+	} else if p.quotaGuard != nil {
+		quotaSnap = p.quotaGuard.EvaluateDevice(&dev)
+	}
+
 	ack := &HeartbeatAckPayload{
 		ServerTime:          now.UnixMilli(),
 		HeartbeatIntervalMs: dev.HeartbeatIntervalMs,
@@ -432,6 +466,8 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 		DeviceName:          dev.Name,
 		AssetCode:           assetCode,
 		GroupName:           groupName,
+		DeviceProfile:       profile,
+		TrafficQuota:        &quotaSnap,
 		RemoteConfig:        ackCfg,
 		PendingCommands:     pendingCmds,
 	}
@@ -441,46 +477,64 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 	return ack, nil
 }
 
-func (p *HeartbeatProcessor) applyTrafficDelta(deviceID uint, hb *HeartbeatPayload) {
+func (p *HeartbeatProcessor) applyTrafficDelta(deviceID uint, hb *HeartbeatPayload) *TrafficQuotaSnapshot {
 	if hb.MobileTxDelta <= 0 && hb.MobileRxDelta <= 0 &&
 		hb.WifiTxDelta <= 0 && hb.WifiRxDelta <= 0 &&
 		hb.ProxyTxDelta <= 0 && hb.ProxyRxDelta <= 0 &&
+		hb.AgentTxDelta <= 0 && hb.AgentRxDelta <= 0 &&
+		hb.AgentCellularBytesDelta <= 0 &&
 		hb.ApkDownloadBytesDelta <= 0 && hb.LogUploadBytesDelta <= 0 {
-		return
+		return nil
 	}
 
 	today := time.Now().Format("2006-01-02")
+	if p.quotaGuard != nil {
+		today = p.quotaGuard.now().Format("2006-01-02")
+	}
 	row := model.DeviceTrafficDaily{
-		DeviceID:         deviceID,
-		Date:             today,
-		MobileTxBytes:    maxZero(hb.MobileTxDelta),
-		MobileRxBytes:    maxZero(hb.MobileRxDelta),
-		WifiTxBytes:      maxZero(hb.WifiTxDelta),
-		WifiRxBytes:      maxZero(hb.WifiRxDelta),
-		ProxyTxBytes:     maxZero(hb.ProxyTxDelta),
-		ProxyRxBytes:     maxZero(hb.ProxyRxDelta),
-		ApkDownloadBytes: maxZero(hb.ApkDownloadBytesDelta),
-		LogUploadBytes:   maxZero(hb.LogUploadBytesDelta),
-		UpdatedAt:        time.Now().UTC(),
+		DeviceID:           deviceID,
+		Date:               today,
+		MobileTxBytes:      maxZero(hb.MobileTxDelta),
+		MobileRxBytes:      maxZero(hb.MobileRxDelta),
+		WifiTxBytes:        maxZero(hb.WifiTxDelta),
+		WifiRxBytes:        maxZero(hb.WifiRxDelta),
+		ProxyTxBytes:       maxZero(hb.ProxyTxDelta),
+		ProxyRxBytes:       maxZero(hb.ProxyRxDelta),
+		AgentTxBytes:       maxZero(hb.AgentTxDelta),
+		AgentRxBytes:       maxZero(hb.AgentRxDelta),
+		AgentCellularBytes: maxZero(hb.AgentCellularBytesDelta),
+		ApkDownloadBytes:   maxZero(hb.ApkDownloadBytesDelta),
+		LogUploadBytes:     maxZero(hb.LogUploadBytesDelta),
+		UpdatedAt:          time.Now().UTC(),
 	}
 
 	err := p.db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "device_id"}, {Name: "date"}},
 		DoUpdates: clause.Assignments(map[string]any{
-			"mobile_tx_bytes":    gorm.Expr("mobile_tx_bytes + ?", row.MobileTxBytes),
-			"mobile_rx_bytes":    gorm.Expr("mobile_rx_bytes + ?", row.MobileRxBytes),
-			"wifi_tx_bytes":      gorm.Expr("wifi_tx_bytes + ?", row.WifiTxBytes),
-			"wifi_rx_bytes":      gorm.Expr("wifi_rx_bytes + ?", row.WifiRxBytes),
-			"proxy_tx_bytes":     gorm.Expr("proxy_tx_bytes + ?", row.ProxyTxBytes),
-			"proxy_rx_bytes":     gorm.Expr("proxy_rx_bytes + ?", row.ProxyRxBytes),
-			"apk_download_bytes": gorm.Expr("apk_download_bytes + ?", row.ApkDownloadBytes),
-			"log_upload_bytes":   gorm.Expr("log_upload_bytes + ?", row.LogUploadBytes),
-			"updated_at":         time.Now().UTC(),
+			"mobile_tx_bytes":      gorm.Expr("mobile_tx_bytes + ?", row.MobileTxBytes),
+			"mobile_rx_bytes":      gorm.Expr("mobile_rx_bytes + ?", row.MobileRxBytes),
+			"wifi_tx_bytes":        gorm.Expr("wifi_tx_bytes + ?", row.WifiTxBytes),
+			"wifi_rx_bytes":        gorm.Expr("wifi_rx_bytes + ?", row.WifiRxBytes),
+			"proxy_tx_bytes":       gorm.Expr("proxy_tx_bytes + ?", row.ProxyTxBytes),
+			"proxy_rx_bytes":       gorm.Expr("proxy_rx_bytes + ?", row.ProxyRxBytes),
+			"agent_tx_bytes":       gorm.Expr("agent_tx_bytes + ?", row.AgentTxBytes),
+			"agent_rx_bytes":       gorm.Expr("agent_rx_bytes + ?", row.AgentRxBytes),
+			"agent_cellular_bytes": gorm.Expr("agent_cellular_bytes + ?", row.AgentCellularBytes),
+			"apk_download_bytes":   gorm.Expr("apk_download_bytes + ?", row.ApkDownloadBytes),
+			"log_upload_bytes":     gorm.Expr("log_upload_bytes + ?", row.LogUploadBytes),
+			"updated_at":           time.Now().UTC(),
 		}),
 	}).Create(&row).Error
 	if err != nil {
 		log.Printf("[heartbeat] update daily traffic for device %d failed: %v", deviceID, err)
+		return nil
 	}
+	if p.quotaGuard != nil {
+		if snap, ok := p.quotaGuard.RefreshDevice(deviceID); ok {
+			return &snap
+		}
+	}
+	return nil
 }
 
 func maxZero(v int64) int64 {

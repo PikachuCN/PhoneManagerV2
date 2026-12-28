@@ -26,6 +26,7 @@ type Server struct {
 	hub    *tunnel.Hub
 	cfg    config.Socks5Config
 	router *Router
+	quota  QuotaChecker
 
 	mu        sync.Mutex
 	ln        net.Listener
@@ -44,6 +45,14 @@ func NewServer(db *gorm.DB, hub *tunnel.Hub, cfg config.Socks5Config) *Server {
 		hub:    hub,
 		cfg:    cfg,
 		router: NewRouter(db, hub, time.Duration(cfg.StickyTTLSeconds)*time.Second),
+	}
+}
+
+// SetQuotaChecker attaches a TrafficQuotaGuard to both the unified server and its smart router.
+func (s *Server) SetQuotaChecker(q QuotaChecker) {
+	s.quota = q
+	if s.router != nil {
+		s.router.SetQuotaChecker(q)
 	}
 }
 
@@ -210,6 +219,12 @@ func (s *Server) handleUnifiedConn(rawConn net.Conn) {
 
 	dev, err := s.router.SelectDevice(acc, dir)
 	if err != nil {
+		var qErr *QuotaExceededError
+		if errors.As(err, &qErr) {
+			_ = writeReply(pc, RepConnectionNotAllow)
+			s.recordAccessLogWithProto(acc.ID, acc.Username, qErr.DeviceID, boundPort, "socks5", clientIP, req.Host, int(req.Port), "quota_exceeded", err.Error(), 0, 0, start)
+			return
+		}
 		_ = writeReply(pc, RepHostUnreachable)
 		s.recordAccessLogWithProto(acc.ID, acc.Username, 0, boundPort, "socks5", clientIP, req.Host, int(req.Port), "dial_failed", err.Error(), 0, 0, start)
 		return
@@ -221,7 +236,11 @@ func (s *Server) handleUnifiedConn(rawConn net.Conn) {
 	cancel()
 	if err != nil {
 		_ = writeReply(pc, socks5ReplyForTunnelErr(err))
-		s.recordAccessLogWithProto(acc.ID, acc.Username, dev.ID, boundPort, "socks5", clientIP, req.Host, int(req.Port), "dial_failed", err.Error(), 0, 0, start)
+		logStatus := "dial_failed"
+		if errCode, _ := tunnel.FriendlyReplyError(err); errCode == "quota_exceeded" {
+			logStatus = "quota_exceeded"
+		}
+		s.recordAccessLogWithProto(acc.ID, acc.Username, dev.ID, boundPort, "socks5", clientIP, req.Host, int(req.Port), logStatus, err.Error(), 0, 0, start)
 		return
 	}
 	defer remoteStream.Close()
@@ -337,6 +356,8 @@ func (s *Server) updateTrafficCounters(accountID, deviceID uint, portID uint, tx
 		}).Create(&row).Error
 		if err != nil {
 			log.Printf("[socks5] update daily traffic error: %v", err)
+		} else if s.quota != nil {
+			s.quota.RecordProxyTraffic(deviceID, tx, rx)
 		}
 	}
 }

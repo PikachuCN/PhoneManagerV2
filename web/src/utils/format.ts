@@ -79,3 +79,39 @@ export const IP_RISK_COLOR: Record<string, string> = {
   clean: 'green',
   unknown: 'default',
 };
+
+export function parseDeviceCustomFields(
+  raw?: string | API.DeviceCustomField[] | null,
+): API.DeviceCustomField[] {
+  if (!raw) return [];
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .map((item: any) => ({
+      label: String(item?.label ?? '').trim(),
+      value: String(item?.value ?? '').trim(),
+    }))
+    .filter((item) => item.label || item.value)
+    .slice(0, 12);
+}
+
+export function serializeDeviceCustomFields(items?: API.DeviceCustomField[] | null): string {
+  if (!Array.isArray(items) || items.length === 0) return '[]';
+  const cleaned = items
+    .map((item) => ({
+      label: String(item?.label ?? '').trim(),
+      value: String(item?.value ?? '').trim(),
+    }))
+    .filter((item) => item.label && item.value)
+    .slice(0, 12);
+  return JSON.stringify(cleaned);
+}

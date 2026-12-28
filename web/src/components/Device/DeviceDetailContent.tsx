@@ -1,17 +1,22 @@
 import {
   AppstoreOutlined,
   CopyOutlined,
+  DashboardOutlined,
   DatabaseOutlined,
   DeleteOutlined,
   FileTextOutlined,
   GlobalOutlined,
+  IdcardOutlined,
   KeyOutlined,
   LockOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
+  StopOutlined,
   SyncOutlined,
   ThunderboltOutlined,
+  UnlockOutlined,
   WarningOutlined,
+  WechatOutlined,
 } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components';
 import { useAccess } from '@umijs/max';
@@ -61,6 +66,7 @@ import {
   queryDeviceApps,
   resetDeviceSecret,
   sendDeviceCommand,
+  setDeviceQuotaBypass,
   updateDevice,
   updateEnterprisePolicy,
 } from '@/services/device';
@@ -72,6 +78,7 @@ import {
   formatTime,
   IP_RISK_COLOR,
   MCMS_STATUS_MAP,
+  parseDeviceCustomFields,
 } from '@/utils/format';
 
 function parsePolicy(raw: API.EnterprisePolicy | string | undefined): API.EnterprisePolicy {
@@ -145,6 +152,7 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
     typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1',
   );
   const [testingProxy, setTestingProxy] = useState(false);
+  const [quotaBypassLoading, setQuotaBypassLoading] = useState(false);
 
   const handleTabChange = (next: string) => {
     if (activeTab === undefined) {
@@ -298,10 +306,76 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
     });
   };
 
+  const handleQuotaBypass = async (mode: API.DeviceQuotaBypassMode) => {
+    if (!deviceId) return;
+    setQuotaBypassLoading(true);
+    try {
+      await setDeviceQuotaBypass(deviceId, mode);
+      const labelMap: Record<API.DeviceQuotaBypassMode, string> = {
+        today: '已解除今日流量限流（当日内豁免熔断）',
+        month: '已解除本月流量限流（当月内豁免熔断）',
+        clear: '已恢复流量配额自动熔断保护',
+      };
+      message.success(labelMap[mode]);
+      await Promise.all([loadDetail(), loadCharts()]);
+      onUpdated?.();
+    } finally {
+      setQuotaBypassLoading(false);
+    }
+  };
+
   const mcmsMeta = MCMS_STATUS_MAP[device?.mcmsAssetStatus || ''] || {
     text: device?.mcmsAssetStatus || '未同步',
     color: 'default',
   };
+
+  const customFields = parseDeviceCustomFields(device?.customFields);
+  const effectiveOwnerName = device?.ownerName?.trim() || device?.mcmsCustodianName?.trim() || '';
+  const ownerFromMcms = !device?.ownerName?.trim() && Boolean(device?.mcmsCustodianName?.trim());
+  const effectiveAssetCode = device?.assetCode?.trim() || device?.mcmsAssetCode?.trim() || '';
+
+  const trafSummary = trafficResp?.summary;
+  const todayAgentBytes = trafSummary?.todayAgentBytes ?? device?.todayAgentBytes ?? 0;
+  const todayProxyBytes = trafSummary?.todayProxyBytes ?? device?.todayProxyBytes ?? 0;
+  const todayCellularBytes = trafSummary?.todayCellularBytes ?? device?.todayCellularBytes ?? 0;
+  const monthAgentBytes = trafSummary?.monthAgentBytes ?? device?.monthAgentBytes ?? 0;
+  const monthProxyBytes = trafSummary?.monthProxyBytes ?? device?.monthProxyBytes ?? 0;
+  const monthCellularBytes = trafSummary?.monthCellularBytes ?? device?.monthCellularBytes ?? 0;
+  const effectiveDailyQuotaMb =
+    trafSummary?.effectiveDailyQuotaMb ??
+    device?.effectiveDailyQuotaMb ??
+    device?.dailyQuotaMb ??
+    0;
+  const effectiveMonthlyQuotaMb =
+    trafSummary?.effectiveMonthlyQuotaMb ??
+    device?.effectiveMonthlyQuotaMb ??
+    device?.monthlyQuotaMb ??
+    0;
+  const quotaExceeded = trafSummary?.quotaExceeded ?? device?.quotaExceeded ?? false;
+  const quotaReason = trafSummary?.quotaReason || device?.quotaReason || '';
+  const quotaBypassPeriod = trafSummary?.quotaBypassPeriod || device?.quotaBypassPeriod || '';
+
+  const buildQuotaBar = (usedBytes: number, quotaMb: number) => {
+    if (!quotaMb || quotaMb <= 0) {
+      return { enabled: false, percent: 0, strokeColor: '#1677ff', status: 'normal' as const };
+    }
+    const limitBytes = quotaMb * 1024 * 1024;
+    const rawPct = (usedBytes / limitBytes) * 100;
+    const percent = Math.min(100, Math.round(rawPct));
+    const isOver = rawPct >= 100;
+    const isWarn = rawPct >= 80 && !isOver;
+    return {
+      enabled: true,
+      percent,
+      strokeColor: isOver ? '#ef4444' : isWarn ? '#f59e0b' : '#1677ff',
+      status: isOver ? ('exception' as const) : isWarn ? ('active' as const) : ('normal' as const),
+    };
+  };
+
+  const todayQuotaUsedBytes = Math.max(todayCellularBytes, todayProxyBytes) || todayAgentBytes;
+  const monthQuotaUsedBytes = Math.max(monthCellularBytes, monthProxyBytes) || monthAgentBytes;
+  const dailyBar = buildQuotaBar(todayQuotaUsedBytes, effectiveDailyQuotaMb);
+  const monthlyBar = buildQuotaBar(monthQuotaUsedBytes, effectiveMonthlyQuotaMb);
 
   const securityScore = (() => {
     let score = 100;
@@ -320,7 +394,9 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
 
   const trafficChartData = (trafficResp?.daily || []).map((t) => ({
     date: t.date?.slice(5) || t.date,
+    agentMB: Number((((t.agentTxBytes || 0) + (t.agentRxBytes || 0)) / 1024 / 1024).toFixed(2)),
     proxyMB: Number((((t.proxyTxBytes || 0) + (t.proxyRxBytes || 0)) / 1024 / 1024).toFixed(2)),
+    cellularMB: Number(((t.agentCellularBytes || 0) / 1024 / 1024).toFixed(2)),
     systemMB: Number((((t.apkDownloadBytes || 0) + (t.logUploadBytes || 0)) / 1024 / 1024).toFixed(2)),
   }));
 
@@ -336,6 +412,357 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
             children: (
               <Row gutter={[16, 16]}>
                 <Col xs={24} xl={16}>
+                  <ProCard
+                    title={
+                      <Space>
+                        <IdcardOutlined style={{ color: '#2563eb' }} />
+                        <span>业务归属档案与自定义字段</span>
+                      </Space>
+                    }
+                    bordered
+                    style={{ marginBottom: 16 }}
+                  >
+                    <AdaptiveDescriptions
+                      maxColumns={3}
+                      twoColMinWidth={580}
+                      threeColMinWidth={960}
+                      size="small"
+                      bordered
+                    >
+                      <Descriptions.Item label="手机编号">
+                        {effectiveAssetCode ? (
+                          <Space size={4}>
+                            <Tag color="geekblue" className="pm-mono" style={{ marginInlineEnd: 0 }}>
+                              {effectiveAssetCode}
+                            </Tag>
+                            <Button
+                              type="text"
+                              size="small"
+                              style={{ padding: '0 4px', height: 20 }}
+                              icon={<CopyOutlined style={{ fontSize: 12 }} />}
+                              onClick={() =>
+                                copyText(effectiveAssetCode, `已复制手机编号 ${effectiveAssetCode}`)
+                              }
+                            />
+                          </Space>
+                        ) : (
+                          '-'
+                        )}
+                      </Descriptions.Item>
+                      <Descriptions.Item label="归属人">
+                        {effectiveOwnerName ? (
+                          <Space size={4} wrap>
+                            <span style={{ fontWeight: 500 }}>{effectiveOwnerName}</span>
+                            {ownerFromMcms && (
+                              <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>MCMS 保管人</Tag>
+                            )}
+                          </Space>
+                        ) : (
+                          '-'
+                        )}
+                      </Descriptions.Item>
+                      <Descriptions.Item label="微信号 / 业务账号">
+                        {device?.wechatAccount?.trim() ? (
+                          <Space size={4}>
+                            <WechatOutlined style={{ color: '#16a34a' }} />
+                            <span className="pm-mono">{device.wechatAccount}</span>
+                            <Button
+                              type="text"
+                              size="small"
+                              style={{ padding: '0 4px', height: 20 }}
+                              icon={<CopyOutlined style={{ fontSize: 12 }} />}
+                              onClick={() =>
+                                copyText(
+                                  device.wechatAccount || '',
+                                  `已复制微信号 ${device.wechatAccount}`,
+                                )
+                              }
+                            />
+                          </Space>
+                        ) : (
+                          '-'
+                        )}
+                      </Descriptions.Item>
+                      <Descriptions.Item label="所属分组">
+                        {device?.groupName || '未分组'}
+                      </Descriptions.Item>
+                      <Descriptions.Item label="手机号码">
+                        {device?.phoneNumber || '-'}
+                      </Descriptions.Item>
+                      <Descriptions.Item label="备注说明">
+                        <span style={{ overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                          {device?.remark || '-'}
+                        </span>
+                      </Descriptions.Item>
+                    </AdaptiveDescriptions>
+
+                    {customFields.length > 0 && (
+                      <div style={{ marginTop: 12 }}>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: '#64748b',
+                            marginBottom: 8,
+                            fontWeight: 500,
+                          }}
+                        >
+                          自定义展示字段（共 {customFields.length} 项，点击可复制内容）：
+                        </div>
+                        <Space size={[8, 8]} wrap>
+                          {customFields.map((cf, idx) => (
+                            <Tag
+                              key={`${cf.label}-${idx}`}
+                              color="blue"
+                              style={{
+                                cursor: 'pointer',
+                                marginInlineEnd: 0,
+                                padding: '3px 10px',
+                                fontSize: 12,
+                              }}
+                              onClick={() => copyText(cf.value, `已复制 ${cf.label}：${cf.value}`)}
+                            >
+                              <span style={{ opacity: 0.78 }}>{cf.label}：</span>
+                              <b className="pm-mono">{cf.value}</b>
+                            </Tag>
+                          ))}
+                        </Space>
+                      </div>
+                    )}
+                  </ProCard>
+
+                  <ProCard
+                    title={
+                      <Space wrap size={8}>
+                        <DashboardOutlined style={{ color: '#0284c7' }} />
+                        <span>Agent 流量监测与日/月限额熔断保护</span>
+                        {quotaExceeded ? (
+                          <Tag color="error" icon={<StopOutlined />} style={{ marginInlineEnd: 0 }}>
+                            超额熔断中
+                          </Tag>
+                        ) : quotaBypassPeriod ? (
+                          <Tag color="gold" icon={<UnlockOutlined />} style={{ marginInlineEnd: 0 }}>
+                            临时解封 ({quotaBypassPeriod})
+                          </Tag>
+                        ) : (
+                          <Tag color="success" style={{ marginInlineEnd: 0 }}>
+                            正常
+                          </Tag>
+                        )}
+                      </Space>
+                    }
+                    bordered
+                    style={{ marginBottom: 16 }}
+                    headStyle={{ flexWrap: 'wrap', gap: 8 }}
+                    extra={
+                      access.canEditDevice && (
+                        <Space size={6} wrap>
+                          <Button
+                            size="small"
+                            icon={<UnlockOutlined />}
+                            loading={quotaBypassLoading}
+                            onClick={() => handleQuotaBypass('today')}
+                          >
+                            解除今日限流
+                          </Button>
+                          <Button
+                            size="small"
+                            icon={<UnlockOutlined />}
+                            loading={quotaBypassLoading}
+                            onClick={() => handleQuotaBypass('month')}
+                          >
+                            解除本月限流
+                          </Button>
+                          <Button
+                            size="small"
+                            danger={Boolean(quotaBypassPeriod)}
+                            icon={<StopOutlined />}
+                            loading={quotaBypassLoading}
+                            onClick={() => handleQuotaBypass('clear')}
+                          >
+                            恢复限流
+                          </Button>
+                        </Space>
+                      )
+                    }
+                  >
+                    {quotaExceeded && (
+                      <Alert
+                        type="error"
+                        showIcon
+                        style={{ marginBottom: 14 }}
+                        message="已触发流量超额熔断 · 4G 代理转发与蜂窝 OTA 已自动暂停保护"
+                        description={`${
+                          quotaReason || '设备流量已达到当前生效的日/月限额'
+                        }。管控隧道保持极低频轻量心跳在线，可随时点击右上角「解除今日限流 / 解除本月限流」即时恢复。`}
+                      />
+                    )}
+                    {!quotaExceeded && quotaBypassPeriod && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        style={{ marginBottom: 14 }}
+                        message={`当前处于管理员临时解封期（豁免周期：${quotaBypassPeriod}）`}
+                        description="该周期内流量超额自动熔断已暂时豁免；如需立即重新启用限流保护，请点击右上角「恢复限流」。"
+                      />
+                    )}
+
+                    <Row gutter={[16, 16]}>
+                      <Col xs={24} md={12}>
+                        <div
+                          style={{
+                            border: '1px solid #e2e8f0',
+                            borderRadius: 10,
+                            padding: '12px 14px',
+                            background: '#f8fafc',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              marginBottom: 6,
+                            }}
+                          >
+                            <Typography.Text strong>今日流量与日限额</Typography.Text>
+                            <Tag color={dailyBar.enabled ? 'blue' : 'default'} style={{ marginInlineEnd: 0 }}>
+                              {dailyBar.enabled
+                                ? `日限额 ${formatSizeMB(effectiveDailyQuotaMb)}`
+                                : '日限额：不限'}
+                            </Tag>
+                          </div>
+                          {dailyBar.enabled ? (
+                            <Progress
+                              percent={dailyBar.percent}
+                              status={quotaExceeded && dailyBar.percent >= 100 ? 'exception' : dailyBar.status}
+                              strokeColor={dailyBar.strokeColor}
+                              format={(p) =>
+                                `${formatBytes(todayQuotaUsedBytes)} / ${formatSizeMB(effectiveDailyQuotaMb)} (${p}%)`
+                              }
+                            />
+                          ) : (
+                            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 6 }}>
+                              当前未配置日流量上限（可在设备编辑或远程配置中设定）
+                            </div>
+                          )}
+                          <Space size={12} wrap style={{ marginTop: 8, fontSize: 12 }}>
+                            <span>
+                              <span style={{ color: '#64748b' }}>Agent 总流量：</span>
+                              <b className="pm-mono">{formatBytes(todayAgentBytes)}</b>
+                            </span>
+                            <span>
+                              <span style={{ color: '#64748b' }}>4G 代理转发：</span>
+                              <b className="pm-mono" style={{ color: '#1677ff' }}>
+                                {formatBytes(todayProxyBytes)}
+                              </b>
+                            </span>
+                            <span>
+                              <span style={{ color: '#64748b' }}>蜂窝计量：</span>
+                              <b className="pm-mono" style={{ color: '#d97706' }}>
+                                {formatBytes(todayCellularBytes)}
+                              </b>
+                            </span>
+                          </Space>
+                        </div>
+                      </Col>
+
+                      <Col xs={24} md={12}>
+                        <div
+                          style={{
+                            border: '1px solid #e2e8f0',
+                            borderRadius: 10,
+                            padding: '12px 14px',
+                            background: '#f8fafc',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              marginBottom: 6,
+                            }}
+                          >
+                            <Typography.Text strong>本月流量与月限额</Typography.Text>
+                            <Tag color={monthlyBar.enabled ? 'purple' : 'default'} style={{ marginInlineEnd: 0 }}>
+                              {monthlyBar.enabled
+                                ? `月限额 ${formatSizeMB(effectiveMonthlyQuotaMb)}`
+                                : '月限额：不限'}
+                            </Tag>
+                          </div>
+                          {monthlyBar.enabled ? (
+                            <Progress
+                              percent={monthlyBar.percent}
+                              status={
+                                quotaExceeded && monthlyBar.percent >= 100
+                                  ? 'exception'
+                                  : monthlyBar.status
+                              }
+                              strokeColor={monthlyBar.strokeColor}
+                              format={(p) =>
+                                `${formatBytes(monthQuotaUsedBytes)} / ${formatSizeMB(effectiveMonthlyQuotaMb)} (${p}%)`
+                              }
+                            />
+                          ) : (
+                            <div style={{ fontSize: 12, color: '#64748b', marginBottom: 6 }}>
+                              当前未配置月流量上限（可在设备编辑或远程配置中设定）
+                            </div>
+                          )}
+                          <Space size={12} wrap style={{ marginTop: 8, fontSize: 12 }}>
+                            <span>
+                              <span style={{ color: '#64748b' }}>Agent 总流量：</span>
+                              <b className="pm-mono">{formatBytes(monthAgentBytes)}</b>
+                            </span>
+                            <span>
+                              <span style={{ color: '#64748b' }}>4G 代理转发：</span>
+                              <b className="pm-mono" style={{ color: '#1677ff' }}>
+                                {formatBytes(monthProxyBytes)}
+                              </b>
+                            </span>
+                            <span>
+                              <span style={{ color: '#64748b' }}>蜂窝计量：</span>
+                              <b className="pm-mono" style={{ color: '#d97706' }}>
+                                {formatBytes(monthCellularBytes)}
+                              </b>
+                            </span>
+                          </Space>
+                        </div>
+                      </Col>
+                    </Row>
+
+                    <div
+                      style={{
+                        marginTop: 12,
+                        paddingTop: 10,
+                        borderTop: '1px dashed #e2e8f0',
+                        fontSize: 12,
+                        color: '#475569',
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: 16,
+                      }}
+                    >
+                      <span>
+                        近 30 天 Agent 总流量：
+                        <b className="pm-mono">{formatBytes(trafSummary?.agentBytes ?? 0)}</b>
+                      </span>
+                      <span>
+                        近 30 天 4G 代理转发：
+                        <b className="pm-mono">{formatBytes(trafSummary?.proxyBytes ?? 0)}</b>
+                      </span>
+                      <span>
+                        近 30 天蜂窝计量：
+                        <b className="pm-mono">
+                          {formatBytes(trafSummary?.agentCellularBytes ?? 0)}
+                        </b>
+                      </span>
+                      <span>
+                        近 30 天系统/OTA 开销：
+                        <b className="pm-mono">{formatBytes(trafSummary?.systemBytes ?? 0)}</b>
+                      </span>
+                    </div>
+                  </ProCard>
+
                   <ProCard title="设备硬件与网络档案" bordered style={{ marginBottom: 16 }}>
                     <AdaptiveDescriptions
                       maxColumns={3}
@@ -730,7 +1157,9 @@ const DeviceDetailContent: React.FC<DeviceDetailContentProps> = ({
                             <YAxis />
                             <Tooltip />
                             <Legend />
+                            <Bar dataKey="agentMB" name="Agent 总流量 (MB)" fill="#6366f1" radius={[4, 4, 0, 0]} />
                             <Bar dataKey="proxyMB" name="4G 代理流量 (MB)" fill="#1677ff" radius={[4, 4, 0, 0]} />
+                            <Bar dataKey="cellularMB" name="蜂窝计量流量 (MB)" fill="#f59e0b" radius={[4, 4, 0, 0]} />
                             <Bar dataKey="systemMB" name="系统开销 (MB)" fill="#10b981" radius={[4, 4, 0, 0]} />
                           </BarChart>
                         </ResponsiveContainer>

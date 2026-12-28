@@ -1,5 +1,9 @@
 package com.mcms.phonemanager.agent.tunnel
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import com.mcms.phonemanager.agent.core.AgentConfig
 import com.mcms.phonemanager.agent.core.RingLogBuffer
 import kotlinx.coroutines.CoroutineScope
@@ -8,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -17,33 +22,82 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 
 /**
- * Persistent WebSocket + Smux v2 reverse tunnel client.
- *
- * Connects to `/api/v1/agent/tunnel` with `X-Device-UUID` and `X-Device-Secret`,
- * opens odd stream `sid=3` with first byte `0x03` (`CONTROL_RPC`), exchanges
- * `[uint32 BE len][UTF-8 JSON]` control frames, and hands all server-opened even streams
- * (`0x01 PROXY_TCP`, `0x02 LOCAL_ADB`) directly to [NioProxyEngine].
+ * Persistent WebSocket + Smux v2 reverse tunnel client with:
+ * - Dual-layer transport keepalive: derived OkHttp 20s WebSocket Ping + Smux v2 25s `CMD_NOP`
+ * - Instant screen/Doze/watchdog verification ([verifyOrReconnectNow])
+ * - Automatic Wi-Fi sleep -> 4G/5G cellular failover after 2 consecutive default-network failures
+ *   (when `keepalive.tunnelCellularFailover` is enabled and [CellularNetworkBinder] has an active
+ *   cellular network), plus smooth failback once default Wi-Fi regains `NET_CAPABILITY_VALIDATED`
+ *   and zero active proxy streams are in flight.
  */
 class TunnelClient(
     private val httpClient: OkHttpClient,
     private val proxyEngine: NioProxyEngine,
     private val scope: CoroutineScope,
-    private val listener: TunnelListener
+    private val listener: TunnelListener,
+    private val context: Context? = null,
+    private val cellularBinder: CellularNetworkBinder? = null
 ) {
     companion object {
         const val STATE_DISCONNECTED = "disconnected"
         const val STATE_CONNECTING = "connecting"
         const val STATE_CONNECTED = "connected"
 
+        const val TRANSPORT_WIFI = "WiFi"
+        const val TRANSPORT_CELLULAR_FAILOVER = "4G容灾"
+        const val TRANSPORT_CELLULAR = "蜂窝"
+        const val TRANSPORT_DEFAULT = "默认网络"
+
+        const val WS_PING_INTERVAL_SECONDS = 20L
+        const val VERIFY_PROBE_IDLE_MS = 45_000L
+        const val VERIFY_RESPONSE_TIMEOUT_MS = 8_000L
+        const val CONNECT_STUCK_TIMEOUT_MS = 20_000L
+        const val FAILOVER_FAILURE_THRESHOLD = 2
+
         private const val MAX_CONTROL_FRAME = 16 * 1024 * 1024
         private const val MIN_BACKOFF_MS = 2_000L
         private const val MAX_BACKOFF_MS = 60_000L
+
+        fun resolveDefaultTransport(context: Context?): String {
+            if (context == null) return TRANSPORT_DEFAULT
+            return try {
+                val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return TRANSPORT_DEFAULT
+                val net = cm.activeNetwork ?: return TRANSPORT_DEFAULT
+                val caps = cm.getNetworkCapabilities(net) ?: return TRANSPORT_DEFAULT
+                when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> TRANSPORT_WIFI
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> TRANSPORT_CELLULAR
+                    else -> TRANSPORT_DEFAULT
+                }
+            } catch (_: Exception) {
+                TRANSPORT_DEFAULT
+            }
+        }
+
+        fun isDefaultWifiValidated(context: Context?): Boolean {
+            if (context == null) return false
+            return try {
+                val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return false
+                val net = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(net) ?: return false
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     interface TunnelListener {
@@ -53,9 +107,20 @@ class TunnelClient(
         fun onConnectAttemptFailed(reason: String) {}
     }
 
+    private val wsBaseClient: OkHttpClient by lazy {
+        if (httpClient.pingIntervalMillis.toLong() == WS_PING_INTERVAL_SECONDS * 1000L) {
+            httpClient
+        } else {
+            httpClient.newBuilder()
+                .pingInterval(WS_PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
+                .build()
+        }
+    }
+
     private val running = AtomicBoolean(false)
     private val stateRef = AtomicReference(STATE_DISCONNECTED)
     private val backoffAttempt = AtomicInteger(0)
+    private val defaultNetConsecutiveFailures = AtomicInteger(0)
     private val controlWriteLock = Any()
 
     @Volatile private var wsUrl: String = ""
@@ -66,12 +131,26 @@ class TunnelClient(
     @Volatile private var activeSession: SmuxSession? = null
     @Volatile private var controlStream: SmuxStream? = null
 
+    @Volatile private var connectStartedAtMs: Long = 0L
+    @Volatile private var usingCellularFailover: Boolean = false
+    @Volatile private var activeTransportLabel: String = TRANSPORT_DEFAULT
+
     private var reconnectJob: Job? = null
     private var keepAliveJob: Job? = null
+    private var verifyJob: Job? = null
 
     fun currentState(): String = stateRef.get()
+    fun isRunning(): Boolean = running.get()
     fun isConnected(): Boolean = stateRef.get() == STATE_CONNECTED && activeSession?.isClosed() == false
     fun activeStreamCount(): Int = activeSession?.activeStreamCount() ?: 0
+    fun isUsingCellularFailover(): Boolean = usingCellularFailover
+
+    /** Returns the active tunnel transport label (`"WiFi"`, `"4G容灾"`, `"蜂窝"`, or `"默认网络"`). */
+    fun currentTunnelTransport(): String {
+        if (usingCellularFailover) return TRANSPORT_CELLULAR_FAILOVER
+        if (isConnected()) return activeTransportLabel
+        return resolveDefaultTransport(context)
+    }
 
     fun start(serverUrl: String, uuid: String, secret: String) {
         wsUrl = AgentConfig.buildTunnelWsUrl(serverUrl)
@@ -83,6 +162,8 @@ class TunnelClient(
         }
         running.set(true)
         backoffAttempt.set(0)
+        defaultNetConsecutiveFailures.set(0)
+        usingCellularFailover = false
         reconnectNow()
     }
 
@@ -92,6 +173,10 @@ class TunnelClient(
         reconnectJob = null
         keepAliveJob?.cancel()
         keepAliveJob = null
+        verifyJob?.cancel()
+        verifyJob = null
+        usingCellularFailover = false
+        defaultNetConsecutiveFailures.set(0)
         teardownActive("stopped")
         setState(STATE_DISCONNECTED, "stopped")
     }
@@ -100,9 +185,84 @@ class TunnelClient(
     fun reconnectNow() {
         if (!running.get()) return
         reconnectJob?.cancel()
+        verifyJob?.cancel()
         teardownActive("reconnect")
         backoffAttempt.set(0)
         connectInternal()
+    }
+
+    /**
+     * Triggered on screen-off / screen-on / Doze transition / Alarm watchdog tick to detect
+     * half-open dead sockets immediately instead of waiting for a full 75s idle timeout.
+     */
+    fun verifyOrReconnectNow(reason: String = "verify") {
+        if (!running.get()) return
+        val sess = activeSession
+        val st = stateRef.get()
+
+        if (st == STATE_DISCONNECTED || sess == null || sess.isClosed()) {
+            if (st == STATE_CONNECTING) {
+                val stuckMs = SmuxSession.defaultMonotonicClockMs() - connectStartedAtMs
+                if (stuckMs > CONNECT_STUCK_TIMEOUT_MS) {
+                    RingLogBuffer.w("Tunnel", "Verify ($reason): connecting stuck ${stuckMs}ms; forcing reconnect")
+                    reconnectNow()
+                }
+                return
+            }
+            RingLogBuffer.i("Tunnel", "Verify ($reason): disconnected -> immediate reconnect")
+            reconnectNow()
+            return
+        }
+
+        if (maybeSwitchBackToValidatedWifi()) {
+            return
+        }
+
+        val idleMs = sess.idleDurationMs()
+        if (idleMs > SmuxSession.KEEP_ALIVE_TIMEOUT_MS) {
+            RingLogBuffer.w("Tunnel", "Verify ($reason): idle ${idleMs}ms exceeds timeout; reconnecting immediately")
+            reconnectNow()
+            return
+        }
+
+        if (idleMs >= VERIFY_PROBE_IDLE_MS) {
+            if (verifyJob?.isActive == true) {
+                return
+            }
+            val beforeRecvAt = sess.lastReceiveTimeMs.get()
+            RingLogBuffer.traceLocal("Tunnel", "Verify ($reason): idle ${idleMs}ms >= ${VERIFY_PROBE_IDLE_MS}ms; sending CMD_NOP probe")
+            if (!sess.sendKeepAlive()) {
+                return
+            }
+            verifyJob = scope.launch(Dispatchers.IO) {
+                delay(VERIFY_RESPONSE_TIMEOUT_MS)
+                if (running.get() && activeSession === sess && !sess.isClosed() &&
+                    sess.lastReceiveTimeMs.get() == beforeRecvAt
+                ) {
+                    RingLogBuffer.w(
+                        "Tunnel",
+                        "Verify ($reason): half-open socket detected (no peer frame in ${VERIFY_RESPONSE_TIMEOUT_MS}ms); reconnecting immediately"
+                    )
+                    reconnectNow()
+                }
+            }
+        }
+    }
+
+    /**
+     * Smoothly migrates a 4G failover tunnel back to default Wi-Fi once Wi-Fi regains
+     * `NET_CAPABILITY_VALIDATED` AND zero active proxy/ADB streams are open.
+     */
+    fun maybeSwitchBackToValidatedWifi(): Boolean {
+        if (!running.get() || !usingCellularFailover || !isConnected()) return false
+        if (!isDefaultWifiValidated(context)) return false
+        if (proxyEngine.activeConnections.get() > 0) return false
+
+        RingLogBuffer.i("Tunnel", "默认 Wi-Fi 已恢复连通(VALIDATED)且无活跃代理流，平滑切回默认网络隧道")
+        usingCellularFailover = false
+        defaultNetConsecutiveFailures.set(0)
+        reconnectNow()
+        return true
     }
 
     /**
@@ -139,6 +299,25 @@ class TunnelClient(
         }
     }
 
+    private fun isCellularFailoverEnabled(): Boolean {
+        return try {
+            AgentConfig.isTunnelCellularFailoverEnabled(context)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun buildCellularFailoverClient(cellNet: Network): OkHttpClient {
+        return wsBaseClient.newBuilder()
+            .socketFactory(cellNet.socketFactory)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    return cellNet.getAllByName(hostname).toList()
+                }
+            })
+            .build()
+    }
+
     private fun connectInternal() {
         if (!running.get()) return
         val url = wsUrl
@@ -146,8 +325,31 @@ class TunnelClient(
         val secret = deviceSecret
         if (url.isBlank() || uuid.isBlank() || secret.isBlank()) return
 
+        val failoverEnabled = isCellularFailoverEnabled()
+        val cellNet = if (failoverEnabled) cellularBinder?.getActiveCellularNetwork() else null
+        val attemptUsedFailover = failoverEnabled &&
+            cellNet != null &&
+            (usingCellularFailover || defaultNetConsecutiveFailures.get() >= FAILOVER_FAILURE_THRESHOLD)
+
+        val dialClient = if (attemptUsedFailover && cellNet != null) {
+            try {
+                buildCellularFailoverClient(cellNet)
+            } catch (e: Exception) {
+                RingLogBuffer.w("Tunnel", "Build cellular failover client failed, falling back to default: ${e.message}")
+                wsBaseClient
+            }
+        } else {
+            wsBaseClient
+        }
+        val effectiveFailover = attemptUsedFailover && dialClient !== wsBaseClient
+
+        connectStartedAtMs = SmuxSession.defaultMonotonicClockMs()
         setState(STATE_CONNECTING)
-        RingLogBuffer.i("Tunnel", "Dialing Smux v2 WS tunnel: $url")
+        RingLogBuffer.i(
+            "Tunnel",
+            if (effectiveFailover) "Dialing Smux v2 WS tunnel via 4G cellular failover: $url"
+            else "Dialing Smux v2 WS tunnel: $url"
+        )
 
         val request = Request.Builder()
             .url(url)
@@ -164,6 +366,13 @@ class TunnelClient(
                     return
                 }
                 backoffAttempt.set(0)
+                usingCellularFailover = effectiveFailover
+                if (effectiveFailover) {
+                    activeTransportLabel = TRANSPORT_CELLULAR_FAILOVER
+                } else {
+                    defaultNetConsecutiveFailures.set(0)
+                    activeTransportLabel = resolveDefaultTransport(context)
+                }
 
                 val transport = object : SmuxSession.SmuxTransport {
                     override fun sendFrame(data: ByteArray): Boolean {
@@ -201,7 +410,10 @@ class TunnelClient(
                     controlStream = ctrl
                     setState(STATE_CONNECTED)
                     startKeepAliveLoop(smux)
-                    RingLogBuffer.i("Tunnel", "Smux v2 tunnel connected (control sid=${ctrl.id})")
+                    RingLogBuffer.i(
+                        "Tunnel",
+                        "Smux v2 tunnel connected (control sid=${ctrl.id}, transport=${currentTunnelTransport()})"
+                    )
                 } catch (e: Exception) {
                     RingLogBuffer.e("Tunnel", "Failed opening CONTROL_RPC stream: ${e.message}")
                     smux.close(e)
@@ -244,18 +456,43 @@ class TunnelClient(
                     }
                     return
                 }
+
+                var triggerFastFailover = false
+                if (!effectiveFailover) {
+                    val fails = defaultNetConsecutiveFailures.incrementAndGet()
+                    if (fails >= FAILOVER_FAILURE_THRESHOLD &&
+                        isCellularFailoverEnabled() &&
+                        cellularBinder?.getActiveCellularNetwork() != null
+                    ) {
+                        usingCellularFailover = true
+                        triggerFastFailover = true
+                        RingLogBuffer.w(
+                            "Tunnel",
+                            "默认网络连续 $fails 次失败，自动启用 4G/5G 蜂窝容灾隧道重连"
+                        )
+                    }
+                } else {
+                    // Failover path also failed; rotate back to default network on next retry
+                    usingCellularFailover = false
+                    defaultNetConsecutiveFailures.set(0)
+                }
+
                 val errDetail = "ws failure: ${t.message ?: t.javaClass.simpleName} (http=$httpCode)"
                 RingLogBuffer.w("Tunnel", "Disconnected: $errDetail")
                 teardownActive(errDetail)
                 setState(STATE_DISCONNECTED, errDetail)
                 listener.onConnectAttemptFailed(errDetail)
                 if (running.get()) {
-                    scheduleReconnect()
+                    if (triggerFastFailover) {
+                        scheduleReconnect(overrideDelayMs = 500L)
+                    } else {
+                        scheduleReconnect()
+                    }
                 }
             }
         }
 
-        activeWs = httpClient.newWebSocket(request, wsListener)
+        activeWs = dialClient.newWebSocket(request, wsListener)
     }
 
     private fun startKeepAliveLoop(smux: SmuxSession) {
@@ -266,7 +503,10 @@ class TunnelClient(
                 if (activeSession !== smux || smux.isClosed()) break
                 if (smux.isIdleTimedOut(SmuxSession.KEEP_ALIVE_TIMEOUT_MS)) {
                     RingLogBuffer.w("Tunnel", "Smux keepalive idle timeout; reconnecting")
-                    smux.close(java.io.IOException("keepalive timeout"))
+                    smux.close(IOException("keepalive timeout"))
+                    break
+                }
+                if (usingCellularFailover && maybeSwitchBackToValidatedWifi()) {
                     break
                 }
                 smux.sendKeepAlive()
@@ -284,6 +524,8 @@ class TunnelClient(
     private fun teardownActive(reason: String) {
         keepAliveJob?.cancel()
         keepAliveJob = null
+        verifyJob?.cancel()
+        verifyJob = null
         controlStream = null
         val sess = activeSession
         activeSession = null
@@ -300,14 +542,16 @@ class TunnelClient(
         proxyEngine.closeAllConnections()
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(overrideDelayMs: Long? = null) {
         if (!running.get()) return
         reconnectJob?.cancel()
         val attempt = backoffAttempt.incrementAndGet()
-        val exp = (1L shl (attempt - 1).coerceAtMost(5)) * MIN_BACKOFF_MS
-        val baseDelay = exp.coerceAtMost(MAX_BACKOFF_MS)
-        val jitter = Random.nextLong(0L, (baseDelay / 4).coerceAtLeast(250L))
-        val delayMs = baseDelay + jitter
+        val delayMs = overrideDelayMs ?: run {
+            val exp = (1L shl (attempt - 1).coerceAtMost(5)) * MIN_BACKOFF_MS
+            val baseDelay = exp.coerceAtMost(MAX_BACKOFF_MS)
+            val jitter = Random.nextLong(0L, (baseDelay / 4).coerceAtLeast(250L))
+            baseDelay + jitter
+        }
         RingLogBuffer.i("Tunnel", "Scheduling reconnect #$attempt in ${delayMs}ms")
         reconnectJob = scope.launch(Dispatchers.IO) {
             delay(delayMs)

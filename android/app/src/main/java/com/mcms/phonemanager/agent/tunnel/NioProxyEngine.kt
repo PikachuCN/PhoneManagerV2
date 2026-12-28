@@ -41,6 +41,7 @@ class NioProxyEngine(
         const val REPLY_DNS_FAILED: Byte = 0x03
         const val REPLY_CONNECT_FAILED: Byte = 0x04
         const val REPLY_INVALID_HEADER: Byte = 0x05
+        const val REPLY_QUOTA_EXCEEDED: Byte = 0x06
 
         private const val CONNECT_TIMEOUT_MS = 12_000L
         private const val PROXY_IDLE_TIMEOUT_MS = 5 * 60_000L
@@ -61,6 +62,7 @@ class NioProxyEngine(
     val proxyBytesIn = AtomicLong(0L)  // Server -> Target
     val proxyBytesOut = AtomicLong(0L) // Target -> Server
     val adbConnections = AtomicInteger(0)
+    val quotaCircuitOpen = AtomicBoolean(false)
 
     private val running = AtomicBoolean(false)
     private var selector: Selector? = null
@@ -294,6 +296,10 @@ class NioProxyEngine(
 
                     if (port !in 1..65535) {
                         replyAndClose(REPLY_INVALID_HEADER)
+                        return
+                    }
+                    if (quotaCircuitOpen.get()) {
+                        replyAndClose(REPLY_QUOTA_EXCEEDED)
                         return
                     }
                     if (netPolicy == CellularNetworkBinder.POLICY_CELLULAR_STRICT &&

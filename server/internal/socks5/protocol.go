@@ -152,6 +152,25 @@ func writeReply(w io.Writer, rep byte) error {
 	return err
 }
 
+// QuotaChecker evaluates whether a device has tripped its daily/monthly traffic quota circuit breaker.
+type QuotaChecker interface {
+	IsBlocked(deviceID uint) (blocked bool, reason string)
+	RecordProxyTraffic(deviceID uint, txBytes, rxBytes int64)
+}
+
+// QuotaExceededError indicates that a proxy request was rejected by a device's traffic quota circuit breaker.
+type QuotaExceededError struct {
+	DeviceID uint
+	Reason   string
+}
+
+func (e *QuotaExceededError) Error() string {
+	if strings.TrimSpace(e.Reason) != "" {
+		return "quota_exceeded: " + e.Reason
+	}
+	return "quota_exceeded: device traffic quota exceeded"
+}
+
 // socks5ReplyForTunnelErr maps an Agent StreamReplyError into the most accurate RFC 1928 reply byte.
 func socks5ReplyForTunnelErr(err error) byte {
 	var sre *tunnel.StreamReplyError
@@ -163,6 +182,8 @@ func socks5ReplyForTunnelErr(err error) byte {
 			return RepHostUnreachable
 		case tunnel.ReplyErrConnect:
 			return RepConnectionRefused
+		case tunnel.ReplyErrQuotaExceeded:
+			return RepConnectionNotAllow
 		}
 	}
 	return RepHostUnreachable

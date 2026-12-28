@@ -251,4 +251,43 @@ class SmuxSessionTest {
         val expectedUnreported = payload.size - (SmuxSession.DEFAULT_MAX_FRAME_SIZE + 2 * SmuxSession.DEFAULT_UPD_THRESHOLD)
         assertEquals(SmuxSession.DEFAULT_MAX_STREAM_BUFFER - expectedUnreported, cStream.availableSendWindow())
     }
+
+    @Test
+    fun `injectable monotonic clock governs idle timeout accurately and resets on incoming frames`() {
+        var virtualNowMs = 50_000L
+        val clientTx = RecordingTransport()
+        val session = SmuxSession(
+            transport = clientTx,
+            isClient = true,
+            clockMs = { virtualNowMs }
+        )
+
+        assertEquals(50_000L, session.lastReceiveTimeMs.get())
+        assertEquals(0L, session.idleDurationMs())
+        assertFalse(session.isIdleTimedOut())
+
+        // Advance 45 seconds -> not timed out at default 75s, matches 45s verify threshold
+        virtualNowMs += 45_000L
+        assertEquals(45_000L, session.idleDurationMs())
+        assertFalse(session.isIdleTimedOut(SmuxSession.KEEP_ALIVE_TIMEOUT_MS))
+        assertTrue(session.idleDurationMs() >= TunnelClient.VERIFY_PROBE_IDLE_MS)
+
+        // Advance to exactly 75,000ms -> still within boundary; +1ms -> timed out
+        virtualNowMs += 30_000L
+        assertFalse(session.isIdleTimedOut(SmuxSession.KEEP_ALIVE_TIMEOUT_MS))
+        virtualNowMs += 1L
+        assertTrue(session.isIdleTimedOut(SmuxSession.KEEP_ALIVE_TIMEOUT_MS))
+
+        // Receiving a NOP frame updates monotonic lastReceiveTimeMs and clears idle timeout
+        val nopFrame = byteArrayOf(
+            SmuxSession.VERSION,
+            SmuxSession.CMD_NOP,
+            0, 0,
+            0, 0, 0, 0
+        )
+        session.onIncomingBytes(nopFrame, 0, nopFrame.size)
+        assertEquals(virtualNowMs, session.lastReceiveTimeMs.get())
+        assertEquals(0L, session.idleDurationMs())
+        assertFalse(session.isIdleTimedOut(SmuxSession.KEEP_ALIVE_TIMEOUT_MS))
+    }
 }

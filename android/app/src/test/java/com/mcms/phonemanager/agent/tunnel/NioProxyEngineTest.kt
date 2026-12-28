@@ -241,4 +241,91 @@ class NioProxyEngineTest {
             engine.shutdown()
         }
     }
+
+    @Test
+    fun `quota circuit breaker rejects PROXY_TCP with 0x06 while allowing LOCAL_ADB and resumes when closed`() {
+        val binder = FakeNetworkBinder(cellularAvailable = true)
+        val engine = NioProxyEngine(binder).apply { start() }
+        try {
+            val sTx = DirectTransport()
+            val aTx = DirectTransport()
+            val agentSmux = SmuxSession(aTx, isClient = true, onIncomingStream = { engine.handleIncomingStream(it) })
+            val serverSmux = SmuxSession(sTx, isClient = false)
+            sTx.peer = agentSmux
+            aTx.peer = serverSmux
+
+            // Open quota circuit breaker
+            engine.quotaCircuitOpen.set(true)
+
+            // 1. PROXY_TCP (0x01) must immediately reply with 0x06 (REPLY_QUOTA_EXCEEDED)
+            val proxyReplyLatch = CountDownLatch(1)
+            val proxyReply = ByteArrayOutputStream()
+            val proxyStream = serverSmux.openStream(object : SmuxSession.StreamListener {
+                override fun onData(stream: SmuxStream, data: ByteArray, offset: Int, length: Int) {
+                    proxyReply.write(data, offset, length)
+                    proxyReplyLatch.countDown()
+                }
+                override fun onRemoteFin(stream: SmuxStream) {}
+            })
+            val hostBytes = "127.0.0.1".toByteArray()
+            val port = echoServer.localPort
+            val proxyHdr = ByteArray(3 + hostBytes.size + 2)
+            proxyHdr[0] = NioProxyEngine.STREAM_TYPE_PROXY_TCP
+            proxyHdr[1] = CellularNetworkBinder.POLICY_CELLULAR_STRICT.toByte()
+            proxyHdr[2] = hostBytes.size.toByte()
+            System.arraycopy(hostBytes, 0, proxyHdr, 3, hostBytes.size)
+            proxyHdr[3 + hostBytes.size] = ((port ushr 8) and 0xFF).toByte()
+            proxyHdr[4 + hostBytes.size] = (port and 0xFF).toByte()
+            proxyStream.writeBlocking(proxyHdr)
+
+            assertTrue("Expected 0x06 quota exceeded reply", proxyReplyLatch.await(3, TimeUnit.SECONDS))
+            assertEquals(NioProxyEngine.REPLY_QUOTA_EXCEEDED, proxyReply.toByteArray()[0])
+
+            // 2. LOCAL_ADB (0x02) must NOT be blocked while quotaCircuitOpen is true!
+            val adbPayload = "CNXN-ADB-ALIVE".toByteArray()
+            val adbReceived = ByteArrayOutputStream()
+            val adbDone = CountDownLatch(1)
+            val adbStream = serverSmux.openStream(object : SmuxSession.StreamListener {
+                override fun onData(stream: SmuxStream, data: ByteArray, offset: Int, length: Int) {
+                    synchronized(adbReceived) {
+                        adbReceived.write(data, offset, length)
+                        stream.consume(length)
+                        if (adbReceived.size() >= 1 + adbPayload.size) adbDone.countDown()
+                    }
+                }
+                override fun onRemoteFin(stream: SmuxStream) {}
+            })
+            adbStream.writeBlocking(
+                byteArrayOf(
+                    NioProxyEngine.STREAM_TYPE_LOCAL_ADB,
+                    ((port ushr 8) and 0xFF).toByte(),
+                    (port and 0xFF).toByte()
+                )
+            )
+            adbStream.writeBlocking(adbPayload)
+            assertTrue("Expected LOCAL_ADB to succeed despite quota circuit open", adbDone.await(5, TimeUnit.SECONDS))
+            val adbOut = adbReceived.toByteArray()
+            assertEquals(NioProxyEngine.REPLY_OK, adbOut[0])
+            assertArrayEquals(adbPayload, adbOut.copyOfRange(1, adbOut.size))
+            adbStream.close()
+
+            // 3. Clearing quotaCircuitOpen restores PROXY_TCP forwarding immediately
+            engine.quotaCircuitOpen.set(false)
+            val okLatch = CountDownLatch(1)
+            val okBuf = ByteArrayOutputStream()
+            val resumedStream = serverSmux.openStream(object : SmuxSession.StreamListener {
+                override fun onData(stream: SmuxStream, data: ByteArray, offset: Int, length: Int) {
+                    okBuf.write(data, offset, length)
+                    okLatch.countDown()
+                }
+                override fun onRemoteFin(stream: SmuxStream) {}
+            })
+            resumedStream.writeBlocking(proxyHdr)
+            assertTrue("Expected 0x00 OK after clearing quota circuit", okLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(NioProxyEngine.REPLY_OK, okBuf.toByteArray()[0])
+            resumedStream.close()
+        } finally {
+            engine.shutdown()
+        }
+    }
 }

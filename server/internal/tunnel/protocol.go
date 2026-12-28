@@ -27,12 +27,13 @@ const (
 
 // 1-byte stream open replies sent by the Android Agent.
 const (
-	ReplyOK          byte = 0x00
-	ReplyErrGeneral  byte = 0x01
-	ReplyErrNoCell   byte = 0x02
-	ReplyErrDNS      byte = 0x03
-	ReplyErrConnect  byte = 0x04
-	ReplyErrInvalid  byte = 0x05
+	ReplyOK               byte = 0x00
+	ReplyErrGeneral       byte = 0x01
+	ReplyErrNoCell        byte = 0x02
+	ReplyErrDNS           byte = 0x03
+	ReplyErrConnect       byte = 0x04
+	ReplyErrInvalid       byte = 0x05
+	ReplyErrQuotaExceeded byte = 0x06
 )
 
 const MaxControlFrameSize = 16 * 1024 * 1024 // 16 MiB safety cap
@@ -96,6 +97,8 @@ func ReplyError(code byte) error {
 		return &StreamReplyError{Code: code, Msg: "agent target TCP connect failed"}
 	case ReplyErrInvalid:
 		return &StreamReplyError{Code: code, Msg: "agent rejected invalid stream header"}
+	case ReplyErrQuotaExceeded:
+		return &StreamReplyError{Code: code, Msg: "agent traffic quota exceeded (circuit breaker open)"}
 	default:
 		return &StreamReplyError{Code: code, Msg: fmt.Sprintf("agent stream open failed (code=0x%02x)", code)}
 	}
@@ -119,6 +122,12 @@ func FriendlyReplyError(err error) (code string, zhMsg string) {
 			return "target_connect_failed", "手机 4G/5G 连接目标站点失败或超时（0x04），目标端口不可达或被远端拒绝"
 		case ReplyErrInvalid:
 			return "invalid_stream_header", "手机客户端拒绝了无效的代理流请求头（0x05）"
+		case ReplyErrQuotaExceeded:
+			if strings.Contains(sre.Msg, "已达上限") {
+				detail := strings.TrimSpace(strings.TrimPrefix(sre.Msg, "quota_exceeded:"))
+				return "quota_exceeded", fmt.Sprintf("手机%s，已自动暂停 4G 代理保护（0x06），可在后台提额或临时解除限流", detail)
+			}
+			return "quota_exceeded", "手机流量已达日/月限额，已自动暂停 4G 代理保护（0x06），可在后台提额或临时解除限流"
 		default:
 			return "agent_stream_error", fmt.Sprintf("手机端打开代理流失败（0x%02x）", sre.Code)
 		}
@@ -127,6 +136,8 @@ func FriendlyReplyError(err error) (code string, zhMsg string) {
 	msg := err.Error()
 	lower := strings.ToLower(msg)
 	switch {
+	case strings.Contains(lower, "quota_exceeded") || strings.Contains(lower, "quota exceeded") || strings.Contains(lower, "流量已达") || strings.Contains(lower, "code=0x06") || strings.Contains(lower, "(0x06)") || strings.Contains(lower, "（0x06）"):
+		return "quota_exceeded", "手机流量已达日/月限额，已自动暂停 4G 代理保护（0x06），可在后台提额或临时解除限流"
 	case strings.Contains(lower, "cellular network unavailable") || strings.Contains(lower, "no_cellular") || strings.Contains(lower, "0x02"):
 		return "no_cellular", "手机移动数据未就绪或无 4G/5G 蜂窝网络（0x02），请检查 SIM 卡状态、移动数据开关及话费情况"
 	case strings.Contains(lower, "cellular dns resolution failed") || strings.Contains(lower, "cellular_dns_failed") || strings.Contains(lower, "0x03"):

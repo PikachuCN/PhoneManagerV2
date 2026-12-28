@@ -206,11 +206,21 @@ declare namespace API {
     [key: string]: any;
   }
 
+  export interface DeviceCustomField {
+    label: string;
+    value: string;
+  }
+
+  export type DeviceQuotaBypassMode = 'today' | 'month' | 'clear';
+
   export interface Device {
     id: number;
     deviceUuid: string;
     name: string;
     assetCode?: string;
+    ownerName?: string;
+    wechatAccount?: string;
+    customFields?: string;
     groupId?: number;
     groupName?: string;
     status: number; // 1=active, 0=init, -1=disabled
@@ -291,7 +301,19 @@ declare namespace API {
     heartbeatIntervalMs?: number;
     appListHash?: string;
     appCount?: number;
+    dailyQuotaMb?: number;
     monthlyQuotaMb?: number;
+    quotaBypassPeriod?: string;
+    todayAgentBytes?: number;
+    todayProxyBytes?: number;
+    todayCellularBytes?: number;
+    monthAgentBytes?: number;
+    monthProxyBytes?: number;
+    monthCellularBytes?: number;
+    effectiveDailyQuotaMb?: number;
+    effectiveMonthlyQuotaMb?: number;
+    quotaExceeded?: boolean;
+    quotaReason?: string;
     tags?: string;
     remark?: string;
 
@@ -365,6 +387,9 @@ declare namespace API {
     proxyRxBytes: number;
     apkDownloadBytes: number;
     logUploadBytes: number;
+    agentTxBytes?: number;
+    agentRxBytes?: number;
+    agentCellularBytes?: number;
   }
 
   export interface DeviceTrafficResponse {
@@ -374,6 +399,19 @@ declare namespace API {
       systemBytes: number;
       mobileBytes: number;
       wifiBytes: number;
+      agentBytes?: number;
+      agentCellularBytes?: number;
+      todayAgentBytes?: number;
+      todayCellularBytes?: number;
+      todayProxyBytes?: number;
+      monthAgentBytes?: number;
+      monthCellularBytes?: number;
+      monthProxyBytes?: number;
+      effectiveDailyQuotaMb?: number;
+      effectiveMonthlyQuotaMb?: number;
+      quotaExceeded?: boolean;
+      quotaReason?: string;
+      quotaBypassPeriod?: string;
     };
   }
 

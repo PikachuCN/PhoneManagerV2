@@ -5,6 +5,7 @@ import {
   FileTextOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
+  StopOutlined,
 } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
 import { history, useAccess, useParams } from '@umijs/max';
@@ -50,6 +51,21 @@ const DeviceDetailPage: React.FC = () => {
           {device?.cellularReady && (
             <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
               4G/5G 代理就绪
+            </Tag>
+          )}
+          {(device?.assetCode || device?.mcmsAssetCode) && (
+            <Tag color="geekblue" className="pm-mono" style={{ marginInlineEnd: 0 }}>
+              {device.assetCode || device.mcmsAssetCode}
+            </Tag>
+          )}
+          {(device?.ownerName || device?.mcmsCustodianName) && (
+            <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+              归属: {device.ownerName || device.mcmsCustodianName}
+            </Tag>
+          )}
+          {device?.quotaExceeded && (
+            <Tag color="error" icon={<StopOutlined />} style={{ marginInlineEnd: 0 }}>
+              流量超额熔断
             </Tag>
           )}
         </Space>

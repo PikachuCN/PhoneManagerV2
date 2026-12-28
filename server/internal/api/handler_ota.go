@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -518,11 +519,22 @@ func wiredRemoteConfigCatalog() []remoteConfigCatalogItem {
 		{Key: "location.everyNHeartbeats", ValueType: "int", DefaultValue: "3", WiredSince: "2.0.0", Description: "每 N 次心跳采集一次粗略定位与基站信号（1~100）"},
 		{Key: "net.publicIpApiUrls", ValueType: "string", DefaultValue: netiputil.DefaultAgentPublicIPConfigValue, WiredSince: "2.0.0", Description: "公网出口 IP 并发竞速纯文本探测 URL 列表（逗号分隔）"},
 		{Key: "net.publicIpRefreshMinMinutes", ValueType: "int", DefaultValue: "60", WiredSince: "2.0.0", Description: "自动刷新公网 IP 的最小间隔（分钟）"},
-		{Key: "keepalive.silentAudio", ValueType: "bool", DefaultValue: "false", WiredSince: "2.0.0", Description: "静音保活兜底开关（仅对激进杀后台 ROM 开启）"},
+		{Key: "keepalive.silentAudio", ValueType: "bool", DefaultValue: "false", WiredSince: "2.0.0", Description: "静音保活兜底开关（旧版兼容键，仅对激进杀后台 ROM 开启）"},
+		{Key: "keepalive.mode", ValueType: "string", DefaultValue: "smart", WiredSince: "2.3.0", Description: "息屏保活策略模式：smart（智能息屏防杀）/ aggressive（全天候强力）/ standard（标准省电）"},
+		{Key: "keepalive.tunnelCellularFailover", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "办公 Wi-Fi 息屏休眠断流时是否允许管控隧道自动切换 4G/5G 蜂窝网卡保在线"},
+		{Key: "security.opsPasswordRequired", ValueType: "bool", DefaultValue: "false", WiredSince: "2.3.0", Description: "是否启用长按版本号进入运维诊断的密码保护（未绑定新机自动豁免）"},
+		{Key: "security.opsPasswordHash", ValueType: "string", DefaultValue: "", WiredSince: "2.3.0", Description: "运维诊断加盐 SHA-256 密码哈希（sha256$<salt>$<hex>，提交明文时服务端自动加盐哈希）"},
+		{Key: "traffic.dailyQuotaMb", ValueType: "int", DefaultValue: "0", WiredSince: "2.3.0", Description: "全局/分组默认单机日流量上限（MB，0 表示不限；单机单独设置大于 0 时优先单机）"},
+		{Key: "traffic.monthlyQuotaMb", ValueType: "int", DefaultValue: "0", WiredSince: "2.3.0", Description: "全局/分组默认单机月流量上限（MB，0 表示不限；单机单独设置大于 0 时优先单机）"},
+		{Key: "traffic.autoCircuitBreak", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "达到日/月流量上限后是否自动熔断 4G 代理转发与蜂窝 OTA（保留低频管控心跳在线）"},
+		{Key: "traffic.quotaMetric", ValueType: "string", DefaultValue: "cellular_and_proxy", WiredSince: "2.3.0", Description: "流量限额计量口径：cellular_and_proxy（蜂窝与代理最大值）/ agent_total（Agent 进程总流量）"},
+		{Key: "ui.showPublicIp", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "客户端首页是否展示 4G 公网出口 IP 及归属地"},
+		{Key: "ui.showProxyPort", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "客户端首页是否展示专属代理端口"},
+		{Key: "ui.showHardwareIds", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "客户端首页是否展示 IMEI / SN / UUID 硬件标识"},
 		{Key: "accessibility.maxFps", ValueType: "int", DefaultValue: "5", WiredSince: "2.0.0", Description: "无障碍远控截屏默认最高帧率（1~15）"},
 		{Key: "accessibility.webpQuality", ValueType: "int", DefaultValue: "65", WiredSince: "2.0.0", Description: "无障碍远控 WebP 截屏压缩质量（20~95）"},
-		{Key: "notification.titleTemplate", ValueType: "string", DefaultValue: "PhoneManager · {mode}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{mode}/{status}/{network}/{publicIp}/{version}）"},
-		{Key: "notification.bodyTemplate", ValueType: "string", DefaultValue: "{status} · {network}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第二行状态文案模板（空字段自动折叠分隔符）"},
+		{Key: "notification.titleTemplate", ValueType: "string", DefaultValue: "PhoneManager · {mode}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{ownerName}/{wechatAccount}/{todayTraffic}/{mode}/{status}/{network}/{publicIp}/{version}）"},
+		{Key: "notification.bodyTemplate", ValueType: "string", DefaultValue: "{status} · {network}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第二行状态文案模板（支持 {ownerName}/{wechatAccount}/{todayTraffic} 等变量，空字段自动折叠分隔符）"},
 		{Key: "notification.channelName", ValueType: "string", DefaultValue: "PhoneManager 企业托管服务", WiredSince: "2.2.0", Description: "Android 系统通知渠道显示名称（支持热更新）"},
 	}
 }
@@ -542,6 +554,41 @@ func (s *Server) handleListRemoteConfigs(c *gin.Context) {
 	OK(c, list)
 }
 
+func isOpsPasswordKey(key string) bool {
+	k := strings.TrimSpace(key)
+	return k == "security.opsPassword" || k == "security.opsPasswordHash"
+}
+
+// hashOpsPasswordIfPlaintext guarantees plaintext ops passwords are NEVER persisted.
+// Empty/whitespace clears the password; values already prefixed with "sha256$" are kept as-is;
+// otherwise an 8-byte random hex salt is generated and formatted as sha256$<16hexSalt>$<64hexDigest>
+// using SHA-256(salt + ":" + plain).
+func hashOpsPasswordIfPlaintext(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "sha256$") {
+		return trimmed, nil
+	}
+	var saltBytes [8]byte
+	if _, err := rand.Read(saltBytes[:]); err != nil {
+		return "", fmt.Errorf("生成运维密码随机盐失败: %w", err)
+	}
+	saltHex := hex.EncodeToString(saltBytes[:])
+	sum := sha256.Sum256([]byte(saltHex + ":" + raw))
+	return fmt.Sprintf("sha256$%s$%s", saltHex, hex.EncodeToString(sum[:])), nil
+}
+
+func (s *Server) invalidateRemoteConfigCaches() {
+	if s.cfgCache != nil {
+		s.cfgCache.Invalidate()
+	}
+	if s.quotaGuard != nil {
+		s.quotaGuard.InvalidateAll()
+	}
+}
+
 func (s *Server) handleUpsertRemoteConfig(c *gin.Context) {
 	var req struct {
 		GroupID     uint   `json:"groupId"`
@@ -554,37 +601,56 @@ func (s *Server) handleUpsertRemoteConfig(c *gin.Context) {
 		BadRequest(c, "缺少配置项 key")
 		return
 	}
-	if req.ValueType == "" {
-		req.ValueType = "string"
+	cfgKey := strings.TrimSpace(req.CfgKey)
+	cfgValue := req.Value
+	cfgType := req.ValueType
+	cfgDesc := req.Description
+
+	if isOpsPasswordKey(cfgKey) {
+		hashed, err := hashOpsPasswordIfPlaintext(cfgValue)
+		if err != nil {
+			ServerError(c, err.Error())
+			return
+		}
+		cfgKey = "security.opsPasswordHash"
+		cfgValue = hashed
+		cfgType = "string"
+		if strings.TrimSpace(cfgDesc) == "" {
+			cfgDesc = "运维诊断加盐 SHA-256 密码哈希（sha256$<salt>$<hex>，提交明文时服务端自动加盐哈希）"
+		}
 	}
+	if cfgType == "" {
+		cfgType = "string"
+	}
+
 	var existing model.AgentRemoteConfig
-	err := s.db.Where("group_id = ? AND cfg_key = ?", req.GroupID, strings.TrimSpace(req.CfgKey)).First(&existing).Error
+	err := s.db.Where("group_id = ? AND cfg_key = ?", req.GroupID, cfgKey).First(&existing).Error
 	if err == nil {
-		existing.Value = req.Value
-		existing.ValueType = req.ValueType
-		if req.Description != "" {
-			existing.Description = req.Description
+		existing.Value = cfgValue
+		existing.ValueType = cfgType
+		if cfgDesc != "" {
+			existing.Description = cfgDesc
 		}
 		existing.UpdatedAt = time.Now().UTC()
 		_ = s.db.Save(&existing).Error
-		s.cfgCache.Invalidate()
+		s.invalidateRemoteConfigCaches()
 		OK(c, existing)
 		return
 	}
 
 	row := model.AgentRemoteConfig{
 		GroupID:     req.GroupID,
-		CfgKey:      strings.TrimSpace(req.CfgKey),
-		Value:       req.Value,
-		ValueType:   req.ValueType,
-		Description: req.Description,
+		CfgKey:      cfgKey,
+		Value:       cfgValue,
+		ValueType:   cfgType,
+		Description: cfgDesc,
 		UpdatedAt:   time.Now().UTC(),
 	}
 	if err := s.db.Create(&row).Error; err != nil {
 		BadRequest(c, "保存远程配置失败: "+err.Error())
 		return
 	}
-	s.cfgCache.Invalidate()
+	s.invalidateRemoteConfigCaches()
 	OK(c, row)
 }
 
@@ -608,6 +674,44 @@ func (s *Server) handleUpdateRemoteConfig(c *gin.Context) {
 		BadRequest(c, "参数格式错误")
 		return
 	}
+	if isOpsPasswordKey(row.CfgKey) {
+		if req.Value != nil {
+			hashed, err := hashOpsPasswordIfPlaintext(*req.Value)
+			if err != nil {
+				ServerError(c, err.Error())
+				return
+			}
+			row.Value = hashed
+		}
+		row.ValueType = "string"
+		if req.Description != nil {
+			row.Description = *req.Description
+		}
+		row.UpdatedAt = time.Now().UTC()
+		if row.CfgKey == "security.opsPassword" {
+			// Migrate legacy key to security.opsPasswordHash without colliding with unique index
+			var target model.AgentRemoteConfig
+			if err := s.db.Where("group_id = ? AND cfg_key = ?", row.GroupID, "security.opsPasswordHash").First(&target).Error; err == nil {
+				target.Value = row.Value
+				target.ValueType = "string"
+				if row.Description != "" {
+					target.Description = row.Description
+				}
+				target.UpdatedAt = row.UpdatedAt
+				_ = s.db.Save(&target).Error
+				_ = s.db.Delete(&model.AgentRemoteConfig{}, row.ID).Error
+				s.invalidateRemoteConfigCaches()
+				OK(c, target)
+				return
+			}
+			row.CfgKey = "security.opsPasswordHash"
+		}
+		_ = s.db.Save(&row).Error
+		s.invalidateRemoteConfigCaches()
+		OK(c, row)
+		return
+	}
+
 	if req.Value != nil {
 		row.Value = *req.Value
 	}
@@ -619,7 +723,7 @@ func (s *Server) handleUpdateRemoteConfig(c *gin.Context) {
 	}
 	row.UpdatedAt = time.Now().UTC()
 	_ = s.db.Save(&row).Error
-	s.cfgCache.Invalidate()
+	s.invalidateRemoteConfigCaches()
 	OK(c, row)
 }
 
@@ -630,7 +734,7 @@ func (s *Server) handleDeleteRemoteConfig(c *gin.Context) {
 		return
 	}
 	s.db.Delete(&model.AgentRemoteConfig{}, id)
-	s.cfgCache.Invalidate()
+	s.invalidateRemoteConfigCaches()
 	OKMsg(c, "配置已删除", nil)
 }
 

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -234,6 +235,18 @@ func (m *PortManager) handleDedicatedHTTPConn(pl *portListener, pc *peekConn, cl
 		return
 	}
 
+	// 1.5 Check daily/monthly traffic quota circuit breaker before dialing phone
+	if m.quota != nil {
+		if blocked, reason := m.quota.IsBlocked(portCfg.DeviceID); blocked {
+			qErr := &tunnel.StreamReplyError{Code: tunnel.ReplyErrQuotaExceeded, Msg: "quota_exceeded: " + reason}
+			pl.setLastDialError(qErr)
+			_, zhMsg := tunnel.FriendlyReplyError(qErr)
+			writeHTTPProxyError(pc, http.StatusTooManyRequests, "Too Many Requests", "quota_exceeded", zhMsg)
+			m.unified.recordAccessLogWithProto(0, loggedUser, portCfg.DeviceID, portCfg.Port, proto, clientIP, targetHost, int(targetPort), "quota_exceeded", reason, 0, 0, start)
+			return
+		}
+	}
+
 	// 2. Dial target through the phone's 4G/5G Smux v2 tunnel (raw domain preserved for cellular DNS!)
 	dialCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	netPolicy := tunnel.ParseNetPolicy(portCfg.NetworkPolicy)
@@ -242,8 +255,12 @@ func (m *PortManager) handleDedicatedHTTPConn(pl *portListener, pc *peekConn, cl
 	if err != nil {
 		pl.setLastDialError(err)
 		errCode, zhMsg := tunnel.FriendlyReplyError(err)
-		writeHTTPProxyError(pc, http.StatusBadGateway, "Bad Gateway", errCode, zhMsg)
-		m.unified.recordAccessLogWithProto(0, loggedUser, portCfg.DeviceID, portCfg.Port, proto, clientIP, targetHost, int(targetPort), "dial_failed", err.Error(), 0, 0, start)
+		httpStatus, httpStatusText, logStatus := http.StatusBadGateway, "Bad Gateway", "dial_failed"
+		if errCode == "quota_exceeded" {
+			httpStatus, httpStatusText, logStatus = http.StatusTooManyRequests, "Too Many Requests", "quota_exceeded"
+		}
+		writeHTTPProxyError(pc, httpStatus, httpStatusText, errCode, zhMsg)
+		m.unified.recordAccessLogWithProto(0, loggedUser, portCfg.DeviceID, portCfg.Port, proto, clientIP, targetHost, int(targetPort), logStatus, err.Error(), 0, 0, start)
 		return
 	}
 	defer remoteStream.Close()
@@ -342,6 +359,12 @@ func (s *Server) handleUnifiedHTTPConn(pc *peekConn, clientIP string, start time
 
 	dev, err := s.router.SelectDevice(acc, dir)
 	if err != nil {
+		var qErr *QuotaExceededError
+		if errors.As(err, &qErr) {
+			writeHTTPProxyError(pc, http.StatusTooManyRequests, "Too Many Requests", "quota_exceeded", err.Error())
+			s.recordAccessLogWithProto(acc.ID, acc.Username, qErr.DeviceID, boundPort, proto, clientIP, targetHost, int(targetPort), "quota_exceeded", err.Error(), 0, 0, start)
+			return
+		}
 		writeHTTPProxyError(pc, http.StatusBadGateway, "Bad Gateway", "route_failed", err.Error())
 		s.recordAccessLogWithProto(acc.ID, acc.Username, 0, boundPort, proto, clientIP, targetHost, int(targetPort), "dial_failed", err.Error(), 0, 0, start)
 		return
@@ -353,8 +376,12 @@ func (s *Server) handleUnifiedHTTPConn(pc *peekConn, clientIP string, start time
 	cancel()
 	if err != nil {
 		errCode, zhMsg := tunnel.FriendlyReplyError(err)
-		writeHTTPProxyError(pc, http.StatusBadGateway, "Bad Gateway", errCode, zhMsg)
-		s.recordAccessLogWithProto(acc.ID, acc.Username, dev.ID, boundPort, proto, clientIP, targetHost, int(targetPort), "dial_failed", err.Error(), 0, 0, start)
+		httpStatus, httpStatusText, logStatus := http.StatusBadGateway, "Bad Gateway", "dial_failed"
+		if errCode == "quota_exceeded" {
+			httpStatus, httpStatusText, logStatus = http.StatusTooManyRequests, "Too Many Requests", "quota_exceeded"
+		}
+		writeHTTPProxyError(pc, httpStatus, httpStatusText, errCode, zhMsg)
+		s.recordAccessLogWithProto(acc.ID, acc.Username, dev.ID, boundPort, proto, clientIP, targetHost, int(targetPort), logStatus, err.Error(), 0, 0, start)
 		return
 	}
 	defer remoteStream.Close()

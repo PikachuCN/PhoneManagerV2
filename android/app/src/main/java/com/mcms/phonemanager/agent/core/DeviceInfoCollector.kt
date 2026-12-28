@@ -44,6 +44,8 @@ object DeviceInfoCollector {
     @Volatile private var heartbeatTick = 0L
     @Volatile private var cachedApproxLoc: LocationCollector.LocationData? = null
     @Volatile private var cachedAppListHash: String = ""
+    @Volatile private var cachedImei1: String = ""
+    @Volatile private var cachedSerial: String = ""
 
     data class BatteryExtras(
         val level: Int,
@@ -94,7 +96,8 @@ object DeviceInfoCollector {
         otaManager: OtaUpgradeManager?,
         activeStreams: Int = 0,
         preciseLocation: LocationCollector.LocationData? = null,
-        lightMode: Boolean = false
+        lightMode: Boolean = false,
+        onCellularTransport: Boolean = false
     ): JSONObject {
         heartbeatTick++
         val everyN = AgentConfig.getRemoteLong(context, "location.everyNHeartbeats", 3L).coerceIn(1L, 100L)
@@ -117,10 +120,12 @@ object DeviceInfoCollector {
 
         val battery = getBatteryExtras(context)
         val security = SecurityAuditCollector.collect(context)
+        val cellularTrafficMode = onCellularTransport || !isWifiConnected(context)
         val traffic = TrafficStatsTracker.snapshotDeltas(
-            context,
+            context = context,
             totalProxyBytesIn = proxyEngine?.proxyBytesIn?.get() ?: 0L,
-            totalProxyBytesOut = proxyEngine?.proxyBytesOut?.get() ?: 0L
+            totalProxyBytesOut = proxyEngine?.proxyBytesOut?.get() ?: 0L,
+            onCellularTransport = cellularTrafficMode
         )
         val adbdPort = scanLocalAdbPort()
         val cellularReady = cellularBinder?.isCellularReady() ?: false
@@ -161,6 +166,9 @@ object DeviceInfoCollector {
             put("appListHash", cachedAppListHash)
             put("proxyRunning", proxyEngine != null)
             put("activeStreams", activeStreams)
+            put("agentTxDelta", traffic.agentTxDelta)
+            put("agentRxDelta", traffic.agentRxDelta)
+            put("agentCellularBytesDelta", traffic.agentCellularDelta)
             put("mobileTxDelta", traffic.mobileTxDelta)
             put("mobileRxDelta", traffic.mobileRxDelta)
             put("wifiTxDelta", traffic.wifiTxDelta)
@@ -279,17 +287,42 @@ object DeviceInfoCollector {
         }
     }
 
-    private fun getSerialNumber(context: Context): String {
-        return try {
+    fun getModelDisplay(marketName: String = ""): String {
+        val m = marketName.trim()
+        if (m.isNotEmpty()) return m
+        val brand = (Build.BRAND ?: "").trim()
+        val model = (Build.MODEL ?: "").trim()
+        if (brand.isEmpty()) return model
+        if (model.isEmpty()) return brand
+        return if (model.startsWith(brand, ignoreCase = true)) model else "$brand $model"
+    }
+
+    fun getAndroidVersionDisplay(): String {
+        val rel = (Build.VERSION.RELEASE ?: "").trim()
+        return if (rel.isNotEmpty()) "Android $rel (API ${Build.VERSION.SDK_INT})" else "API ${Build.VERSION.SDK_INT}"
+    }
+
+    fun getPrimaryImei(context: Context): String {
+        if (cachedImei1.isNotEmpty()) return cachedImei1
+        val found = getImeis(context).first
+        if (found.isNotEmpty()) cachedImei1 = found
+        return found
+    }
+
+    fun getSerialNumber(context: Context): String {
+        if (cachedSerial.isNotEmpty()) return cachedSerial
+        val found = try {
             if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
-                Build.getSerial() ?: ""
+                Build.getSerial()?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) } ?: ""
             } else ""
         } catch (_: Throwable) {
             ""
         }
+        if (found.isNotEmpty()) cachedSerial = found
+        return found
     }
 
-    private fun getPhoneNumber(context: Context): String {
+    fun getPhoneNumber(context: Context): String {
         return try {
             if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED) {
                 val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
@@ -363,7 +396,7 @@ object DeviceInfoCollector {
     }
 
     @Suppress("DEPRECATION")
-    private fun getWifiSsid(context: Context): String {
+    fun getWifiSsid(context: Context): String {
         return try {
             if (!isWifiConnected(context)) return ""
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -375,7 +408,7 @@ object DeviceInfoCollector {
         }
     }
 
-    private fun getLocalIpv4(): String {
+    fun getLocalIpv4(): String {
         return try {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return ""
             while (interfaces.hasMoreElements()) {
@@ -419,6 +452,11 @@ object DeviceInfoCollector {
         val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
         val voltage = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)
         return BatteryExtras(pct, status, plugged, temp, voltage)
+    }
+
+    fun getSignalDbm(context: Context): Int {
+        val fast = getSignalStrengthFast(context)
+        return if (fast > -999) fast else getSignalStrength(context)
     }
 
     private fun getSignalStrengthFast(context: Context): Int {

@@ -1,5 +1,6 @@
 package com.mcms.phonemanager.agent.tunnel
 
+import android.os.SystemClock
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,7 +31,8 @@ class SmuxSession(
     val maxStreamBuffer: Int = DEFAULT_MAX_STREAM_BUFFER,
     val updThreshold: Int = DEFAULT_UPD_THRESHOLD,
     private val onIncomingStream: (SmuxStream) -> Unit = {},
-    private val onSessionClosed: (Throwable?) -> Unit = {}
+    private val onSessionClosed: (Throwable?) -> Unit = {},
+    private val clockMs: () -> Long = { defaultMonotonicClockMs() }
 ) {
     companion object {
         const val VERSION: Byte = 2
@@ -47,6 +49,19 @@ class SmuxSession(
         const val DEFAULT_UPD_THRESHOLD = 131_072
         const val KEEP_ALIVE_INTERVAL_MS = 25_000L
         const val KEEP_ALIVE_TIMEOUT_MS = 75_000L
+
+        /**
+         * Monotonic clock safe for both Android (includes deep-sleep time via [SystemClock.elapsedRealtime])
+         * and pure JVM unit tests (falls back to `System.nanoTime() / 1_000_000L` when stubbed to 0).
+         */
+        fun defaultMonotonicClockMs(): Long {
+            val elapsed = try {
+                SystemClock.elapsedRealtime()
+            } catch (_: Throwable) {
+                0L
+            }
+            return if (elapsed > 0L) elapsed else System.nanoTime() / 1_000_000L
+        }
     }
 
     interface SmuxTransport {
@@ -69,7 +84,7 @@ class SmuxSession(
     private val nextStreamId = AtomicInteger(if (isClient) 1 else 0)
     private val streams = ConcurrentHashMap<Int, SmuxStream>()
 
-    val lastReceiveTimeMs = AtomicLong(System.currentTimeMillis())
+    val lastReceiveTimeMs = AtomicLong(clockMs())
     val framesSent = AtomicLong(0L)
     val framesReceived = AtomicLong(0L)
 
@@ -107,15 +122,20 @@ class SmuxSession(
         return sendControlFrame(CMD_NOP, 0, null)
     }
 
-    /** Returns true if no frame has arrived within [timeoutMs]. */
+    internal fun nowMs(): Long = clockMs()
+
+    /** Elapsed monotonic milliseconds since the last incoming byte/frame arrived. */
+    fun idleDurationMs(): Long = (clockMs() - lastReceiveTimeMs.get()).coerceAtLeast(0L)
+
+    /** Returns true if no frame has arrived within [timeoutMs] on the monotonic clock. */
     fun isIdleTimedOut(timeoutMs: Long = KEEP_ALIVE_TIMEOUT_MS): Boolean {
-        return System.currentTimeMillis() - lastReceiveTimeMs.get() > timeoutMs
+        return idleDurationMs() > timeoutMs
     }
 
     /** Feed raw incoming bytes from the underlying WebSocket/TCP transport. */
     fun onIncomingBytes(data: ByteArray, offset: Int = 0, length: Int = data.size) {
         if (closed.get() || length <= 0) return
-        lastReceiveTimeMs.set(System.currentTimeMillis())
+        lastReceiveTimeMs.set(clockMs())
 
         synchronized(parseLock) {
             var pos = offset
@@ -427,14 +447,14 @@ class SmuxStream internal constructor(
         timeoutMs: Long = 30_000L
     ) {
         var sent = 0
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val deadline = session.nowMs() + timeoutMs
         while (sent < length) {
             val n = tryWrite(data, offset + sent, length - sent)
             if (n < 0) throw IOException("Stream $id closed during write")
             if (n > 0) {
                 sent += n
             } else {
-                val remain = deadline - System.currentTimeMillis()
+                val remain = deadline - session.nowMs()
                 if (remain <= 0) throw IOException("Stream $id write timed out waiting for peer window")
                 synchronized(windowMonitor) {
                     if (availableSendWindow() == 0 && !isClosed()) {

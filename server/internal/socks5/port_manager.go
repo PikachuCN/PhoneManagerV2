@@ -131,6 +131,7 @@ type PortManager struct {
 	db             *gorm.DB
 	hub            *tunnel.Hub
 	unified        *Server
+	quota          QuotaChecker
 	cfg            config.Socks5Config
 	geo            *netiputil.GeoResolver
 	probeEndpoints []string
@@ -175,6 +176,11 @@ func NewPortManager(db *gorm.DB, hub *tunnel.Hub, unified *Server, cfg config.So
 // SetGeoResolver attaches the offline OwnCore GeoIP/ASN/QQWry resolver for exit IP enrichment.
 func (m *PortManager) SetGeoResolver(geo *netiputil.GeoResolver) {
 	m.geo = geo
+}
+
+// SetQuotaChecker attaches a TrafficQuotaGuard to enforce per-device daily/monthly traffic limits.
+func (m *PortManager) SetQuotaChecker(q QuotaChecker) {
+	m.quota = q
 }
 
 // SetProbeEndpoints overrides the plain-text public IP probe URLs (used in tests).
@@ -965,6 +971,16 @@ func (m *PortManager) handleDedicatedSOCKS5Conn(pl *portListener, pc *peekConn, 
 		return
 	}
 
+	if m.quota != nil {
+		if blocked, reason := m.quota.IsBlocked(portCfg.DeviceID); blocked {
+			qErr := &tunnel.StreamReplyError{Code: tunnel.ReplyErrQuotaExceeded, Msg: "quota_exceeded: " + reason}
+			pl.setLastDialError(qErr)
+			_ = writeReply(pc, RepConnectionNotAllow)
+			m.unified.recordAccessLogWithProto(0, loggedUser, portCfg.DeviceID, portCfg.Port, "socks5", clientIP, req.Host, int(req.Port), "quota_exceeded", reason, 0, 0, start)
+			return
+		}
+	}
+
 	dialCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	netPolicy := tunnel.ParseNetPolicy(portCfg.NetworkPolicy)
 	remoteStream, err := m.hub.DialDeviceIDProxy(dialCtx, portCfg.DeviceID, pl.getDeviceUUID(), netPolicy, req.Host, req.Port)
@@ -972,7 +988,11 @@ func (m *PortManager) handleDedicatedSOCKS5Conn(pl *portListener, pc *peekConn, 
 	if err != nil {
 		pl.setLastDialError(err)
 		_ = writeReply(pc, socks5ReplyForTunnelErr(err))
-		m.unified.recordAccessLogWithProto(0, loggedUser, portCfg.DeviceID, portCfg.Port, "socks5", clientIP, req.Host, int(req.Port), "dial_failed", err.Error(), 0, 0, start)
+		logStatus := "dial_failed"
+		if errCode, _ := tunnel.FriendlyReplyError(err); errCode == "quota_exceeded" {
+			logStatus = "quota_exceeded"
+		}
+		m.unified.recordAccessLogWithProto(0, loggedUser, portCfg.DeviceID, portCfg.Port, "socks5", clientIP, req.Host, int(req.Port), logStatus, err.Error(), 0, 0, start)
 		return
 	}
 	defer remoteStream.Close()
@@ -1438,6 +1458,13 @@ func (m *PortManager) TestDeviceProxy(ctx context.Context, deviceID uint, opts P
 		} else {
 			// Direct Smux tunnel dialer (used only when dedicated port is disabled/unassigned)
 			dialFn = func(dialCtx context.Context, _, addr string) (net.Conn, error) {
+				if m.quota != nil {
+					if blocked, reason := m.quota.IsBlocked(dev.ID); blocked {
+						qErr := &tunnel.StreamReplyError{Code: tunnel.ReplyErrQuotaExceeded, Msg: "quota_exceeded: " + reason}
+						recordTunnelErr(qErr)
+						return nil, qErr
+					}
+				}
 				host, portStr, splitErr := net.SplitHostPort(addr)
 				if splitErr != nil {
 					return nil, splitErr
@@ -1840,6 +1867,8 @@ func (m *PortManager) verifyLocalPortHandshakeOnly(ctx context.Context, port int
 
 func mapSocks5RepToTunnelErr(rep byte) error {
 	switch rep {
+	case RepConnectionNotAllow:
+		return tunnel.ReplyError(tunnel.ReplyErrQuotaExceeded)
 	case RepNetworkUnreachable:
 		return tunnel.ReplyError(tunnel.ReplyErrNoCell)
 	case RepConnectionRefused:

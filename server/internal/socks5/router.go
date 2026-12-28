@@ -60,6 +60,7 @@ type stickyEntry struct {
 type Router struct {
 	db         *gorm.DB
 	hub        *tunnel.Hub
+	quota      QuotaChecker
 	defaultTTL time.Duration
 
 	rrCounter atomic.Uint64
@@ -77,6 +78,11 @@ func NewRouter(db *gorm.DB, hub *tunnel.Hub, defaultStickyTTL time.Duration) *Ro
 		defaultTTL: defaultStickyTTL,
 		sticky:     make(map[string]stickyEntry),
 	}
+}
+
+// SetQuotaChecker attaches a TrafficQuotaGuard for skipping or rejecting quota-exceeded devices.
+func (r *Router) SetQuotaChecker(q QuotaChecker) {
+	r.quota = q
 }
 
 // ParseAccountGroupIDs extracts authorized group IDs from ProxyAccount.GroupIDs (JSON array or CSV).
@@ -117,6 +123,11 @@ func (r *Router) SelectDevice(acc *model.ProxyAccount, dir RouteDirective) (*mod
 		if !r.hub.IsOnline(dev.DeviceUUID) {
 			return nil, errors.New("target device tunnel offline")
 		}
+		if r.quota != nil {
+			if blocked, reason := r.quota.IsBlocked(dev.ID); blocked {
+				return nil, &QuotaExceededError{DeviceID: dev.ID, Reason: reason}
+			}
+		}
 		return dev, nil
 	}
 
@@ -140,7 +151,11 @@ func (r *Router) SelectDevice(acc *model.ProxyAccount, dir RouteDirective) (*mod
 		if cachedID, ok := r.getSticky(stickyKey); ok {
 			var dev model.Device
 			if err := r.db.First(&dev, cachedID).Error; err == nil && dev.Status >= 0 && r.hub.IsOnline(dev.DeviceUUID) {
-				if !strictCellular || dev.CellularReady {
+				blocked := false
+				if r.quota != nil {
+					blocked, _ = r.quota.IsBlocked(dev.ID)
+				}
+				if !blocked && (!strictCellular || dev.CellularReady) {
 					return &dev, nil
 				}
 			}
@@ -166,6 +181,20 @@ func (r *Router) SelectDevice(acc *model.ProxyAccount, dir RouteDirective) (*mod
 	}
 	if len(candidates) == 0 {
 		return nil, errors.New("no matching online devices in authorized pool")
+	}
+
+	// Filter out devices currently circuit-broken by daily/monthly traffic quota
+	if r.quota != nil {
+		filtered := make([]model.Device, 0, len(candidates))
+		for _, d := range candidates {
+			if blocked, _ := r.quota.IsBlocked(d.ID); !blocked {
+				filtered = append(filtered, d)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil, &QuotaExceededError{Reason: "当前授权池内所有在线设备均已达流量限额保护"}
+		}
+		candidates = filtered
 	}
 
 	// Prefer cellular-ready devices; if strictCellular is enabled and any are ready, restrict to them

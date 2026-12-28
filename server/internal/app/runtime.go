@@ -245,6 +245,7 @@ type Runtime struct {
 	OtaSvc       *ota.Service
 	McmsSvc      *mcms.SyncService
 	CfgCache     *worker.RemoteConfigCache
+	QuotaGuard   *worker.TrafficQuotaGuard
 	HbProc       *worker.HeartbeatProcessor
 	AlertEval    *worker.AlertEvaluator
 	PhoneProbes  *netdiag.PhoneProbeStore
@@ -293,10 +294,15 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	geoResolver := netiputil.NewGeoResolver(filepath.Join(cfg.Server.DataDir, "geo"))
 	snapshotStore := remote.NewSnapshotStore(filepath.Join(cfg.Server.DataDir, "snapshots"))
 
+	cfgCache := worker.NewRemoteConfigCache(st.DB)
+	quotaGuard := worker.NewTrafficQuotaGuard(st.DB, cfgCache)
+
 	hub := tunnel.NewHub()
 	socksSrv := socks5.NewServer(st.DB, hub, cfg.Socks5)
+	socksSrv.SetQuotaChecker(quotaGuard)
 	portMgr := socks5.NewPortManager(st.DB, hub, socksSrv, cfg.Socks5)
 	portMgr.SetGeoResolver(geoResolver)
+	portMgr.SetQuotaChecker(quotaGuard)
 
 	if err := socksSrv.Start(); err != nil {
 		log.Printf("[socks5] start unified listener (%s) failed: %v", cfg.Socks5.UnifiedAddr, err)
@@ -347,12 +353,13 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	}
 
 	mcmsSvc := mcms.NewSyncService(st.DB)
-	cfgCache := worker.NewRemoteConfigCache(st.DB)
 	geocoder := worker.NewGeocoder(st.DB, cfg.AMap.Key)
 	ipIntel := worker.NewIPIntelService(st.DB)
 	hbProc := worker.NewHeartbeatProcessor(st.DB, otaSvc, cfgCache, geocoder, ipIntel, effectiveExternalURL)
 	hbProc.SetGeoResolver(geoResolver)
+	hbProc.SetQuotaGuard(quotaGuard)
 	alertEval := worker.NewAlertEvaluator(st.DB, hub)
+	alertEval.SetQuotaGuard(quotaGuard)
 
 	// Wire Tunnel Hub callbacks
 	hub.OnConnect = func(sess *tunnel.AgentSession) {
@@ -398,6 +405,7 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		OtaSvc:        otaSvc,
 		McmsSvc:       mcmsSvc,
 		CfgCache:      cfgCache,
+		QuotaGuard:    quotaGuard,
 		HbProc:        hbProc,
 		AlertEval:     alertEval,
 		Geo:           geoResolver,
@@ -437,6 +445,7 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		OtaSvc:       otaSvc,
 		McmsSvc:      mcmsSvc,
 		CfgCache:     cfgCache,
+		QuotaGuard:   quotaGuard,
 		HbProc:       hbProc,
 		AlertEval:    alertEval,
 		PhoneProbes:  phoneProbes,

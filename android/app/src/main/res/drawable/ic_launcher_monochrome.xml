@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ Material You themed monochrome silhouette (strictly within 66dp safe zone) -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M45.4,28.5 H62.6 A7.4,7.4 0 0,1 70.0,35.9 V72.1 A7.4,7.4 0 0,1 62.6,79.5 H45.4 A7.4,7.4 0 0,1 38.0,72.1 V35.9 A7.4,7.4 0 0,1 45.4,28.5 Z M51.2,31.3 H56.8 A0.8,0.8 0 0,1 56.8,32.9 H51.2 A0.8,0.8 0 0,1 51.2,31.3 Z M50.0,75.1 H58.0 A0.8,0.8 0 0,1 58.0,76.7 H50.0 A0.8,0.8 0 0,1 50.0,75.1 Z M58.2,35.6 L54.0,52.2 L62.6,52.2 L49.8,72.4 L54.0,55.8 L45.4,55.8 Z M34.63,47.40 L25.03,45.80 A1.42,1.42 0 1,0 24.57,48.60 L34.17,50.20 A1.42,1.42 0 1,0 34.63,47.40 Z M34.17,57.80 L24.57,59.40 A1.42,1.42 0 1,0 25.03,62.20 L34.63,60.60 A1.42,1.42 0 1,0 34.17,57.80 Z M73.37,47.40 L82.97,45.80 A1.42,1.42 0 1,1 83.43,48.60 L73.83,50.20 A1.42,1.42 0 1,1 73.37,47.40 Z M73.83,57.80 L83.43,59.40 A1.42,1.42 0 1,1 82.97,62.20 L73.37,60.60 A1.42,1.42 0 1,1 73.83,57.80 Z" />
+</vector>

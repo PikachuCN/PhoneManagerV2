@@ -313,6 +313,16 @@ func (s *Server) handleAgentEnroll(c *gin.Context) {
 		assetCode = strings.TrimSpace(target.McmsAssetCode)
 	}
 
+	profile := worker.BuildDeviceProfile(s.db, target, groupName)
+	var quotaSnap worker.TrafficQuotaSnapshot
+	if s.quotaGuard != nil {
+		quotaSnap = s.quotaGuard.EvaluateDevice(target)
+	}
+	var cfgSnap worker.RemoteConfigSnapshot
+	if s.cfgCache != nil {
+		cfgSnap = s.cfgCache.Snapshot(target.GroupID)
+	}
+
 	OK(c, gin.H{
 		"deviceId":            target.ID,
 		"deviceUuid":          target.DeviceUUID,
@@ -322,6 +332,9 @@ func (s *Server) handleAgentEnroll(c *gin.Context) {
 		"assetCode":           assetCode,
 		"groupId":             target.GroupID,
 		"groupName":           groupName,
+		"deviceProfile":       profile,
+		"trafficQuota":        quotaSnap,
+		"remoteConfig":        cfgSnap,
 		"serverTime":          now.UnixMilli(),
 		"tunnelPath":          "/api/v1/agent/tunnel",
 		"heartbeatIntervalMs": target.HeartbeatIntervalMs,

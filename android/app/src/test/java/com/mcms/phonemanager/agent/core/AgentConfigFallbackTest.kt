@@ -1,5 +1,7 @@
 package com.mcms.phonemanager.agent.core
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -153,5 +155,127 @@ class AgentConfigFallbackTest {
         coreStore.clear()
         AgentConfig.saveCachedPublicIp(null, "100.100.1.1", "cgnat")
         assertNull(AgentConfig.getCachedPublicIp(null))
+    }
+
+    @Test
+    fun `persists DeviceProfile and applies enroll or heartbeat_ack sync bundle accurately`() {
+        val trafficStore = InMemoryStore()
+        TrafficStatsTracker.resetForTest()
+        TrafficStatsTracker.testStore = trafficStore
+        try {
+            val payload = JSONObject().apply {
+                put("deviceName", "业务机-01")
+                put("assetCode", "SJ-2026-001")
+                put("groupName", "华东一部")
+                put(
+                    "deviceProfile",
+                    JSONObject().apply {
+                        put("deviceId", 42L)
+                        put("deviceName", "业务机-01")
+                        put("marketName", "Xiaomi 14")
+                        put("assetCode", "SJ-2026-001")
+                        put("groupName", "华东一部")
+                        put("ownerName", "李四")
+                        put("wechatAccount", "wx_east_01")
+                        put("phoneNumber", "13800138000")
+                        put("remark", "华东直播主力机")
+                        put("proxyPort", 10042)
+                        put("proxyPortEnabled", true)
+                        put("publicIpLocation", "广东深圳")
+                        put("publicIpIsp", "中国移动")
+                        put(
+                            "customFields",
+                            JSONArray()
+                                .put(JSONObject().put("label", "抖音号").put("value", "dy_01"))
+                                .put(JSONObject().put("label", "空值项").put("value", "  "))
+                                .put(JSONObject().put("label", "工位").put("value", "A-12"))
+                        )
+                    }
+                )
+                put(
+                    "trafficQuota",
+                    JSONObject().apply {
+                        put("todayAgentBytes", 20L * 1024 * 1024)
+                        put("todayProxyBytes", 15L * 1024 * 1024)
+                        put("todayCellularBytes", 15L * 1024 * 1024)
+                        put("monthAgentBytes", 100L * 1024 * 1024)
+                        put("monthProxyBytes", 80L * 1024 * 1024)
+                        put("monthCellularBytes", 80L * 1024 * 1024)
+                        put("dailyQuotaMb", 500L)
+                        put("monthlyQuotaMb", 5000L)
+                        put("autoCircuitBreak", true)
+                        put("quotaMetric", "cellular_and_proxy")
+                    }
+                )
+                put(
+                    "remoteConfig",
+                    JSONObject().apply {
+                        put("hash", "abc12345")
+                        put(
+                            "values",
+                            JSONObject()
+                                .put("keepalive.mode", "aggressive")
+                                .put("keepalive.tunnelCellularFailover", "false")
+                                .put("ui.showPublicIp", "false")
+                                .put("ui.showProxyPort", "true")
+                                .put("ui.showHardwareIds", "false")
+                        )
+                    }
+                )
+            }
+
+            val res = AgentConfig.applyServerSyncBundle(null, payload)
+            assertTrue(res.profileChanged)
+            assertTrue(res.remoteConfigChanged)
+            assertTrue(res.quotaSynced)
+
+            val profile = AgentConfig.getDeviceProfile(null)
+            assertEquals(42L, AgentConfig.getDeviceId(null))
+            assertEquals("业务机-01", profile.deviceName)
+            assertEquals("Xiaomi 14", profile.marketName)
+            assertEquals("SJ-2026-001", profile.assetCode)
+            assertEquals("华东一部", profile.groupName)
+            assertEquals("李四", profile.ownerName)
+            assertEquals("wx_east_01", profile.wechatAccount)
+            assertEquals("13800138000", profile.phoneNumber)
+            assertEquals("华东直播主力机", profile.remark)
+            assertEquals(10042, profile.proxyPort)
+            assertTrue(profile.proxyPortEnabled)
+            assertEquals("广东深圳", profile.publicIpLocation)
+            assertEquals("中国移动", profile.publicIpIsp)
+            assertEquals(
+                listOf(
+                    AgentConfig.CustomField("抖音号", "dy_01"),
+                    AgentConfig.CustomField("工位", "A-12")
+                ),
+                profile.customFields
+            )
+
+            assertEquals("aggressive", AgentConfig.getKeepAliveMode(null))
+            assertFalse(AgentConfig.isTunnelCellularFailoverEnabled(null))
+            assertFalse(AgentConfig.isShowPublicIp(null))
+            assertTrue(AgentConfig.isShowProxyPort(null))
+            assertFalse(AgentConfig.isShowHardwareIds(null))
+
+            val quota = TrafficStatsTracker.evaluateQuota(null)
+            assertEquals(500L, quota.dailyQuotaMb)
+            assertEquals(5000L, quota.monthlyQuotaMb)
+            assertEquals(15L * 1024 * 1024, quota.todayProxyBytes)
+
+            // Subsequent heartbeat_ack with same remoteConfig hash and omitted values preserves cached config
+            val unchangedAck = JSONObject().put("remoteConfig", JSONObject().put("hash", "abc12345"))
+            val res2 = AgentConfig.applyServerSyncBundle(null, unchangedAck)
+            assertFalse(res2.remoteConfigChanged)
+            assertEquals("aggressive", AgentConfig.getKeepAliveMode(null))
+
+            // Unbinding clears persisted profile
+            AgentConfig.clearEnrollment(null)
+            val cleared = AgentConfig.getDeviceProfile(null)
+            assertEquals("", cleared.ownerName)
+            assertEquals("", cleared.wechatAccount)
+            assertTrue(cleared.customFields.isEmpty())
+        } finally {
+            TrafficStatsTracker.resetForTest()
+        }
     }
 }

@@ -56,6 +56,10 @@ export function updateDevice(id: number | string, data: Partial<API.Device>) {
   return apiPut<API.Device>(`/api/v1/devices/${id}`, data);
 }
 
+export function setDeviceQuotaBypass(id: number | string, mode: API.DeviceQuotaBypassMode) {
+  return apiPost<API.Device>(`/api/v1/devices/${id}/quota-bypass`, { mode });
+}
+
 export function deleteDevice(id: number | string, permanent = false) {
   return apiDelete(`/api/v1/devices/${id}`, { permanent: permanent ? 'true' : 'false' });
 }

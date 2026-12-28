@@ -2,16 +2,22 @@ import {
   AndroidOutlined,
   BellOutlined,
   CheckCircleOutlined,
+  DashboardOutlined,
   DeleteOutlined,
   DownOutlined,
+  EyeInvisibleOutlined,
+  LockOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   SaveOutlined,
+  ThunderboltOutlined,
   WifiOutlined,
 } from '@ant-design/icons';
 import {
   PageContainer,
   ProCard,
+  ProFormDependency,
   ProFormSelect,
   ProFormText,
   ProFormTextArea,
@@ -24,6 +30,7 @@ import {
   Col,
   Divider,
   Input,
+  InputNumber,
   Popconfirm,
   Row,
   Segmented,
@@ -50,6 +57,62 @@ import { formatTime } from '@/utils/format';
 const KEY_TITLE = 'notification.titleTemplate';
 const KEY_BODY = 'notification.bodyTemplate';
 const KEY_CHANNEL = 'notification.channelName';
+
+const KEY_OPS_PWD_REQUIRED = 'security.opsPasswordRequired';
+const KEY_OPS_PWD_HASH = 'security.opsPasswordHash';
+const KEY_KEEPALIVE_MODE = 'keepalive.mode';
+const KEY_TUNNEL_CELLULAR_FAILOVER = 'keepalive.tunnelCellularFailover';
+const KEY_DAILY_QUOTA_MB = 'traffic.dailyQuotaMb';
+const KEY_MONTHLY_QUOTA_MB = 'traffic.monthlyQuotaMb';
+const KEY_AUTO_CIRCUIT_BREAK = 'traffic.autoCircuitBreak';
+const KEY_QUOTA_METRIC = 'traffic.quotaMetric';
+const KEY_UI_SHOW_PUBLIC_IP = 'ui.showPublicIp';
+const KEY_UI_SHOW_PROXY_PORT = 'ui.showProxyPort';
+const KEY_UI_SHOW_HARDWARE_IDS = 'ui.showHardwareIds';
+
+const POLICY_KEYS = [
+  KEY_OPS_PWD_REQUIRED,
+  KEY_OPS_PWD_HASH,
+  KEY_KEEPALIVE_MODE,
+  KEY_TUNNEL_CELLULAR_FAILOVER,
+  KEY_DAILY_QUOTA_MB,
+  KEY_MONTHLY_QUOTA_MB,
+  KEY_AUTO_CIRCUIT_BREAK,
+  KEY_QUOTA_METRIC,
+  KEY_UI_SHOW_PUBLIC_IP,
+  KEY_UI_SHOW_PROXY_PORT,
+  KEY_UI_SHOW_HARDWARE_IDS,
+] as const;
+
+type KeepaliveMode = 'smart' | 'aggressive' | 'standard';
+type QuotaMetric = 'cellular_and_proxy' | 'agent_total';
+
+const DEFAULT_POLICY_CFG = {
+  opsPasswordRequired: false,
+  keepaliveMode: 'smart' as KeepaliveMode,
+  tunnelCellularFailover: true,
+  dailyQuotaMb: 0,
+  monthlyQuotaMb: 0,
+  autoCircuitBreak: true,
+  quotaMetric: 'cellular_and_proxy' as QuotaMetric,
+  showPublicIp: true,
+  showProxyPort: true,
+  showHardwareIds: true,
+};
+
+function parseBoolConfig(raw: string | undefined, fallback: boolean): boolean {
+  if (raw == null || raw.trim() === '') return fallback;
+  const lowered = raw.trim().toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(lowered)) return true;
+  if (['false', '0', 'no', 'off'].includes(lowered)) return false;
+  return fallback;
+}
+
+function parseIntConfig(raw: string | undefined, fallback: number): number {
+  if (raw == null || raw.trim() === '') return fallback;
+  const n = Number(raw.trim());
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
 
 const DEFAULT_NOTIFICATION_CFG = {
   titleTemplate: 'PhoneManager · {mode}',
@@ -81,6 +144,13 @@ const NOTIFICATION_PRESETS: NotificationPreset[] = [
     channelName: 'PhoneManager 资产监控服务',
   },
   {
+    key: 'owner_wechat_traffic',
+    label: '归属人 + 微信号 + 今日流量',
+    titleTemplate: '{assetCode} · {ownerName} · {wechatAccount}',
+    bodyTemplate: '{status} · 今日 {todayTraffic} · {network}',
+    channelName: 'PhoneManager 业务手机托管',
+  },
+  {
     key: 'classic',
     label: '默认经典样式',
     titleTemplate: DEFAULT_NOTIFICATION_CFG.titleTemplate,
@@ -98,12 +168,15 @@ interface VariableToken {
 const DYNAMIC_VARIABLES: VariableToken[] = [
   { token: '{deviceName}', label: '设备名', sample: '华东直播专机-01' },
   { token: '{groupName}', label: '分组名', sample: '华东直播组' },
-  { token: '{assetCode}', label: '资产号', sample: 'PM-2026-088' },
+  { token: '{assetCode}', label: '手机编号', sample: 'PM-2026-088' },
+  { token: '{ownerName}', label: '归属人', sample: '张敏' },
+  { token: '{wechatAccount}', label: '微信号', sample: 'wx_sales_01' },
+  { token: '{todayTraffic}', label: '今日流量', sample: '128.5 MB' },
   { token: '{mode}', label: '托管模式', sample: '企业专机' },
   { token: '{status}', label: '连接状态', sample: '在线已连接' },
   { token: '{network}', label: '网络状态', sample: '5G 蜂窝就绪' },
   { token: '{publicIp}', label: '公网出口 IP', sample: '112.64.18.92' },
-  { token: '{version}', label: '客户端版本', sample: 'v2.1.0' },
+  { token: '{version}', label: '客户端版本', sample: 'v2.3.0' },
 ];
 
 /**
@@ -160,6 +233,35 @@ const RemoteConfigPage: React.FC = () => {
   const [notifLoading, setNotifLoading] = useState(false);
   const [scopeNotifRecords, setScopeNotifRecords] = useState<Record<string, API.RemoteConfigItem>>({});
 
+  // 客户端安全、息屏保活、流量默认限额与敏感项显隐面板状态
+  const [opsPasswordRequired, setOpsPasswordRequired] = useState<boolean>(
+    DEFAULT_POLICY_CFG.opsPasswordRequired,
+  );
+  const [opsPasswordInput, setOpsPasswordInput] = useState<string>('');
+  const [hasEffectiveOpsPassword, setHasEffectiveOpsPassword] = useState<boolean>(false);
+  const [hasScopeOpsPassword, setHasScopeOpsPassword] = useState<boolean>(false);
+  const [keepaliveMode, setKeepaliveMode] = useState<KeepaliveMode>(DEFAULT_POLICY_CFG.keepaliveMode);
+  const [tunnelCellularFailover, setTunnelCellularFailover] = useState<boolean>(
+    DEFAULT_POLICY_CFG.tunnelCellularFailover,
+  );
+  const [dailyQuotaMb, setDailyQuotaMb] = useState<number>(DEFAULT_POLICY_CFG.dailyQuotaMb);
+  const [monthlyQuotaMb, setMonthlyQuotaMb] = useState<number>(DEFAULT_POLICY_CFG.monthlyQuotaMb);
+  const [autoCircuitBreak, setAutoCircuitBreak] = useState<boolean>(
+    DEFAULT_POLICY_CFG.autoCircuitBreak,
+  );
+  const [quotaMetric, setQuotaMetric] = useState<QuotaMetric>(DEFAULT_POLICY_CFG.quotaMetric);
+  const [showPublicIp, setShowPublicIp] = useState<boolean>(DEFAULT_POLICY_CFG.showPublicIp);
+  const [showProxyPort, setShowProxyPort] = useState<boolean>(DEFAULT_POLICY_CFG.showProxyPort);
+  const [showHardwareIds, setShowHardwareIds] = useState<boolean>(
+    DEFAULT_POLICY_CFG.showHardwareIds,
+  );
+  const [policySaving, setPolicySaving] = useState(false);
+  const [policyResetting, setPolicyResetting] = useState(false);
+  const [clearingOpsPwd, setClearingOpsPwd] = useState(false);
+  const [scopePolicyRecords, setScopePolicyRecords] = useState<
+    Record<string, API.RemoteConfigItem>
+  >({});
+
   useEffect(() => {
     Promise.all([
       listDeviceGroups().catch(() => []),
@@ -202,6 +304,66 @@ const RemoteConfigPage: React.FC = () => {
         if (hit) recObj[k] = hit;
       });
       setScopeNotifRecords(recObj);
+
+      // 同步加载客户端安全、息屏保活、流量默认限额与敏感项显隐面板配置
+      const pickPolicyVal = (key: string) =>
+        currentMap.has(key) ? currentMap.get(key)?.value : globalMap.get(key)?.value;
+
+      setOpsPasswordRequired(
+        parseBoolConfig(pickPolicyVal(KEY_OPS_PWD_REQUIRED), DEFAULT_POLICY_CFG.opsPasswordRequired),
+      );
+      const effectivePwdHash = String(pickPolicyVal(KEY_OPS_PWD_HASH) ?? '').trim();
+      const scopePwdHash = String(currentMap.get(KEY_OPS_PWD_HASH)?.value ?? '').trim();
+      setHasEffectiveOpsPassword(Boolean(effectivePwdHash));
+      setHasScopeOpsPassword(Boolean(scopePwdHash));
+      setOpsPasswordInput('');
+
+      const rawMode = String(pickPolicyVal(KEY_KEEPALIVE_MODE) ?? '').trim();
+      setKeepaliveMode(
+        rawMode === 'aggressive' || rawMode === 'standard' || rawMode === 'smart'
+          ? rawMode
+          : DEFAULT_POLICY_CFG.keepaliveMode,
+      );
+      setTunnelCellularFailover(
+        parseBoolConfig(
+          pickPolicyVal(KEY_TUNNEL_CELLULAR_FAILOVER),
+          DEFAULT_POLICY_CFG.tunnelCellularFailover,
+        ),
+      );
+      setDailyQuotaMb(
+        parseIntConfig(pickPolicyVal(KEY_DAILY_QUOTA_MB), DEFAULT_POLICY_CFG.dailyQuotaMb),
+      );
+      setMonthlyQuotaMb(
+        parseIntConfig(pickPolicyVal(KEY_MONTHLY_QUOTA_MB), DEFAULT_POLICY_CFG.monthlyQuotaMb),
+      );
+      setAutoCircuitBreak(
+        parseBoolConfig(pickPolicyVal(KEY_AUTO_CIRCUIT_BREAK), DEFAULT_POLICY_CFG.autoCircuitBreak),
+      );
+      const rawMetric = String(pickPolicyVal(KEY_QUOTA_METRIC) ?? '').trim();
+      setQuotaMetric(
+        rawMetric === 'agent_total' || rawMetric === 'cellular_and_proxy'
+          ? rawMetric
+          : DEFAULT_POLICY_CFG.quotaMetric,
+      );
+      setShowPublicIp(
+        parseBoolConfig(pickPolicyVal(KEY_UI_SHOW_PUBLIC_IP), DEFAULT_POLICY_CFG.showPublicIp),
+      );
+      setShowProxyPort(
+        parseBoolConfig(pickPolicyVal(KEY_UI_SHOW_PROXY_PORT), DEFAULT_POLICY_CFG.showProxyPort),
+      );
+      setShowHardwareIds(
+        parseBoolConfig(
+          pickPolicyVal(KEY_UI_SHOW_HARDWARE_IDS),
+          DEFAULT_POLICY_CFG.showHardwareIds,
+        ),
+      );
+
+      const policyRecObj: Record<string, API.RemoteConfigItem> = {};
+      POLICY_KEYS.forEach((k) => {
+        const hit = currentMap.get(k);
+        if (hit) policyRecObj[k] = hit;
+      });
+      setScopePolicyRecords(policyRecObj);
     } finally {
       setNotifLoading(false);
     }
@@ -344,6 +506,241 @@ const RemoteConfigPage: React.FC = () => {
     }
   };
 
+  const handleSaveClientPolicies = async () => {
+    const newPlainPwd = opsPasswordInput.trim();
+    if (opsPasswordRequired && !hasEffectiveOpsPassword && !newPlainPwd) {
+      message.warning('启用运维密码保护前，请先输入一个新的运维密码');
+      return;
+    }
+    setPolicySaving(true);
+    try {
+      const items: { key: string; value: string; valueType: string; fallbackDesc: string }[] = [
+        {
+          key: KEY_OPS_PWD_REQUIRED,
+          value: opsPasswordRequired ? 'true' : 'false',
+          valueType: 'bool',
+          fallbackDesc: '长按版本号进入运维诊断页是否需要输入运维密码',
+        },
+        {
+          key: KEY_KEEPALIVE_MODE,
+          value: keepaliveMode,
+          valueType: 'string',
+          fallbackDesc: 'Android 息屏保活模式（smart / aggressive / standard）',
+        },
+        {
+          key: KEY_TUNNEL_CELLULAR_FAILOVER,
+          value: tunnelCellularFailover ? 'true' : 'false',
+          valueType: 'bool',
+          fallbackDesc: 'Wi-Fi 息屏断流时管控隧道自动切 4G/5G 蜂窝容灾',
+        },
+        {
+          key: KEY_DAILY_QUOTA_MB,
+          value: String(Math.max(0, Math.floor(dailyQuotaMb || 0))),
+          valueType: 'int',
+          fallbackDesc: '全局/分组默认单机日流量限额（MB，0=不限）',
+        },
+        {
+          key: KEY_MONTHLY_QUOTA_MB,
+          value: String(Math.max(0, Math.floor(monthlyQuotaMb || 0))),
+          valueType: 'int',
+          fallbackDesc: '全局/分组默认单机月流量限额（MB，0=不限）',
+        },
+        {
+          key: KEY_AUTO_CIRCUIT_BREAK,
+          value: autoCircuitBreak ? 'true' : 'false',
+          valueType: 'bool',
+          fallbackDesc: '达到日/月流量限额时自动熔断 4G 代理转发（保留轻量心跳）',
+        },
+        {
+          key: KEY_QUOTA_METRIC,
+          value: quotaMetric,
+          valueType: 'string',
+          fallbackDesc: '流量配额计量口径（cellular_and_proxy / agent_total）',
+        },
+        {
+          key: KEY_UI_SHOW_PUBLIC_IP,
+          value: showPublicIp ? 'true' : 'false',
+          valueType: 'bool',
+          fallbackDesc: '手机端首页是否展示 4G 公网出口 IP',
+        },
+        {
+          key: KEY_UI_SHOW_PROXY_PORT,
+          value: showProxyPort ? 'true' : 'false',
+          valueType: 'bool',
+          fallbackDesc: '手机端首页是否展示专属 4G 代理端口',
+        },
+        {
+          key: KEY_UI_SHOW_HARDWARE_IDS,
+          value: showHardwareIds ? 'true' : 'false',
+          valueType: 'bool',
+          fallbackDesc: '手机端首页是否展示 IMEI / SN / UUID 硬件标识',
+        },
+      ];
+
+      if (newPlainPwd) {
+        items.push({
+          key: KEY_OPS_PWD_HASH,
+          value: newPlainPwd,
+          valueType: 'string',
+          fallbackDesc: '运维诊断密码加盐 SHA-256 哈希（服务端自动转换，不存明文）',
+        });
+      }
+
+      await Promise.all(
+        items.map((item) => {
+          const existing = scopePolicyRecords[item.key];
+          const meta = catalogMap.get(item.key);
+          return saveRemoteConfig({
+            id: existing?.id,
+            groupId: scopeGroupId,
+            cfgKey: item.key,
+            value: item.value,
+            valueType: item.valueType,
+            description: existing?.description || meta?.description || item.fallbackDesc,
+          });
+        }),
+      );
+      setOpsPasswordInput('');
+      message.success(
+        scopeGroupId > 0
+          ? `已保存分组「${groupNameMap.get(scopeGroupId) || `#${scopeGroupId}`}」的安全、保活与流量策略，将在下一次心跳热下发`
+          : '已保存全局默认安全、保活、流量与敏感项显隐策略，全网在线手机将在下一次心跳即时生效',
+      );
+      await loadNotificationEditorState(scopeGroupId);
+      actionRef.current?.reload();
+    } finally {
+      setPolicySaving(false);
+    }
+  };
+
+  const handleClearOpsPassword = async () => {
+    setClearingOpsPwd(true);
+    try {
+      const existing = scopePolicyRecords[KEY_OPS_PWD_HASH];
+      const meta = catalogMap.get(KEY_OPS_PWD_HASH);
+      await saveRemoteConfig({
+        id: existing?.id,
+        groupId: scopeGroupId,
+        cfgKey: KEY_OPS_PWD_HASH,
+        value: '',
+        valueType: 'string',
+        description:
+          existing?.description ||
+          meta?.description ||
+          '运维诊断密码加盐 SHA-256 哈希（服务端自动转换，不存明文）',
+      });
+      setOpsPasswordInput('');
+      message.success(
+        scopeGroupId > 0
+          ? '已清除当前分组的运维密码（该分组将无运维密码；如需恢复继承全局请点击恢复默认）'
+          : '已清除全局运维密码',
+      );
+      await loadNotificationEditorState(scopeGroupId);
+      actionRef.current?.reload();
+    } finally {
+      setClearingOpsPwd(false);
+    }
+  };
+
+  const handleResetClientPolicies = async () => {
+    setPolicyResetting(true);
+    try {
+      if (scopeGroupId > 0) {
+        const idsToDelete = POLICY_KEYS.map((k) => scopePolicyRecords[k]?.id).filter(
+          (id): id is number => Boolean(id),
+        );
+        if (idsToDelete.length > 0) {
+          await Promise.all(idsToDelete.map((id) => deleteRemoteConfig(id)));
+          message.success('已清除当前分组的安全/保活/流量独立覆盖，恢复继承全局默认');
+        } else {
+          message.info('当前分组未设置独立覆盖，已处于继承全局默认状态');
+        }
+      } else {
+        const resetItems: { key: string; value: string; valueType: string; fallbackDesc: string }[] = [
+          {
+            key: KEY_OPS_PWD_REQUIRED,
+            value: 'false',
+            valueType: 'bool',
+            fallbackDesc: '长按版本号进入运维诊断页是否需要输入运维密码',
+          },
+          {
+            key: KEY_KEEPALIVE_MODE,
+            value: DEFAULT_POLICY_CFG.keepaliveMode,
+            valueType: 'string',
+            fallbackDesc: 'Android 息屏保活模式（smart / aggressive / standard）',
+          },
+          {
+            key: KEY_TUNNEL_CELLULAR_FAILOVER,
+            value: 'true',
+            valueType: 'bool',
+            fallbackDesc: 'Wi-Fi 息屏断流时管控隧道自动切 4G/5G 容灾',
+          },
+          {
+            key: KEY_DAILY_QUOTA_MB,
+            value: '0',
+            valueType: 'int',
+            fallbackDesc: '全局默认单机日流量限额（MB，0=不限）',
+          },
+          {
+            key: KEY_MONTHLY_QUOTA_MB,
+            value: '0',
+            valueType: 'int',
+            fallbackDesc: '全局默认单机月流量限额（MB，0=不限）',
+          },
+          {
+            key: KEY_AUTO_CIRCUIT_BREAK,
+            value: 'true',
+            valueType: 'bool',
+            fallbackDesc: '达到日/月流量限额时自动熔断 4G 代理转发',
+          },
+          {
+            key: KEY_QUOTA_METRIC,
+            value: DEFAULT_POLICY_CFG.quotaMetric,
+            valueType: 'string',
+            fallbackDesc: '流量配额计量口径（cellular_and_proxy / agent_total）',
+          },
+          {
+            key: KEY_UI_SHOW_PUBLIC_IP,
+            value: 'true',
+            valueType: 'bool',
+            fallbackDesc: '手机端首页是否展示 4G 公网出口 IP',
+          },
+          {
+            key: KEY_UI_SHOW_PROXY_PORT,
+            value: 'true',
+            valueType: 'bool',
+            fallbackDesc: '手机端首页是否展示专属 4G 代理端口',
+          },
+          {
+            key: KEY_UI_SHOW_HARDWARE_IDS,
+            value: 'true',
+            valueType: 'bool',
+            fallbackDesc: '手机端首页是否展示 IMEI / SN / UUID 硬件标识',
+          },
+        ];
+        await Promise.all(
+          resetItems.map((item) => {
+            const existing = scopePolicyRecords[item.key];
+            const meta = catalogMap.get(item.key);
+            return saveRemoteConfig({
+              id: existing?.id,
+              groupId: 0,
+              cfgKey: item.key,
+              value: item.value,
+              valueType: item.valueType,
+              description: existing?.description || meta?.description || item.fallbackDesc,
+            });
+          }),
+        );
+        message.success('全局安全、保活、流量默认限额与敏感项显隐策略已恢复默认值');
+      }
+      await loadNotificationEditorState(scopeGroupId);
+      actionRef.current?.reload();
+    } finally {
+      setPolicyResetting(false);
+    }
+  };
+
   const handleOpenEditModal = async (row: API.RemoteConfigItem) => {
     setEditLoadingId(row.id);
     let latest = row;
@@ -358,7 +755,11 @@ const RemoteConfigPage: React.FC = () => {
     } finally {
       setEditLoadingId(null);
     }
-    setEditing(latest);
+    if (latest.cfgKey === KEY_OPS_PWD_HASH || latest.cfgKey === 'security.opsPassword') {
+      setEditing({ ...latest, value: '' });
+    } else {
+      setEditing(latest);
+    }
     setModalOpen(true);
   };
 
@@ -370,11 +771,14 @@ const RemoteConfigPage: React.FC = () => {
       '{deviceName}': '华东直播专机-01',
       '{groupName}': selectedGroupName,
       '{assetCode}': simulateEmptyAsset ? '' : 'PM-2026-088',
+      '{ownerName}': '张敏',
+      '{wechatAccount}': 'wx_sales_01',
+      '{todayTraffic}': '128.5 MB',
       '{mode}': '企业专机',
       '{status}': '在线已连接',
       '{network}': '5G 蜂窝就绪',
       '{publicIp}': '112.64.18.92',
-      '{version}': 'v2.1.0',
+      '{version}': 'v2.3.0',
     };
   }, [scopeGroupId, groupNameMap, simulateEmptyAsset]);
 
@@ -393,6 +797,8 @@ const RemoteConfigPage: React.FC = () => {
 
   const hasGroupOverride =
     scopeGroupId > 0 && Object.keys(scopeNotifRecords).length > 0;
+  const hasGroupPolicyOverride =
+    scopeGroupId > 0 && Object.keys(scopePolicyRecords).length > 0;
   const isDarkPreview = previewTheme === 'dark';
 
   const columns: ProColumns<API.RemoteConfigItem>[] = [
@@ -442,13 +848,24 @@ const RemoteConfigPage: React.FC = () => {
     {
       title: '配置值',
       dataIndex: 'value',
-      width: 146,
+      width: 168,
       render: (_, r) => {
         const text = String(r.value ?? '');
+        if (r.cfgKey === KEY_OPS_PWD_HASH || r.cfgKey === 'security.opsPassword') {
+          return text.trim() ? (
+            <Tag color="green" icon={<LockOutlined />} style={{ marginInlineEnd: 0 }}>
+              已加密配置 (SHA-256)
+            </Tag>
+          ) : (
+            <Tag color="default" style={{ marginInlineEnd: 0 }}>
+              未设置
+            </Tag>
+          );
+        }
         return (
           <Tooltip title={text}>
-            <span style={{ display: 'inline-block', maxWidth: 126, verticalAlign: 'middle' }}>
-              <Tag className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 126, marginInlineEnd: 0 }}>
+            <span style={{ display: 'inline-block', maxWidth: 148, verticalAlign: 'middle' }}>
+              <Tag className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 148, marginInlineEnd: 0 }}>
                 {text}
               </Tag>
             </span>
@@ -925,11 +1342,406 @@ const RemoteConfigPage: React.FC = () => {
         </Row>
       </ProCard>
 
+      {/* 第二核心卡片：客户端安全、息屏保活、流量默认限额与敏感项显隐 */}
+      <ProCard
+        bordered
+        loading={notifLoading && Object.keys(scopePolicyRecords).length === 0 && !titleTemplate}
+        style={{
+          marginBottom: 16,
+          background: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)',
+          borderColor: '#cbd5e1',
+        }}
+        headStyle={{ flexWrap: 'wrap', gap: 8 }}
+        title={
+          <Space wrap size={8}>
+            <SafetyCertificateOutlined style={{ color: '#0284c7', fontSize: 18 }} />
+            <span style={{ fontWeight: 600 }}>
+              客户端安全、息屏保活、流量默认限额与敏感项显隐
+            </span>
+            {scopeGroupId > 0 ? (
+              hasGroupPolicyOverride ? (
+                <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                  分组独立覆盖：{groupNameMap.get(scopeGroupId) || `分组 #${scopeGroupId}`}
+                </Tag>
+              ) : (
+                <Tag color="default" style={{ marginInlineEnd: 0 }}>
+                  当前分组继承全局默认（保存后生效独立覆盖）
+                </Tag>
+              )
+            ) : (
+              <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                全局默认作用域 (Group 0)
+              </Tag>
+            )}
+          </Space>
+        }
+        extra={
+          <Space wrap size={8}>
+            <Select
+              style={{ width: 'min(220px, 100%)' }}
+              value={scopeGroupId}
+              onChange={setScopeGroupId}
+              options={[
+                { label: '全局默认配置 (Group 0)', value: 0 },
+                ...groups.map((g) => ({ label: `分组覆盖: ${g.name}`, value: g.id })),
+              ]}
+            />
+            <Popconfirm
+              title={
+                scopeGroupId > 0
+                  ? '确认清除该分组的安全/保活/流量独立覆盖并恢复继承全局默认？'
+                  : '确认将全局保活、流量默认限额与敏感项显隐恢复为系统默认？（已设运维密码不会被清空）'
+              }
+              onConfirm={handleResetClientPolicies}
+            >
+              <Button icon={<ReloadOutlined />} loading={policyResetting}>
+                恢复默认
+              </Button>
+            </Popconfirm>
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={policySaving}
+              onClick={handleSaveClientPolicies}
+            >
+              保存并热下发
+            </Button>
+          </Space>
+        }
+      >
+        <Row gutter={[16, 16]}>
+          {/* 1. 运维诊断密码保护 */}
+          <Col xs={24} lg={12}>
+            <div
+              style={{
+                height: '100%',
+                border: '1px solid #e2e8f0',
+                borderRadius: 10,
+                padding: '14px 16px',
+                background: '#ffffff',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  marginBottom: 12,
+                }}
+              >
+                <Space size={6}>
+                  <LockOutlined style={{ color: '#2563eb' }} />
+                  <Typography.Text strong>运维诊断密码保护</Typography.Text>
+                </Space>
+                {hasEffectiveOpsPassword ? (
+                  <Tag color="green" icon={<CheckCircleOutlined />} style={{ marginInlineEnd: 0 }}>
+                    {scopeGroupId > 0 && !hasScopeOpsPassword
+                      ? '继承全局加密密码 (SHA-256)'
+                      : '已设置加密密码 (SHA-256)'}
+                  </Tag>
+                ) : (
+                  <Tag color={opsPasswordRequired ? 'warning' : 'default'} style={{ marginInlineEnd: 0 }}>
+                    未设置密码
+                  </Tag>
+                )}
+              </div>
+
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>启用运维密码锁</div>
+                    <div style={{ fontSize: 12, color: '#64748b' }}>
+                      已绑定手机长按版本号进入运维测试页时必须校验密码（未绑定新机自动豁免）
+                    </div>
+                  </div>
+                  <Switch checked={opsPasswordRequired} onChange={setOpsPasswordRequired} />
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+                    设置 / 重置运维密码（留空保留原密码；保存时服务端自动加盐 SHA-256 加密，绝不落盘明文）：
+                  </div>
+                  <Space.Compact style={{ width: '100%' }}>
+                    <Input.Password
+                      value={opsPasswordInput}
+                      onChange={(e) => setOpsPasswordInput(e.target.value)}
+                      placeholder={
+                        hasEffectiveOpsPassword
+                          ? '留空保留当前密码，或输入新密码覆盖'
+                          : '请输入新运维密码（建议 6 位以上）'
+                      }
+                      autoComplete="new-password"
+                    />
+                    {hasEffectiveOpsPassword && (
+                      <Popconfirm
+                        title="确认清除当前作用域的运维密码？"
+                        description="清除后该作用域下运维密码哈希将置空，设备将不再拦截密码校验。"
+                        onConfirm={handleClearOpsPassword}
+                      >
+                        <Button danger loading={clearingOpsPwd}>
+                          清除密码
+                        </Button>
+                      </Popconfirm>
+                    )}
+                  </Space.Compact>
+                </div>
+              </Space>
+            </div>
+          </Col>
+
+          {/* 2. 息屏不断连保活与双网容灾 */}
+          <Col xs={24} lg={12}>
+            <div
+              style={{
+                height: '100%',
+                border: '1px solid #e2e8f0',
+                borderRadius: 10,
+                padding: '14px 16px',
+                background: '#ffffff',
+              }}
+            >
+              <div style={{ marginBottom: 12 }}>
+                <Space size={6}>
+                  <ThunderboltOutlined style={{ color: '#d97706' }} />
+                  <Typography.Text strong>息屏不断连保活与双网容灾</Typography.Text>
+                </Space>
+              </div>
+
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                <div>
+                  <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+                    息屏保活模式{' '}
+                    <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
+                      {KEY_KEEPALIVE_MODE}
+                    </Typography.Text>
+                  </div>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={keepaliveMode}
+                    onChange={(v) => setKeepaliveMode(v as KeepaliveMode)}
+                    options={[
+                      {
+                        label: '智能息屏防杀 (smart) — 推荐，充电或国产严苛 ROM 自动强化',
+                        value: 'smart',
+                      },
+                      {
+                        label: '全天候强力 (aggressive) — 常驻零音量防杀与最高保活等级',
+                        value: 'aggressive',
+                      },
+                      {
+                        label: '标准省电 (standard) — 仅 WakeLock + WifiLock + 底层双探活',
+                        value: 'standard',
+                      },
+                    ]}
+                  />
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>
+                      Wi-Fi 息屏断流自动切 4G 容灾保在线
+                    </div>
+                    <div style={{ fontSize: 12, color: '#64748b' }}>
+                      默认网络连败后管控隧道自动借用蜂窝网卡维持在线，亮屏 Wi-Fi 恢复后平滑迁回
+                    </div>
+                  </div>
+                  <Switch
+                    checked={tunnelCellularFailover}
+                    onChange={setTunnelCellularFailover}
+                  />
+                </div>
+              </Space>
+            </div>
+          </Col>
+
+          {/* 3. 默认日/月流量限额与自动熔断 */}
+          <Col xs={24} lg={12}>
+            <div
+              style={{
+                height: '100%',
+                border: '1px solid #e2e8f0',
+                borderRadius: 10,
+                padding: '14px 16px',
+                background: '#ffffff',
+              }}
+            >
+              <div style={{ marginBottom: 12 }}>
+                <Space size={6}>
+                  <DashboardOutlined style={{ color: '#0284c7' }} />
+                  <Typography.Text strong>默认日 / 月流量限额与自动熔断</Typography.Text>
+                </Space>
+              </div>
+
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                <Row gutter={12}>
+                  <Col xs={24} sm={12}>
+                    <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+                      默认日流量上限 (0=不限)
+                    </div>
+                    <InputNumber
+                      style={{ width: '100%' }}
+                      min={0}
+                      precision={0}
+                      addonAfter="MB"
+                      value={dailyQuotaMb}
+                      onChange={(v) => setDailyQuotaMb(typeof v === 'number' ? v : 0)}
+                    />
+                  </Col>
+                  <Col xs={24} sm={12}>
+                    <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+                      默认月流量上限 (0=不限)
+                    </div>
+                    <InputNumber
+                      style={{ width: '100%' }}
+                      min={0}
+                      precision={0}
+                      addonAfter="MB"
+                      value={monthlyQuotaMb}
+                      onChange={(v) => setMonthlyQuotaMb(typeof v === 'number' ? v : 0)}
+                    />
+                  </Col>
+                </Row>
+
+                <div>
+                  <div style={{ fontSize: 12, color: '#475569', marginBottom: 6 }}>
+                    配额计量口径{' '}
+                    <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
+                      {KEY_QUOTA_METRIC}
+                    </Typography.Text>
+                  </div>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={quotaMetric}
+                    onChange={(v) => setQuotaMetric(v as QuotaMetric)}
+                    options={[
+                      {
+                        label: '蜂窝与 4G 代理流量 (cellular_and_proxy) — 推荐，防 SIM 超流',
+                        value: 'cellular_and_proxy',
+                      },
+                      {
+                        label: 'Agent 进程全量流量 (agent_total) — 含 Wi-Fi 管控与 OTA',
+                        value: 'agent_total',
+                      },
+                    ]}
+                  />
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>超额自动熔断 4G 代理转发</div>
+                    <div style={{ fontSize: 12, color: '#64748b' }}>
+                      达 100% 时双端暂停代理与蜂窝 OTA，保留低频管控心跳防失联
+                    </div>
+                  </div>
+                  <Switch checked={autoCircuitBreak} onChange={setAutoCircuitBreak} />
+                </div>
+              </Space>
+            </div>
+          </Col>
+
+          {/* 4. 客户端敏感项显隐 */}
+          <Col xs={24} lg={12}>
+            <div
+              style={{
+                height: '100%',
+                border: '1px solid #e2e8f0',
+                borderRadius: 10,
+                padding: '14px 16px',
+                background: '#ffffff',
+              }}
+            >
+              <div style={{ marginBottom: 12 }}>
+                <Space size={6}>
+                  <EyeInvisibleOutlined style={{ color: '#7c3aed' }} />
+                  <Typography.Text strong>手机端敏感信息显隐控制</Typography.Text>
+                </Space>
+              </div>
+
+              <Space direction="vertical" size={14} style={{ width: '100%' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>显示 4G 公网出口 IP</div>
+                    <div style={{ fontSize: 12, color: '#64748b' }}>
+                      控制手机端本机看板是否展示公网 IP 及归属地（<code>{KEY_UI_SHOW_PUBLIC_IP}</code>）
+                    </div>
+                  </div>
+                  <Switch checked={showPublicIp} onChange={setShowPublicIp} />
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>显示专属 4G 代理端口</div>
+                    <div style={{ fontSize: 12, color: '#64748b' }}>
+                      控制业务档案卡是否展示专属 SOCKS5/HTTP 端口号（<code>{KEY_UI_SHOW_PROXY_PORT}</code>）
+                    </div>
+                  </div>
+                  <Switch checked={showProxyPort} onChange={setShowProxyPort} />
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 500 }}>显示 IMEI / SN / UUID 硬件标识</div>
+                    <div style={{ fontSize: 12, color: '#64748b' }}>
+                      关闭后隐藏底层硬件指纹行，降低现场设备标识泄露风险（<code>{KEY_UI_SHOW_HARDWARE_IDS}</code>）
+                    </div>
+                  </div>
+                  <Switch checked={showHardwareIds} onChange={setShowHardwareIds} />
+                </div>
+              </Space>
+            </div>
+          </Col>
+        </Row>
+      </ProCard>
+
       <Alert
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="目录校验：带有「已接通」绿色徽章的配置键已被 Android Agent v2 原生解析并随心跳实时热下发（包含 notification.titleTemplate / notification.bodyTemplate / notification.channelName）。"
+        message="目录校验：带有「已接通」绿色徽章的配置键已被 Android Agent v2 原生解析并随心跳实时热下发（包含通知栏模板、运维密码安全锁、息屏保活、流量默认限额与敏感项显隐策略）。"
       />
 
       <ProTable<API.RemoteConfigItem>
@@ -976,22 +1788,31 @@ const RemoteConfigPage: React.FC = () => {
       <WorkspaceModalForm
         title={editing?.id ? `编辑配置项 — ${editing.cfgKey}` : '新增 / 覆盖远程配置'}
         open={modalOpen}
-        onOpenChange={setModalOpen}
+        onOpenChange={(nextOpen) => {
+          setModalOpen(nextOpen);
+          if (!nextOpen) {
+            setEditing(null);
+          }
+        }}
         initialValues={editing || undefined}
+        modalProps={{ destroyOnClose: true }}
         defaultWidth="min(680px, 94vw)"
         allowFullscreen
         onFinish={async (values) => {
           const meta = catalogMap.get(values.cfgKey);
+          const isPasswordKey =
+            values.cfgKey === KEY_OPS_PWD_HASH || values.cfgKey === 'security.opsPassword';
           await saveRemoteConfig({
             id: editing?.id,
             groupId: values.groupId || 0,
             cfgKey: values.cfgKey,
-            value: values.value,
+            value: isPasswordKey ? String(values.value ?? '').trim() : values.value,
             valueType: values.valueType || meta?.valueType || 'string',
             description: values.description || meta?.description,
           });
           message.success('远程配置已保存，将随下一次心跳热下发至设备');
           setModalOpen(false);
+          setEditing(null);
           actionRef.current?.reload();
           loadNotificationEditorState(scopeGroupId);
           return true;
@@ -1025,7 +1846,24 @@ const RemoteConfigPage: React.FC = () => {
             disabled={!!editing?.id}
           />
         )}
-        <ProFormText name="value" label="配置值" rules={[{ required: true }]} />
+        <ProFormDependency name={['cfgKey']}>
+          {({ cfgKey }) => {
+            const activeKey = cfgKey || editing?.cfgKey;
+            const isPasswordKey =
+              activeKey === KEY_OPS_PWD_HASH || activeKey === 'security.opsPassword';
+            return isPasswordKey ? (
+              <ProFormText.Password
+                name="value"
+                label="新运维密码（明文输入，自动 SHA-256 加盐加密）"
+                placeholder="请输入新运维密码（此处不反显原加密哈希）"
+                extra="为防止密钥泄漏，此处不回显原密码哈希；如需清除密码请使用上方「运维诊断密码保护」卡片中的清除按钮。"
+                rules={[{ required: true, whitespace: true, message: '请输入新运维密码' }]}
+              />
+            ) : (
+              <ProFormText name="value" label="配置值" rules={[{ required: true }]} />
+            );
+          }}
+        </ProFormDependency>
         <ProFormSelect
           name="valueType"
           label="值类型"

@@ -62,13 +62,68 @@ Agent 调用注册接口换取持久化一机一密凭据：
       "deviceId": 1,
       "deviceUuid": "550e8400-e29b-41d4-a716-446655440000",
       "deviceSecret": "pms_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "name": "Xiaomi 14",
+      "deviceName": "Xiaomi 14",
+      "assetCode": "SJ-2026-0001",
       "groupId": 1,
+      "groupName": "默认分组",
+      "deviceProfile": {
+        "deviceId": 1,
+        "deviceName": "Xiaomi 14",
+        "marketName": "小米 14",
+        "assetCode": "SJ-2026-0001",
+        "groupName": "默认分组",
+        "ownerName": "张三",
+        "wechatAccount": "wx_sales_001",
+        "phoneNumber": "13800138000",
+        "remark": "华东主号",
+        "proxyPort": 10001,
+        "proxyPortEnabled": true,
+        "publicIpLocation": "广东深圳",
+        "publicIpIsp": "中国移动",
+        "customFields": [
+          { "label": "抖音号", "value": "dy_001" }
+        ]
+      },
+      "trafficQuota": {
+        "todayAgentBytes": 1048576,
+        "todayProxyBytes": 524288,
+        "todayCellularBytes": 1048576,
+        "monthAgentBytes": 10485760,
+        "monthProxyBytes": 5242880,
+        "monthCellularBytes": 10485760,
+        "dailyQuotaMb": 500,
+        "monthlyQuotaMb": 10240,
+        "autoCircuitBreak": true,
+        "quotaMetric": "cellular_and_proxy",
+        "quotaBypassPeriod": "",
+        "quotaExceeded": false,
+        "quotaReason": ""
+      },
+      "remoteConfig": {
+        "hash": "a1b2c3d4e5f60708",
+        "values": {
+          "keepalive.mode": "smart",
+          "keepalive.tunnelCellularFailover": "true",
+          "security.opsPasswordRequired": "false",
+          "security.opsPasswordHash": "",
+          "traffic.dailyQuotaMb": "0",
+          "traffic.monthlyQuotaMb": "0",
+          "traffic.autoCircuitBreak": "true",
+          "traffic.quotaMetric": "cellular_and_proxy",
+          "ui.showPublicIp": "true",
+          "ui.showProxyPort": "true",
+          "ui.showHardwareIds": "true"
+        }
+      },
       "serverTime": 1735195746000,
       "tunnelPath": "/api/v1/agent/tunnel",
       "heartbeatIntervalMs": 30000
     }
   }
   ```
+- **向后兼容与回退规则**：顶层保留 `deviceName` / `assetCode` / `groupName` 字段以兼容旧版客户端；`deviceProfile.assetCode` 为空时自动回退 `mcmsAssetCode`，`deviceProfile.ownerName` 为空时自动回退 `mcmsCustodianName`。
+- **运维密码哈希安全约束**：服务端 `security.opsPasswordHash` 仅存储带随机盐的 `SHA-256` 摘要，格式为 `sha256$<16位hex随机盐>$<64位hex摘要>`（计算公式 `SHA-256(salt + ":" + plain)`），明文绝不落库或下发。
 - **安全约束**：服务端数据库仅保存 `DeviceSecret` 的单向安全哈希（`DeviceSecretHash`），原始密钥仅在首次注册或管理员显式「重置设备密钥」时下发一次；后续所有 HTTP/WS 隧道请求均凭 `X-Device-UUID` 与 `X-Device-Secret` 校验身份。
 
 ---
@@ -141,7 +196,8 @@ Agent 调用注册接口换取持久化一机一密凭据：
    - `0x02`（`ReplyErrNoCell`）：严格蜂窝模式下 4G/5G 网络未就绪；
    - `0x03`（`ReplyErrDNS`）：DNS 解析失败（蜂窝专属 DNS 超时或无记录）；
    - `0x04`（`ReplyErrConnect`）：目标 TCP 连接失败或超时；
-   - `0x05`（`ReplyErrInvalid`）：请求头格式非法或目标地址无效。
+   - `0x05`（`ReplyErrInvalid`）：请求头格式非法或目标地址无效；
+   - `0x06`（`ReplyErrQuotaExceeded`）：设备今日或本月流量已达上限，已触发流量熔断保护自动暂停 4G 代理转发（`0x02 LOCAL_ADB` 与 `0x03 CONTROL_RPC` 心跳控制通道不受阻断，管理员可在后台提额或临时解除限流）。
 
 ### 4.2 `0x02` — `LOCAL_ADB`（本机 ADB 桥接流，Server -> Agent）
 
@@ -182,8 +238,8 @@ Agent 建立 Smux 会话后立即主动打开 `sid = 3` 奇数流，首字节写
 
 | `type` | 方向 | 说明 |
 | :--- | :--- | :--- |
-| `heartbeat` | Agent -> Server | 周期遥测（携带递增 `heartbeatSeq` 幂等序号、电量、温度、信号、SIM 卡状态、蜂窝就绪状态、流量增量、应用指纹哈希 `appListHash`、安全合规项、ADB 端口、企业模式状态、待装 APK 进度） |
-| `heartbeat_ack` | Server -> Agent | 心跳确认（`serverTime`、`heartbeatIntervalMs`、`requestAppList`、`remoteConfig`、`pendingCommands`、`enterprisePolicy`） |
+| `heartbeat` | Agent -> Server | 周期遥测（携带递增 `heartbeatSeq` 幂等序号、电量、温度、信号、SIM 卡状态、蜂窝就绪状态、流量增量 `mobileTxDelta`/`mobileRxDelta`/`wifiTxDelta`/`wifiRxDelta`/`proxyTxDelta`/`proxyRxDelta`/`agentTxDelta`/`agentRxDelta`/`agentCellularBytesDelta`/`apkDownloadBytesDelta`/`logUploadBytesDelta`、应用指纹哈希 `appListHash`、安全合规项、ADB 端口、企业模式状态、待装 APK 进度） |
+| `heartbeat_ack` | Server -> Agent | 心跳确认（`serverTime`、`heartbeatIntervalMs`、`requestAppList`、顶层向后兼容 `deviceName`/`assetCode`/`groupName`、完整业务档案 `deviceProfile`、日/月流量配额与熔断快照 `trafficQuota`、差分远程配置 `remoteConfig`、`pendingCommands`、`enterprisePolicy`） |
 | `command` | Server -> Agent | 即时远程指令下发（`{commandId, commandType, payload}`：响铃、定位、刷新 IP、拉取应用、OTA 升级、壁纸、企业策略、远程锁屏、开启无线调试页等） |
 | `command_ack` | Agent -> Server | 指令执行回执（`{commandId, success, message, data}`） |
 | `logs` | Agent -> Server | 客户端 `RingLogBuffer` 批量去重日志上报（`{sentAtMs, entries:[{level,tag,message,logTimeMs}]}`，含 ERROR 滑窗保底） |
@@ -257,7 +313,7 @@ curl -x "http://pmproxy:<统一密码>@proxy.example.com:10001" https://4.ipw.cn
 
 1. **`local_port`（本地专属端口监听与鉴权握手）**：通过 `127.0.0.1:<port>` 携带该端口当前生效凭据执行真实 `SOCKS5` 或 `HTTP CONNECT` 握手，验证端口监听器、协议嗅探与鉴权链路完好；
 2. **`tunnel`（PM-Tunnel 反向隧道会话与建流）**：验证目标设备 Smux v2 会话在线并打开 `0x01 PROXY_TCP` 流；
-3. **`cellular_exit`（手机 4G/5G 蜂窝出网与公网 IP 竞速）**：经手机 `TRANSPORT_CELLULAR` 网卡并发探测出口公网 IP、运营商与归属地；若失败则将底层应答码精准翻译为结构化诊断原因（`0x02` 手机移动数据未就绪/无蜂窝网络、`0x03` 4G 蜂窝 DNS 解析失败、`0x04` 目标 TCP 连接超时）；
+3. **`cellular_exit`（手机 4G/5G 蜂窝出网与公网 IP 竞速）**：经手机 `TRANSPORT_CELLULAR` 网卡并发探测出口公网 IP、运营商与归属地；若失败则将底层应答码精准翻译为结构化诊断原因（`0x02` 手机移动数据未就绪/无蜂窝网络、`0x03` 4G 蜂窝 DNS 解析失败、`0x04` 目标 TCP 连接超时、`0x06` 设备流量已达日/月限额触发 4G 代理熔断保护 `quota_exceeded`）；
 4. **`target_url`（服务端 IP 防泄漏比对与自定义目标 URL 校验）**：对比服务端自身公网 IP 缓存计算 `ipIsolated`（确认未泄漏服务器/办公网 IP），并在传入 `targetUrl`（内置私网/回环 SSRF 拦截）时经代理实测目标站点 HTTP 状态码、响应字节与端到端延迟。
 
 ### 5.4 高级模式：统一单端口智能路由（默认 `:1080`）

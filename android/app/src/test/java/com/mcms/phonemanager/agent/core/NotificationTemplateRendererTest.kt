@@ -276,4 +276,34 @@ class NotificationTemplateRendererTest {
                 .contains("安装包无效或损坏")
         )
     }
+
+    @Test
+    fun `renders ownerName wechatAccount and todayTraffic placeholders with smart separator collapsing`() {
+        val fullCtx = NotificationTemplateRenderer.ContextData(
+            deviceName = "小米14",
+            assetCode = "SJ-001",
+            groupName = "华南业务组",
+            mode = "企业专机",
+            status = "在线",
+            network = "4G/5G就绪",
+            ownerName = "张三",
+            wechatAccount = "wx_sales_01",
+            todayTraffic = "42.5 MB"
+        )
+        assertEquals(
+            "SJ-001 · 张三 · wx_sales_01",
+            NotificationTemplateRenderer.render("{assetCode} · {ownerName} · {wechatAccount}", fullCtx)
+        )
+        assertEquals(
+            "在线 · 今日 42.5 MB · 4G/5G就绪",
+            NotificationTemplateRenderer.render("{status} · 今日 {todayTraffic} · {network}", fullCtx)
+        )
+
+        // Missing ownerName / wechatAccount collapses cleanly without stray separators
+        val partialCtx = fullCtx.copy(ownerName = "", wechatAccount = "")
+        assertEquals(
+            "SJ-001 · 42.5 MB",
+            NotificationTemplateRenderer.render("{assetCode} · {ownerName} · {wechatAccount} · {todayTraffic}", partialCtx)
+        )
+    }
 }

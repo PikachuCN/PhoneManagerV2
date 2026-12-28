@@ -29,6 +29,7 @@ type alertHit struct {
 type AlertEvaluator struct {
 	db         *gorm.DB
 	hub        *tunnel.Hub
+	quotaGuard *TrafficQuotaGuard
 	httpClient *http.Client
 }
 
@@ -38,6 +39,11 @@ func NewAlertEvaluator(db *gorm.DB, hub *tunnel.Hub) *AlertEvaluator {
 		hub:        hub,
 		httpClient: &http.Client{Timeout: 10 * time.Second},
 	}
+}
+
+// SetQuotaGuard attaches the shared TrafficQuotaGuard for unified daily/monthly quota alert evaluation.
+func (a *AlertEvaluator) SetQuotaGuard(g *TrafficQuotaGuard) {
+	a.quotaGuard = g
 }
 
 // EvaluateAll runs one evaluation cycle across all enabled rules and active devices.
@@ -148,32 +154,56 @@ func (a *AlertEvaluator) EvaluateSingle(rule model.AlertRule, dev model.Device) 
 		}
 
 	case "TrafficExceeded":
-		if dev.MonthlyQuotaMB <= 0 {
+		guard := a.quotaGuard
+		if guard == nil {
+			guard = NewTrafficQuotaGuard(a.db, nil)
+		}
+		snap := guard.EvaluateDevice(&dev)
+		if snap.DailyQuotaMB <= 0 && snap.MonthlyQuotaMB <= 0 {
 			return nil
 		}
 		threshold := rule.Threshold
 		if threshold <= 0 {
 			threshold = 80
 		}
-		monthPrefix := time.Now().Format("2006-01")
-		var rows []model.DeviceTrafficDaily
-		a.db.Where("device_id = ? AND date LIKE ?", dev.ID, monthPrefix+"%").Find(&rows)
-		var totalBytes int64
-		for _, r := range rows {
-			totalBytes += r.MobileTxBytes + r.MobileRxBytes + r.ProxyTxBytes + r.ProxyRxBytes
+
+		var parts []string
+		isCritical := false
+		if snap.DailyQuotaMB > 0 {
+			dailyUsedMB := float64(snap.DailyUsedBytes) / float64(bytesPerMB)
+			dailyPct := (dailyUsedMB / float64(snap.DailyQuotaMB)) * 100
+			if dailyPct >= threshold {
+				parts = append(parts, fmt.Sprintf("今日流量已用 %.1f MB / %d MB (%.1f%%)", dailyUsedMB, snap.DailyQuotaMB, dailyPct))
+				if dailyPct >= 100 {
+					isCritical = true
+				}
+			}
 		}
-		usedMB := float64(totalBytes) / (1024 * 1024)
-		pct := (usedMB / float64(dev.MonthlyQuotaMB)) * 100
-		if pct < threshold {
+		if snap.MonthlyQuotaMB > 0 {
+			monthUsedMB := float64(snap.MonthlyUsedBytes) / float64(bytesPerMB)
+			monthPct := (monthUsedMB / float64(snap.MonthlyQuotaMB)) * 100
+			if monthPct >= threshold {
+				parts = append(parts, fmt.Sprintf("本月流量已用 %.1f MB / %d MB (%.1f%%)", monthUsedMB, snap.MonthlyQuotaMB, monthPct))
+				if monthPct >= 100 {
+					isCritical = true
+				}
+			}
+		}
+		if len(parts) == 0 {
 			return nil
 		}
+
 		level := "warning"
-		if pct >= 100 {
+		if isCritical {
 			level = "critical"
+		}
+		msg := fmt.Sprintf("设备 %s %s", devLabel, strings.Join(parts, "；"))
+		if snap.QuotaExceeded && snap.AutoCircuitBreak {
+			msg += "，已自动暂停 4G 代理保护"
 		}
 		return &alertHit{
 			Level:   level,
-			Message: fmt.Sprintf("设备 %s 本月流量已用 %.1f MB / %d MB (%.1f%%)", devLabel, usedMB, dev.MonthlyQuotaMB, pct),
+			Message: msg,
 		}
 	}
 	return nil
