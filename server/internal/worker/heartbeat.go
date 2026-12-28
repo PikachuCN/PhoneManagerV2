@@ -149,6 +149,8 @@ type HeartbeatPayload struct {
 	Longitude             float64 `json:"longitude"`
 	AdbdListening         bool    `json:"adbdListening"`
 	AdbdPort              int     `json:"adbdPort"`
+	AdbdTlsPort           int     `json:"adbdTlsPort"`
+	AdbdMode              string  `json:"adbdMode"`
 	AccessibilityEnabled  bool    `json:"accessibilityEnabled"`
 	AndroidVersion        string  `json:"androidVersion"`
 	SdkInt                int     `json:"sdkInt"`
@@ -213,9 +215,10 @@ type HeartbeatProcessor struct {
 	seqGuard      *HeartbeatSeqGuard
 	geocoder      *Geocoder
 	ipIntel       *IPIntelService
-	geo           *netiputil.GeoResolver
-	externalURLMu sync.RWMutex
-	externalURL   string
+	geo                 *netiputil.GeoResolver
+	onWirelessAdbReport func(deviceID uint, adbdPort, adbdTlsPort int, adbdMode string, adbdListening bool)
+	externalURLMu       sync.RWMutex
+	externalURL         string
 }
 
 func NewHeartbeatProcessor(db *gorm.DB, otaSvc *ota.Service, cfgCache *RemoteConfigCache, geocoder *Geocoder, ipIntel *IPIntelService, externalURL string) *HeartbeatProcessor {
@@ -259,6 +262,11 @@ func (p *HeartbeatProcessor) QuotaGuard() *TrafficQuotaGuard {
 // SetGeoResolver attaches the offline OwnCore GeoIP/ASN/QQWry resolver for zero-rate-limit IP enrichment.
 func (p *HeartbeatProcessor) SetGeoResolver(geo *netiputil.GeoResolver) {
 	p.geo = geo
+}
+
+// SetWirelessAdbReporter registers a callback receiving live wireless ADB port & mode updates from heartbeats.
+func (p *HeartbeatProcessor) SetWirelessAdbReporter(fn func(deviceID uint, adbdPort, adbdTlsPort int, adbdMode string, adbdListening bool)) {
+	p.onWirelessAdbReport = fn
 }
 
 // ProcessHeartbeat processes a Control RPC or HTTP heartbeat from a device and returns heartbeat_ack.
@@ -331,6 +339,11 @@ func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw jso
 	}
 	if hb.AdbdPort > 0 {
 		updates["adbd_port"] = hb.AdbdPort
+	} else if hb.AdbdTlsPort > 0 {
+		updates["adbd_port"] = hb.AdbdTlsPort
+	}
+	if p.onWirelessAdbReport != nil {
+		p.onWirelessAdbReport(dev.ID, hb.AdbdPort, hb.AdbdTlsPort, hb.AdbdMode, hb.AdbdListening)
 	}
 	if v := strings.TrimSpace(hb.AndroidVersion); v != "" {
 		updates["android_version"] = v

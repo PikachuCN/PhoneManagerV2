@@ -245,6 +245,7 @@ type Runtime struct {
 	SocksSrv     *socks5.Server
 	PortMgr      *socks5.PortManager
 	WebAdbGW     *remote.WebAdbGateway
+	WirelessAdb  *remote.WirelessAdbManager
 	AccHub       *remote.AccessibilityHub
 	OtaSvc       *ota.Service
 	McmsSvc      *mcms.SyncService
@@ -358,7 +359,10 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	}
 	effectiveExternalURL := resolveEffectiveURL(eff.Site.ExternalURL)
 
+	adbKeyMgr := remote.NewAdbKeyManager(cfg.Server.DataDir)
+	wirelessAdb := remote.NewWirelessAdbManager(st.DB, hub, adbKeyMgr)
 	webAdbGW := remote.NewWebAdbGateway(st.DB, hub)
+	webAdbGW.SetWirelessManager(wirelessAdb)
 	accHub := remote.NewAccessibilityHub(st.DB, hub)
 	accHub.SetSnapshotStore(snapshotStore)
 
@@ -379,6 +383,7 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	hbProc := worker.NewHeartbeatProcessor(st.DB, otaSvc, cfgCache, geocoder, ipIntel, effectiveExternalURL)
 	hbProc.SetGeoResolver(geoResolver)
 	hbProc.SetQuotaGuard(quotaGuard)
+	hbProc.SetWirelessAdbReporter(wirelessAdb.UpdateHeartbeatEndpoint)
 	alertEval := worker.NewAlertEvaluator(st.DB, hub)
 	alertEval.SetQuotaGuard(quotaGuard)
 
@@ -412,6 +417,9 @@ func Boot(opts BootOptions) (*Runtime, error) {
 	hub.OnSnapshot = func(sess *tunnel.AgentSession, payload json.RawMessage) {
 		snapshotStore.HandleSnapshotResult(sess.DeviceID, payload)
 	}
+	hub.OnWirelessAdbDiscovered = func(sess *tunnel.AgentSession, payload json.RawMessage) {
+		wirelessAdb.HandleWirelessDiscovered(sess, payload)
+	}
 
 	phoneProbes := netdiag.NewPhoneProbeStore()
 
@@ -427,6 +435,7 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		SocksSrv:      socksSrv,
 		PortMgr:       portMgr,
 		WebAdbGW:      webAdbGW,
+		WirelessAdb:   wirelessAdb,
 		AccHub:        accHub,
 		OtaSvc:        otaSvc,
 		McmsSvc:       mcmsSvc,
@@ -508,6 +517,7 @@ func Boot(opts BootOptions) (*Runtime, error) {
 		SocksSrv:               socksSrv,
 		PortMgr:                portMgr,
 		WebAdbGW:               webAdbGW,
+		WirelessAdb:            wirelessAdb,
 		AccHub:                 accHub,
 		OtaSvc:                 otaSvc,
 		McmsSvc:                mcmsSvc,

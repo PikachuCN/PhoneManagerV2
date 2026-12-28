@@ -215,9 +215,9 @@ Agent 调用注册接口换取持久化一机一密凭据：
    +------+---------------+
      1B          2B
    ```
-   - `port` 通常为 `5555`（`adb tcpip 5555`）或 Android 11+ 动态无线调试端口。
+   - `port` 通常为 `5555`（`adb tcpip 5555`）或 Android 11+ 动态无线调试配对/连接端口。
 2. **建连应答（Agent -> Server，1 字节）**：
-   - `0x00`：Agent 连接 `127.0.0.1:<port>` 成功，随后原始全双工透传 ADB 协议帧至 `/api/v1/devices/:id/webadb/ws`；
+   - `0x00`：Agent 连接本机 `127.0.0.1:<port>`（若被拒则仅对本机局域网 IPv4 回退一次，绝不路由外部主机）成功，随后透传 ADB 协议帧至 `/api/v1/devices/:id/webadb/ws` 或服务端内置无线调试 SPAKE2+ 配对/补权引擎；
    - 非 `0x00`：连接本机 `adbd` 失败（如尚未开启 `tcpip 5555` 或无线调试端口已变更）。
 
 ### 4.3 `0x03` — `CONTROL_RPC`（常驻控制信令流，Agent -> Server）
@@ -245,7 +245,7 @@ Agent 建立 Smux 会话后立即主动打开 `sid = 3` 奇数流，首字节写
 
 | `type` | 方向 | 说明 |
 | :--- | :--- | :--- |
-| `heartbeat` | Agent -> Server | 周期遥测（携带递增 `heartbeatSeq` 幂等序号、电量、温度、信号、SIM 卡状态、蜂窝就绪状态、流量增量 `mobileTxDelta`/`mobileRxDelta`/`wifiTxDelta`/`wifiRxDelta`/`proxyTxDelta`/`proxyRxDelta`/`agentTxDelta`/`agentRxDelta`/`agentCellularBytesDelta`/`apkDownloadBytesDelta`/`logUploadBytesDelta`、应用指纹哈希 `appListHash`、安全合规项、系统定制版本 `osName`/`osVersion`/`osBuild`/`androidVersion`/`sdkInt`（支持系统 OTA 后自动刷新）、远控输入法就绪态 `imeEnabled`/`imeActive`/`imeAutoSwitch`、ADB 端口、企业模式状态、待装 APK 进度） |
+| `heartbeat` | Agent -> Server | 周期遥测（携带递增 `heartbeatSeq` 幂等序号、电量、温度、信号、SIM 卡状态、蜂窝就绪状态、流量增量 `mobileTxDelta`/`mobileRxDelta`/`wifiTxDelta`/`wifiRxDelta`/`proxyTxDelta`/`proxyRxDelta`/`agentTxDelta`/`agentRxDelta`/`agentCellularBytesDelta`/`apkDownloadBytesDelta`/`logUploadBytesDelta`、应用指纹哈希 `appListHash`、安全合规项、系统定制版本 `osName`/`osVersion`/`osBuild`/`androidVersion`/`sdkInt`（支持系统 OTA 后自动刷新）、远控输入法就绪态 `imeEnabled`/`imeActive`/`imeAutoSwitch`、ADB 监听状态与动态端口 `adbdListening`/`adbdPort`/`adbdTlsPort`/`adbdMode`（`"tcpip"|"tls"|"none"`）、企业模式状态、待装 APK 进度） |
 | `heartbeat_ack` | Server -> Agent | 心跳确认（`serverTime`、`heartbeatIntervalMs`、`requestAppList`、顶层向后兼容 `deviceName`/`assetCode`/`groupName`、完整业务档案 `deviceProfile`、日/月流量配额与熔断快照 `trafficQuota`、差分远程配置 `remoteConfig`、`pendingCommands`、`enterprisePolicy`） |
 | `command` | Server -> Agent | 即时远程指令下发（`{commandId, commandType, payload}`：响铃、定位、刷新 IP、拉取应用、OTA 升级、壁纸、企业策略、远程锁屏、开启无线调试页等） |
 | `command_ack` | Agent -> Server | 指令执行回执（`{commandId, success, message, data}`） |
@@ -265,13 +265,16 @@ Agent 建立 Smux 会话后立即主动打开 `sid = 3` 奇数流，首字节写
 | `proj_request_idr` | Server -> Agent | 后加入的 H.264 观察者接入或弱网丢帧恢复时下发（`{}`），请求硬件编码器立即生成一帧 IDR 关键帧 |
 | `proj_state` | Agent -> Server | 投屏/授权状态回报（`{active, streaming, recording, recordingUid, width, height, screenWidth, screenHeight, fps, bitrate, fallback, reason, message}`）；授权被拒/超时上报 `fallback:"webp"` 引导前端自动降级 |
 | `record_status` | Agent -> Server | 手机端原生后台录屏状态同步（`{recordingUid, status:"recording"|"uploading"|"ready"|"failed", durationSec, targetDurationSec, fileSize, width, height, bitrateKbps, error}`） |
+| `adb_wireless_discovered` | Agent -> Server | 手机端 `NsdManager` 在 90 秒配对窗口或按需探测中发现本机 `_adb-tls-pairing._tcp.` / `_adb-tls-connect._tcp.` 端口后实时上报（`{sessionId, serviceType:"pairing"|"connect", serviceName, host, port, pairingPort, connectPort}`），经本机网卡 IP 校验防同 Wi-Fi 多机串扰 |
 
-**远程命令（`commandType`）扩展 — 手机后台原生录屏**：
+**远程命令（`commandType`）扩展 — 后台原生录屏与无线调试配对发现**：
 
 | `commandType` | `payload` 字段 | 说明 |
 | :--- | :--- | :--- |
 | `start_screen_record` | `{recordingUid, durationSec, maxWidth, maxFps, bitrate, autoConfirm}` | 启动手机端原生硬件 H.264 + `MediaMuxer` 后台 MP4 录屏（`durationSec` 范围 `5..300` 秒，`bitrate` 单位 bps）；录制完成后自动走系统默认网络（WiFi 优先）上传并清理临时文件 |
 | `stop_screen_record` | `{recordingUid}` | 提前终止正在进行的后台录屏，立即安全封装 MP4 并回传服务端 |
+| `start_wireless_adb_pair_watch` | `{sessionId, serviceName, durationSec, openSettings}` | 启动限时原生 `NsdManager` 发现（默认 90s），同步监听 `_adb-tls-pairing._tcp.` 与 `_adb-tls-connect._tcp.`；`openSettings=true` 时顺带唤起手机无线调试/开发者选项页；发现本机端口后立即回报 `adb_wireless_discovered` |
+| `stop_wireless_adb_pair_watch` | `{sessionId}` | 提前终止 `NsdManager` 无线调试端口监听，恢复空闲态零开销 |
 
 ### 4.4 `0x04` — `MEDIA_PROJECTION`（免 ADB 原生高清 H.264 视频流，Agent -> Server）
 
@@ -381,7 +384,7 @@ curl -x "http://bizuser__dev-SJ-2026-0001:secret123@proxy.example.com:1080" http
 
 | 通道 | WebSocket 端点 | 认证与权限 | 传输内容 |
 | :--- | :--- | :--- | :--- |
-| **远程 WebADB / Scrcpy** | `wss://<host>/api/v1/devices/:id/webadb/ws?token=<jwt>&port=5555` | JWT + `device:webadb:remote` + 分组数据范围 | 原始二进制 ADB 帧，直通手机 `LOCAL_ADB` 流，浏览器 `@yume-chan/adb` 直接完成密钥握手、60fps Scrcpy 投屏与 Shell |
+| **远程 WebADB / Scrcpy** | `wss://<host>/api/v1/devices/:id/webadb/ws?token=<jwt>&port=5555` | JWT + `device:webadb:remote` + 分组数据范围 | 自适应 `明文 5555 + STLS (TLS 1.3)` 透明脱壳网关：首包 `CNXN` 发往手机 `adbd`，若回包为 `A_STLS (0x534c5453)` 则由服务端自动凭 `<dataDir>/adb/adbkey` 持久化证书完成 TLS 1.3 双向认证并将解密后的明文 ADB 帧桥接至浏览器 `@yume-chan/adb`；若直连 `5555` 失败且存在活跃缓存 `adbdTlsPort` 则自动回退连接 TLS 动态端口 |
 | **无障碍 / 高清投屏远程桌面** | `wss://<host>/api/v1/devices/:id/accessibility/ws?token=<jwt>&mode=webp|h264&maxWidth=720&maxFps=30&bitrate=2000000&autoConfirm=true` | JWT + `device:accessibility:control` + 分组数据范围 | 双引擎复用同一 WebSocket：文本 JSON 承载触控/输入法/剪贴板/控件树/`acc_frame`/`acc_state`（首帧含 `imeEnabled`/`imeActive`/`imeAutoSwitch`）/`acc_clipboard`/`acc_input_result`/`proj_state`/`record_status` 及动态模式切换（`proj_session_start/stop`、`acc_session_start/stop`）；二进制帧以首字节区分 H.264 视频包与原始 WebP 帧。WebP 与 H.264 订阅计数完全独立，互不干扰 |
 
 ### 6.1 浏览器 WebSocket H.264 二进制封包格式（魔数 `0x48`）
@@ -433,6 +436,20 @@ curl -x "http://bizuser__dev-SJ-2026-0001:secret123@proxy.example.com:1080" http
 | `POST /api/v1/devices/batch/clipboard` | `{"deviceIds": [1, 2], "text": "...", "sensitive": false, "autoPaste": false}` | 逐设备校验分组 `DataScope` 后向有权限的在线设备并发内存直传 `clipboard_push`，返回 `{"requested": n, "dispatched": d, "skippedOffline": o, "skippedForbidden": f}` |
 
 > **零明文落库审计边界**：上述两接口与 WebSocket `acc_cmd` / `acc_clipboard` 全程绕过 `device_commands` 表，仅在 `sys_audit_logs` 中写入脱敏元数据（设备名/计数、`length=<字符数>`、`sensitive`、`autoPaste`），**绝不在任何数据库表中持久化剪贴板正文**。
+
+### 6.4 跨公网 Android 11+ 无线调试配对与自动补权接口
+
+针对 Android 11+ / Xiaomi HyperOS 3.0 无线调试强制要求 SPAKE2+ 配对与 `STLS`（TLS 1.3 双向证书认证）的机制，服务端在 `{DataDir}/adb/` 自动生成并持久化 `RSA-2048` 密钥与 30 年期自签 X.509 客户端证书，通过纯 Go 实现的 BoringSSL `spake25519` + `HKDF-SHA256` + `AES-128-GCM` `PeerInfo` 经 Smux `0x02 LOCAL_ADB` 跨公网完成无线调试配对与后续自动配置（所有接口均强制校验 JWT + `device:webadb:remote` + `DataScope` 分组行级隔离）：
+
+| 方法与路径 | 请求体 / 语义 | 响应结构 |
+| :--- | :--- | :--- |
+| `POST /api/v1/devices/:id/webadb/pair-session` | `{autoGrantPermissions?, autoSwitchTcpip5555?, openSettings?}`；创建 90 秒二维码配对会话并下发 `start_wireless_adb_pair_watch` | `WirelessAdbPairSession`（含 `sessionId`、`serviceName`、`password`、`qrContent` = `WIFI:T:ADB;S:...;P:...;;`、`status`、`message`、`pairingPort`、`connectPort`、`finalAdbPort`、`securitySettingsBlocked`、`permissionSteps`、`expiresAt`、`updatedAt`） |
+| `GET /api/v1/devices/:id/webadb/pair-session/:sessionId` | 轮询配对、自动补权及切 `tcpip:5555` 实时进度（状态机：`waiting_scan` → `pairing` → `granting_permissions` → `switching_tcpip` → `ready` / `failed` / `expired`） | `WirelessAdbPairSession` |
+| `DELETE /api/v1/devices/:id/webadb/pair-session/:sessionId` | 取消活跃配对会话并向 Agent 下发 `stop_wireless_adb_pair_watch` | `{"cancelled": true}` |
+| `POST /api/v1/devices/:id/webadb/pair-code` | `{pairingPort, pairingCode, connectPort?, autoGrantPermissions?, autoSwitchTcpip5555?}`；使用手机显示的配对端口与 6 位配对码即时配对 | `WirelessAdbPairSession` |
+| `POST /api/v1/devices/:id/webadb/auto-setup` | `{port?, grantPermissions?, switchTcpip5555?}`；对已配对（TLS）或 `5555` 设备随时一键重跑运行时/安全设置权限授予、Doze 白名单、`AppOps`、输入法与无障碍服务激活及 `tcpip:5555` 切换 | `{ok, finalAdbPort, adbdMode, securitySettingsBlocked, message, permissionSteps}` |
+
+> **HyperOS 安全设置拦截精准识别**：自动补权阶段逐项检查命令输出是否包含 `SecurityException` / `USB debugging (Security settings)` / `Operation not allowed`，命中时置 `securitySettingsBlocked = true` 并将对应步骤标为 `warning: true, ok: false`（不中断其余步骤与 `tcpip:5555` 切换），方便用户在手机开启「开发者选项 → USB 调试（安全设置）」后点击一键重跑 `/webadb/auto-setup`。
 
 ---
 

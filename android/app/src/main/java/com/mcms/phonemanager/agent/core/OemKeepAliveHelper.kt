@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 
@@ -136,7 +137,12 @@ object OemKeepAliveHelper {
 
     fun openWirelessDebuggingSettings(context: Context) {
         try {
+            val args = Bundle().apply {
+                putString(":settings:fragment_args_key", "toggle_adb_wireless")
+            }
             val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+                putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+                putExtra(":settings:show_fragment_args", args)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)

@@ -97,6 +97,14 @@ class MainActivity : Activity() {
     private lateinit var tvModeBadge: TextView
     private lateinit var tvActiveServerInfo: TextView
 
+    // Active OTA Banner Card views (visible in BOTH Minimal Locked & Unlocked Admin Modes)
+    private lateinit var cardOtaBanner: LinearLayout
+    private lateinit var tvOtaBannerTitle: TextView
+    private lateinit var tvOtaBannerBadge: TextView
+    private lateinit var tvOtaBannerMessage: TextView
+    private lateinit var pbOtaBanner: ProgressBar
+    private lateinit var btnOtaBannerAction: Button
+
     // Enrollment Card views
     private lateinit var cardEnroll: LinearLayout
     private lateinit var etServerUrl: EditText
@@ -194,6 +202,9 @@ class MainActivity : Activity() {
     private var waitingUnknownSourcesForCachedApk: Boolean = false
     private var awaitingManualOtaResult: Boolean = false
     private var lastShownOtaErrorSeq: Long = -1L
+    private var lastPromptedOtaPermSeq: Long = -1L
+    private var pendingOtaNotificationInstall: Boolean = false
+    private var lastOtaBannerBarResId: Int = R.drawable.progress_bar_blue
 
     private var latestSnapshot: CoreManageService.UiSnapshot? = null
     private var lastCustomFieldsRendered: List<AgentConfig.CustomField> = emptyList()
@@ -217,6 +228,7 @@ class MainActivity : Activity() {
         bindViews()
         applySafeWindowInsets()
         handleEnterpriseProvisioningIntent(intent)
+        handleOtaNotificationIntent(intent)
         setupInteractions()
         requestEssentialPermissionsIfNeeded()
 
@@ -227,7 +239,9 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleEnterpriseProvisioningIntent(intent)
+        handleOtaNotificationIntent(intent)
     }
 
     override fun onStart() {
@@ -245,7 +259,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        maybeResumePendingManualOtaAfterPermission()
+        val handledPermissionReturn = maybeResumePendingManualOtaAfterPermission()
+        if (!handledPermissionReturn && pendingOtaNotificationInstall) {
+            pendingOtaNotificationInstall = false
+            triggerCachedOtaInstallWithPermissionCheck()
+        }
     }
 
     override fun onStop() {
@@ -454,6 +472,13 @@ class MainActivity : Activity() {
         tvModeBadge = findViewById(R.id.tv_mode_badge)
         tvActiveServerInfo = findViewById(R.id.tv_active_server_info)
 
+        cardOtaBanner = findViewById(R.id.card_ota_banner)
+        tvOtaBannerTitle = findViewById(R.id.tv_ota_banner_title)
+        tvOtaBannerBadge = findViewById(R.id.tv_ota_banner_badge)
+        tvOtaBannerMessage = findViewById(R.id.tv_ota_banner_message)
+        pbOtaBanner = findViewById(R.id.pb_ota_banner)
+        btnOtaBannerAction = findViewById(R.id.btn_ota_banner_action)
+
         cardEnroll = findViewById(R.id.card_enroll)
         etServerUrl = findViewById(R.id.et_server_url)
         etEnrollToken = findViewById(R.id.et_enroll_token)
@@ -548,6 +573,14 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun handleOtaNotificationIntent(intent: Intent?) {
+        if (intent?.action == OtaUpgradeManager.ACTION_OTA_INSTALL_FROM_NOTIFICATION) {
+            // Clear action so configuration changes do not re-trigger install
+            intent.action = null
+            pendingOtaNotificationInstall = true
+        }
+    }
+
     private fun setupInteractions() {
         btnAdminUnlock.setOnClickListener {
             requestAdminUnlock()
@@ -568,6 +601,10 @@ class MainActivity : Activity() {
             dismissAdminDialogs()
             renderSnapshot(CoreManageService.buildSnapshot(this))
             Toast.makeText(this, "已锁定为极简模式", Toast.LENGTH_SHORT).show()
+        }
+
+        btnOtaBannerAction.setOnClickListener {
+            handleOtaBannerPrimaryAction()
         }
 
         tvActiveServerInfo.setOnClickListener {
@@ -847,6 +884,9 @@ class MainActivity : Activity() {
             tvActiveServerInfo.visibility = View.GONE
         }
 
+        // 1.5 Active OTA Banner Card: visible in BOTH Minimal Locked Mode AND Unlocked Admin Mode
+        renderOtaBannerCard(snap)
+
         // Minimal locked UI keeps Business Profile visible while hiding traffic/telemetry/health cards;
         // generic manual APK (!enrolled && !hasBootstrapConfig) shows card_enroll
         if (!unlocked) {
@@ -889,6 +929,161 @@ class MainActivity : Activity() {
             "PhoneManager v2 · 离开应用超过 3 分钟自动回锁 · 长按版本号进入运维诊断"
         } else {
             "PhoneManager v2 · 离开应用超过 3 分钟自动回锁（未设管理员密码）"
+        }
+    }
+
+    private fun renderOtaBannerCard(snap: CoreManageService.UiSnapshot) {
+        val phase = snap.otaPhase
+        val shouldShow = phase == OtaUpgradeManager.STATE_WAITING_WIFI ||
+            phase == OtaUpgradeManager.STATE_DOWNLOADING ||
+            phase == OtaUpgradeManager.STATE_DOWNLOADED ||
+            phase == OtaUpgradeManager.STATE_INSTALLING ||
+            phase == OtaUpgradeManager.STATE_FAILED
+
+        if (!shouldShow) {
+            cardOtaBanner.visibility = View.GONE
+            return
+        }
+
+        cardOtaBanner.visibility = View.VISIBLE
+        val rawVer = snap.otaTargetVersionName.trim()
+        val verSuffix = when {
+            rawVer.isEmpty() -> ""
+            rawVer.startsWith("v", ignoreCase = true) -> " · $rawVer"
+            else -> " · v$rawVer"
+        }
+        tvOtaBannerTitle.text = "客户端更新$verSuffix"
+
+        when (phase) {
+            OtaUpgradeManager.STATE_WAITING_WIFI -> {
+                tvOtaBannerBadge.text = "等待 Wi-Fi"
+                tvOtaBannerBadge.setBackgroundResource(R.drawable.pill_warn)
+                tvOtaBannerBadge.setTextColor(Color.parseColor("#B45309"))
+                tvOtaBannerMessage.text = snap.otaMessage.ifBlank { "当前未连接 Wi-Fi，等待 Wi-Fi 自动下载更新" }
+                tvOtaBannerMessage.setTextColor(Color.parseColor("#92400E"))
+                pbOtaBanner.visibility = View.VISIBLE
+                applyOtaBannerBarDrawable(R.drawable.progress_bar_warn)
+                pbOtaBanner.progress = snap.otaProgress.coerceIn(5, 100)
+                btnOtaBannerAction.isEnabled = true
+                btnOtaBannerAction.alpha = 1f
+                btnOtaBannerAction.text = "使用流量立即下载"
+            }
+
+            OtaUpgradeManager.STATE_DOWNLOADING -> {
+                val pct = snap.otaProgress.coerceIn(0, 100)
+                tvOtaBannerBadge.text = "下载中"
+                tvOtaBannerBadge.setBackgroundResource(R.drawable.pill_action)
+                tvOtaBannerBadge.setTextColor(Color.parseColor("#1677FF"))
+                tvOtaBannerMessage.text = snap.otaMessage.ifBlank { "正在下载新版本 ($pct%)..." }
+                tvOtaBannerMessage.setTextColor(Color.parseColor("#334155"))
+                pbOtaBanner.visibility = View.VISIBLE
+                applyOtaBannerBarDrawable(R.drawable.progress_bar_blue)
+                pbOtaBanner.progress = pct.coerceAtLeast(5)
+                btnOtaBannerAction.isEnabled = false
+                btnOtaBannerAction.alpha = 0.65f
+                btnOtaBannerAction.text = "下载中 $pct%"
+            }
+
+            OtaUpgradeManager.STATE_DOWNLOADED -> {
+                if (snap.otaNeedsInstallPermission) {
+                    tvOtaBannerBadge.text = "待授权"
+                    tvOtaBannerBadge.setBackgroundResource(R.drawable.pill_warn)
+                    tvOtaBannerBadge.setTextColor(Color.parseColor("#B45309"))
+                    tvOtaBannerMessage.text = snap.otaMessage.ifBlank { OtaUpgradeManager.MISSING_INSTALL_PERMISSION_MESSAGE }
+                    tvOtaBannerMessage.setTextColor(Color.parseColor("#92400E"))
+                    applyOtaBannerBarDrawable(R.drawable.progress_bar_warn)
+                    btnOtaBannerAction.text = "授权并立即安装"
+                } else {
+                    tvOtaBannerBadge.text = "已就绪"
+                    tvOtaBannerBadge.setBackgroundResource(R.drawable.pill_ok)
+                    tvOtaBannerBadge.setTextColor(Color.parseColor("#15803D"))
+                    tvOtaBannerMessage.text = snap.otaMessage.ifBlank { "新版本已下载校验完成，点击立即安装" }
+                    tvOtaBannerMessage.setTextColor(Color.parseColor("#334155"))
+                    applyOtaBannerBarDrawable(R.drawable.progress_bar_blue)
+                    btnOtaBannerAction.text = "立即安装更新"
+                }
+                pbOtaBanner.visibility = View.VISIBLE
+                pbOtaBanner.progress = snap.otaProgress.coerceIn(80, 100)
+                btnOtaBannerAction.isEnabled = true
+                btnOtaBannerAction.alpha = 1f
+
+                // Prompt permission dialog at most ONCE per update sequence when already in foreground
+                if (snap.otaNeedsInstallPermission &&
+                    snap.otaUpdateSeq > 0L &&
+                    snap.otaUpdateSeq != lastPromptedOtaPermSeq &&
+                    !waitingUnknownSourcesForCachedApk &&
+                    !isFinishing &&
+                    !isDestroyed &&
+                    activeOtaDialog?.isShowing != true
+                ) {
+                    lastPromptedOtaPermSeq = snap.otaUpdateSeq
+                    triggerCachedOtaInstallWithPermissionCheck()
+                }
+            }
+
+            OtaUpgradeManager.STATE_INSTALLING -> {
+                tvOtaBannerBadge.text = "安装中"
+                tvOtaBannerBadge.setBackgroundResource(R.drawable.pill_action)
+                tvOtaBannerBadge.setTextColor(Color.parseColor("#1677FF"))
+                tvOtaBannerMessage.text = snap.otaMessage.ifBlank { "正在调起系统安装器，请确认安装" }
+                tvOtaBannerMessage.setTextColor(Color.parseColor("#334155"))
+                pbOtaBanner.visibility = View.VISIBLE
+                applyOtaBannerBarDrawable(R.drawable.progress_bar_blue)
+                pbOtaBanner.progress = snap.otaProgress.coerceIn(85, 100)
+                btnOtaBannerAction.isEnabled = true
+                btnOtaBannerAction.alpha = 1f
+                btnOtaBannerAction.text = if (snap.otaNeedsInstallPermission) "授权并立即安装" else "立即安装更新"
+            }
+
+            OtaUpgradeManager.STATE_FAILED -> {
+                tvOtaBannerBadge.text = "更新失败"
+                tvOtaBannerBadge.setBackgroundResource(R.drawable.pill_danger)
+                tvOtaBannerBadge.setTextColor(Color.parseColor("#B91C1C"))
+                tvOtaBannerMessage.text = snap.otaMessage.ifBlank { "更新失败，请重试" }
+                tvOtaBannerMessage.setTextColor(Color.parseColor("#B91C1C"))
+                pbOtaBanner.visibility = View.GONE
+                btnOtaBannerAction.isEnabled = true
+                btnOtaBannerAction.alpha = 1f
+                btnOtaBannerAction.text = when {
+                    snap.otaHasCachedApk && snap.otaNeedsInstallPermission -> "授权并立即安装"
+                    snap.otaHasCachedApk -> "立即安装更新"
+                    else -> "重新检查更新"
+                }
+            }
+        }
+    }
+
+    private fun applyOtaBannerBarDrawable(resId: Int) {
+        if (resId != lastOtaBannerBarResId) {
+            lastOtaBannerBarResId = resId
+            applyProgressBarDrawable(pbOtaBanner, resId)
+        }
+    }
+
+    private fun handleOtaBannerPrimaryAction() {
+        val snap = CoreManageService.buildSnapshot(this)
+        when (snap.otaPhase) {
+            OtaUpgradeManager.STATE_WAITING_WIFI -> {
+                val svc = CoreManageService.getInstance()
+                if (svc != null && svc.allowMeteredOtaDownloadNow()) {
+                    Toast.makeText(this, "已允许本次使用移动数据下载更新", Toast.LENGTH_SHORT).show()
+                    renderSnapshot(CoreManageService.buildSnapshot(this))
+                } else {
+                    Toast.makeText(this, "当前没有等待 Wi-Fi 的更新任务", Toast.LENGTH_SHORT).show()
+                }
+            }
+            OtaUpgradeManager.STATE_DOWNLOADING -> Unit
+            OtaUpgradeManager.STATE_DOWNLOADED,
+            OtaUpgradeManager.STATE_INSTALLING -> {
+                triggerCachedOtaInstallWithPermissionCheck()
+            }
+            OtaUpgradeManager.STATE_FAILED -> {
+                if (snap.otaHasCachedApk) {
+                    triggerCachedOtaInstallWithPermissionCheck()
+                } else {
+                    triggerManualUpdateCheck()
+                }
+            }
         }
     }
 
@@ -1702,7 +1897,7 @@ class MainActivity : Activity() {
         launchManualOta(release)
     }
 
-    private fun maybeResumePendingManualOtaAfterPermission() {
+    private fun maybeResumePendingManualOtaAfterPermission(): Boolean {
         if (waitingUnknownSourcesForCachedApk) {
             waitingUnknownSourcesForCachedApk = false
             val granted = EnterprisePolicyManager.isDeviceOwner(this) || try {
@@ -1715,12 +1910,12 @@ class MainActivity : Activity() {
             } else {
                 Toast.makeText(this, "尚未开启「允许安装未知应用」权限", Toast.LENGTH_LONG).show()
             }
-            return
+            return true
         }
-        if (!waitingUnknownSourcesPermission) return
+        if (!waitingUnknownSourcesPermission) return false
         val release = pendingManualOtaRelease ?: run {
             waitingUnknownSourcesPermission = false
-            return
+            return false
         }
         waitingUnknownSourcesPermission = false
         val granted = EnterprisePolicyManager.isDeviceOwner(this) || try {
@@ -1735,6 +1930,7 @@ class MainActivity : Activity() {
         } else {
             Toast.makeText(this, "未开启「允许安装未知应用」权限，已取消本次更新", Toast.LENGTH_LONG).show()
         }
+        return true
     }
 
     private fun launchManualOta(release: JSONObject) {

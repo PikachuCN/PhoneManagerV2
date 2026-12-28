@@ -9,6 +9,8 @@ import {
   InfoCircleOutlined,
   LinkOutlined,
   MobileOutlined,
+  QrcodeOutlined,
+  SafetyCertificateOutlined,
   ThunderboltOutlined,
   ToolOutlined,
   UploadOutlined,
@@ -20,6 +22,7 @@ import {
   Badge,
   Button,
   InputNumber,
+  Modal,
   Space,
   Spin,
   Tabs,
@@ -37,9 +40,15 @@ import LogcatView from '@/components/WebAdb/LogcatView';
 import ScrcpyView from '@/components/WebAdb/ScrcpyView';
 import ScreenshotView from '@/components/WebAdb/ScreenshotView';
 import ShellView from '@/components/WebAdb/ShellView';
+import WirelessAdbPairModal from '@/components/WebAdb/WirelessAdbPairModal';
 import { useRemoteWebAdb } from '@/hooks/useRemoteWebAdb';
 import AccessibilityView from '@/pages/Device/RemoteConsole/AccessibilityView';
-import { getDeviceById, sendDeviceCommand, syncDeviceFromUsb } from '@/services/device';
+import {
+  getDeviceById,
+  runWirelessAdbAutoSetup,
+  sendDeviceCommand,
+  syncDeviceFromUsb,
+} from '@/services/device';
 import { AGENT_PACKAGE, execAdbShell } from '@/utils/webadb/deviceInfoCollector';
 
 const VALID_WEBADB_TABS = new Set([
@@ -102,6 +111,8 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
 
   const [adbPort, setAdbPort] = useState<number>(5555);
   const [enablingAdb, setEnablingAdb] = useState(false);
+  const [pairModalOpen, setPairModalOpen] = useState(false);
+  const [runningAutoSetup, setRunningAutoSetup] = useState(false);
   const [device, setDevice] = useState<API.Device | null>(null);
   const [deviceLoadSettled, setDeviceLoadSettled] = useState(false);
   const grantedProjAdbRef = useRef<Adb | null>(null);
@@ -222,6 +233,76 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
     }
   };
 
+  const handleWirelessPaired = useCallback(
+    (finalAdbPort: number) => {
+      const targetPort = finalAdbPort > 0 ? finalAdbPort : adbPort || 5555;
+      setAdbPort(targetPort);
+      loadDevice();
+      remoteAdb.connect(targetPort);
+    },
+    [adbPort, loadDevice, remoteAdb.connect],
+  );
+
+  const handleRunAutoSetup = async () => {
+    if (!deviceId) return;
+    setRunningAutoSetup(true);
+    try {
+      const res = await runWirelessAdbAutoSetup(deviceId, {
+        port: adbPort,
+        grantPermissions: true,
+        switchTcpip5555: true,
+      });
+      const nextPort = res.finalAdbPort > 0 ? res.finalAdbPort : adbPort;
+      if (nextPort !== adbPort) {
+        setAdbPort(nextPort);
+      }
+      scheduleReloadDevice(1200);
+      if (res.securitySettingsBlocked) {
+        Modal.warning({
+          title: '部分自动赋权被 HyperOS「USB 调试（安全设置）」拦截',
+          width: 'min(560px, 92vw)',
+          centered: true,
+          content: (
+            <div style={{ fontSize: 13 }}>
+              <div style={{ marginBottom: 8 }}>
+                {res.message ||
+                  '请先在手机「开发者选项」开启「USB 调试（安全设置）」，然后再次点击「一键补权 / 切 5555」。'}
+              </div>
+              {Array.isArray(res.permissionSteps) && res.permissionSteps.length > 0 && (
+                <div
+                  style={{
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: 6,
+                    padding: '8px 10px',
+                    fontSize: 12,
+                  }}
+                >
+                  {res.permissionSteps.map((st, i) => (
+                    <div key={`${st.name}-${i}`} style={{ marginBottom: 4 }}>
+                      <b>{st.name}：</b>
+                      <span style={{ color: st.ok ? '#15803d' : st.warning ? '#b45309' : '#b91c1c' }}>
+                        {st.detail}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ),
+        });
+      } else if (res.ok) {
+        message.success(
+          res.message || `一键补权并切换端口成功（当前端口 ${nextPort}）`,
+        );
+      } else {
+        message.warning(res.message || '一键补权完成，但存在部分未成功项');
+      }
+    } finally {
+      setRunningAutoSetup(false);
+    }
+  };
+
   const isAutoConnecting = Boolean(
     autoConnectWebAdb &&
       canWebAdb &&
@@ -302,6 +383,25 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
               )}
               <Button
                 size="small"
+                type={remoteAdb.connected ? 'default' : 'primary'}
+                ghost={!remoteAdb.connected}
+                icon={<QrcodeOutlined />}
+                onClick={() => setPairModalOpen(true)}
+              >
+                无线调试配对（二维码 / 配对码）
+              </Button>
+              <Tooltip title="对已配对或已连通的设备重新执行：自动补授无障碍/输入法/免弹窗投屏/省电白名单 + 切换持久 tcpip 5555">
+                <Button
+                  size="small"
+                  icon={<SafetyCertificateOutlined />}
+                  loading={runningAutoSetup}
+                  onClick={handleRunAutoSetup}
+                >
+                  一键补权 / 切 5555
+                </Button>
+              </Tooltip>
+              <Button
+                size="small"
                 icon={<ThunderboltOutlined />}
                 loading={enablingAdb}
                 onClick={handleEnableRemoteWebAdb}
@@ -344,8 +444,18 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
               description={
                 <div style={{ fontSize: 12 }}>
                   <div>{remoteAdb.error}</div>
-                  <div style={{ marginTop: 4, color: '#64748b' }}>
-                    提示：若手机重启导致 5555 端口关闭，请先切换到「无障碍远程桌面」Tab 免 ADB 操控，并点击「打开无线调试设置」恢复！
+                  <div style={{ marginTop: 6, color: '#475569' }}>
+                    推荐操作：对于 Android 11+ / Xiaomi HyperOS 3.0 设备，请直接点击{' '}
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<QrcodeOutlined />}
+                      style={{ padding: 0, height: 'auto', fontSize: 12, fontWeight: 600 }}
+                      onClick={() => setPairModalOpen(true)}
+                    >
+                      「无线调试配对（二维码 / 配对码）」
+                    </Button>{' '}
+                    完成跨公网 SPAKE2+ 配对并自动切换持久 5555 端口；若未开无线调试，也可先切至「无障碍远程桌面」Tab 免 ADB 操控手机。
                   </div>
                 </div>
               }
@@ -573,6 +683,14 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
                       立即连接远程 WebADB
                     </Button>
                     <Button
+                      type="primary"
+                      ghost
+                      icon={<QrcodeOutlined />}
+                      onClick={() => setPairModalOpen(true)}
+                    >
+                      无线调试配对（二维码 / 配对码）
+                    </Button>
+                    <Button
                       icon={<ThunderboltOutlined />}
                       loading={enablingAdb}
                       onClick={handleEnableRemoteWebAdb}
@@ -608,15 +726,27 @@ const RemoteConsoleContent: React.FC<RemoteConsoleContentProps> = ({
   }
 
   return (
-    <Tabs
-      activeKey={effectiveMainTab}
-      onChange={setMainActiveTab}
-      type="card"
-      size="small"
-      destroyInactiveTabPane
-      tabBarStyle={{ marginBottom: 10 }}
-      items={mainTabs}
-    />
+    <>
+      <Tabs
+        activeKey={effectiveMainTab}
+        onChange={setMainActiveTab}
+        type="card"
+        size="small"
+        destroyInactiveTabPane
+        tabBarStyle={{ marginBottom: 10 }}
+        items={mainTabs}
+      />
+      {canWebAdb && (
+        <WirelessAdbPairModal
+          open={pairModalOpen}
+          deviceId={deviceId}
+          deviceName={deviceDisplayName}
+          deviceOnline={device?.isOnline ?? true}
+          onClose={() => setPairModalOpen(false)}
+          onPaired={handleWirelessPaired}
+        />
+      )}
+    </>
   );
 };
 

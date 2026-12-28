@@ -68,9 +68,10 @@ const (
 	MsgSnapshotResult   = "snapshot_result"
 	MsgProjSessionStart = "proj_session_start"
 	MsgProjSessionStop  = "proj_session_stop"
-	MsgProjRequestIDR   = "proj_request_idr"
-	MsgProjState        = "proj_state"
-	MsgRecordStatus     = "record_status"
+	MsgProjRequestIDR        = "proj_request_idr"
+	MsgProjState             = "proj_state"
+	MsgRecordStatus          = "record_status"
+	MsgAdbWirelessDiscovered = "adb_wireless_discovered"
 )
 
 // ControlMessage is the JSON envelope transported over the 0x03 CONTROL_RPC stream.

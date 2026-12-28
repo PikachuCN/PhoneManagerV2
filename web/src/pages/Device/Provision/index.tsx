@@ -4,6 +4,7 @@ import {
   BugOutlined,
   CameraOutlined,
   CheckCircleOutlined,
+  CloseCircleOutlined,
   CloudOutlined,
   CodeOutlined,
   CopyOutlined,
@@ -744,33 +745,171 @@ const ProvisionPage: React.FC = () => {
           subTitle="请使用 Chrome / Edge 浏览器通过 HTTPS 或 localhost 打开管理后台以启用 USB WebADB 配机与调试。"
         />
       ) : !webAdb.connected ? (
-        <div style={{ textAlign: 'center', padding: '32px 16px' }}>
+        <div style={{ textAlign: 'center', padding: '28px 16px' }}>
           <UsbOutlined style={{ fontSize: 52, color: '#1677ff', marginBottom: 12 }} />
           <Typography.Title level={4} style={{ margin: '0 0 8px' }}>
             {scene === 'provision'
               ? '连接 USB 数据线开始一键配机'
               : '连接 USB 数据线开启本地 WebADB 调试工具箱'}
           </Typography.Title>
-          <Typography.Paragraph type="secondary" style={{ maxWidth: 560, margin: '0 auto 20px' }}>
+          <Typography.Paragraph type="secondary" style={{ maxWidth: 600, margin: '0 auto 18px' }}>
             请开启手机「开发者选项 → USB 调试」，用数据线连接电脑后点击下方按钮，并在手机弹窗点击「一律允许」。连接后可在「USB 一键配机」与「USB 调试工具箱」之间无缝切换不断连。
           </Typography.Paragraph>
-          <Button
-            type="primary"
-            size="large"
-            icon={<UsbOutlined />}
-            loading={webAdb.connecting}
-            onClick={webAdb.connect}
-          >
-            选择并连接 USB 手机
-          </Button>
+          <Space wrap size={10} style={{ justifyContent: 'center' }}>
+            <Button
+              type="primary"
+              size="large"
+              icon={<UsbOutlined />}
+              loading={webAdb.connecting}
+              onClick={webAdb.connect}
+            >
+              {webAdb.connecting ? '正在握手连接...' : '选择并连接 USB 手机'}
+            </Button>
+            {webAdb.connecting && (
+              <Button
+                size="large"
+                danger
+                icon={<CloseCircleOutlined />}
+                onClick={webAdb.cancelConnect}
+              >
+                取消连接
+              </Button>
+            )}
+          </Space>
+
+          {webAdb.connecting && webAdb.stageHint && (
+            <div
+              style={{
+                maxWidth: 640,
+                margin: '16px auto 0',
+                padding: '10px 14px',
+                borderRadius: 8,
+                background: webAdb.stage === 'waiting_auth' ? '#f0fdf4' : '#f8fafc',
+                border: `1px solid ${webAdb.stage === 'waiting_auth' ? '#bbf7d0' : '#e2e8f0'}`,
+                textAlign: 'left',
+              }}
+            >
+              <Space align="start" size={8}>
+                <Badge
+                  status={webAdb.stage === 'waiting_auth' ? 'success' : 'processing'}
+                  style={{ marginTop: 2 }}
+                />
+                <div style={{ fontSize: 13 }}>
+                  <Tag
+                    color={webAdb.stage === 'waiting_auth' ? 'green' : 'processing'}
+                    style={{ marginInlineEnd: 6 }}
+                  >
+                    {webAdb.stage === 'selecting'
+                      ? '选择设备'
+                      : webAdb.stage === 'opening'
+                      ? '打开接口'
+                      : webAdb.stage === 'waiting_cnxn'
+                      ? '等待 ADB 握手'
+                      : webAdb.stage === 'waiting_auth'
+                      ? '等待手机确认授权'
+                      : '连接中'}
+                  </Tag>
+                  <span style={{ color: '#334155' }}>{webAdb.stageHint}</span>
+                </div>
+              </Space>
+            </div>
+          )}
+
+          {webAdb.hyperOsChargeOnlyWarning && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ maxWidth: 640, margin: '14px auto 0', textAlign: 'left' }}
+              message="HyperOS 3.0 / 小米手机超过 4 秒未响应 ADB 握手（3 步排查清单）"
+              description={
+                <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+                  <div>
+                    <b>① 切换 USB 模式：</b>
+                    解锁手机并下拉通知栏，将 USB 用途切换为<b>「传输文件 (MTP)」</b>
+                    （或在开发者选项开启<b>「仅充电模式下允许 ADB 调试」</b>）。
+                    <Typography.Text type="success">
+                      后台正在每 2.5 秒自动重发握手，切换完成后会自动接通无需重选！
+                    </Typography.Text>
+                  </div>
+                  <div>
+                    <b>② 开启「USB 安装」：</b>
+                    在开发者选项打开<b>「USB 安装」</b>，避免推送 Agent APK 被系统拦截。
+                  </div>
+                  <div>
+                    <b>③ 开启「USB 调试（安全设置）」：</b>
+                    在开发者选项打开<b>「USB 调试（安全设置）」</b>，允许自动授予无障碍与免弹窗投屏权限。
+                  </div>
+                </div>
+              }
+            />
+          )}
+
           {webAdb.error && (
             <Alert
               type="error"
               showIcon
-              style={{ maxWidth: 560, margin: '16px auto 0', textAlign: 'left' }}
+              style={{ maxWidth: 640, margin: '16px auto 0', textAlign: 'left' }}
               message={webAdb.error}
             />
           )}
+
+          <div style={{ maxWidth: 640, margin: '18px auto 0', textAlign: 'left' }}>
+            <Collapse
+              ghost
+              size="small"
+              items={[
+                {
+                  key: 'hyperos-tips',
+                  label: (
+                    <Space size={6} style={{ fontSize: 12, color: '#475569' }}>
+                      <InfoCircleOutlined style={{ color: '#1677ff' }} />
+                      <span>小米 HyperOS / 国产手机配机提示（3 项必开开关与常见排查）</span>
+                    </Space>
+                  ),
+                  children: (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: '#475569',
+                        lineHeight: 1.75,
+                        background: '#f8fafc',
+                        borderRadius: 8,
+                        padding: '10px 12px',
+                        border: '1px solid #e2e8f0',
+                      }}
+                    >
+                      <div>
+                        1. <b>仅充电默认丢包：</b>
+                        HyperOS 插线默认「仅充电」，浏览器能选到设备但手机会静默丢弃握手，请下拉通知栏切为
+                        <b>「传输文件 (MTP)」</b>或开启<b>「仅充电模式下允许 ADB 调试」</b>。
+                      </div>
+                      <div>
+                        2. <b>APK 推送被拒：</b>
+                        请在开发者选项同时打开<b>「USB 安装」</b>，弹窗时点击「继续安装」。
+                      </div>
+                      <div>
+                        3. <b>自动赋权 / 无障碍受阻：</b>
+                        请打开<b>「USB 调试（安全设置）」</b>；若本机运行了{' '}
+                        <Typography.Text code>adb.exe</Typography.Text> 或手机助手，请先执行{' '}
+                        <Typography.Text code>adb kill-server</Typography.Text> 释放端口占用。
+                      </div>
+                    </div>
+                  ),
+                },
+              ]}
+            />
+
+            <div style={{ textAlign: 'center', marginTop: 6 }}>
+              <Button
+                type="link"
+                size="small"
+                icon={<QrcodeOutlined />}
+                onClick={() => handleTabChange('bootstrap-apk')}
+              >
+                USB 数据线受限？先「预配置 APK 直装」上线，再通过无线调试二维码远程一键补权
+              </Button>
+            </div>
+          </div>
         </div>
       ) : (
         <Space wrap style={{ width: '100%', justifyContent: 'space-between' }}>

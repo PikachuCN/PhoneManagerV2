@@ -1,6 +1,7 @@
 package com.mcms.phonemanager.agent.tunnel
 
 import android.net.Network
+import com.mcms.phonemanager.agent.core.DeviceInfoCollector
 import com.mcms.phonemanager.agent.core.RingLogBuffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -326,6 +327,122 @@ class NioProxyEngineTest {
             resumedStream.close()
         } finally {
             engine.shutdown()
+        }
+    }
+
+    @Test
+    fun `LOCAL_ADB falls back to device local IPv4 when loopback refuses and never dials external hosts`() {
+        val binder = FakeNetworkBinder(cellularAvailable = false)
+
+        // 1. External host returned by provider MUST be rejected (never dialed)
+        val externalEngine = NioProxyEngine(binder, localIpv4Provider = { "203.0.113.10" }).apply { start() }
+        try {
+            val sTx = DirectTransport()
+            val aTx = DirectTransport()
+            val agentSmux = SmuxSession(aTx, isClient = true, onIncomingStream = { externalEngine.handleIncomingStream(it) })
+            val serverSmux = SmuxSession(sTx, isClient = false)
+            sTx.peer = agentSmux
+            aTx.peer = serverSmux
+
+            // Pick a guaranteed closed ephemeral port
+            val closedPort = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
+            val replyLatch = CountDownLatch(1)
+            val replyBuf = ByteArrayOutputStream()
+            val stream = serverSmux.openStream(object : SmuxSession.StreamListener {
+                override fun onData(stream: SmuxStream, data: ByteArray, offset: Int, length: Int) {
+                    replyBuf.write(data, offset, length)
+                    replyLatch.countDown()
+                }
+                override fun onRemoteFin(stream: SmuxStream) {}
+            })
+            stream.writeBlocking(
+                byteArrayOf(
+                    NioProxyEngine.STREAM_TYPE_LOCAL_ADB,
+                    ((closedPort ushr 8) and 0xFF).toByte(),
+                    (closedPort and 0xFF).toByte()
+                )
+            )
+            assertTrue("Expected REPLY_CONNECT_FAILED for closed port", replyLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(NioProxyEngine.REPLY_CONNECT_FAILED, replyBuf.toByteArray()[0])
+            stream.close()
+        } finally {
+            externalEngine.shutdown()
+        }
+
+        // 2. Real device local IPv4 fallback when listener binds ONLY to local LAN IPv4 (not 127.0.0.1)
+        val localLanIp = DeviceInfoCollector.getLocalIpv4()
+        if (localLanIp.isNotBlank() && localLanIp != "127.0.0.1") {
+            val lanServer = try {
+                ServerSocket(0, 5, InetAddress.getByName(localLanIp))
+            } catch (_: Exception) {
+                null
+            }
+            if (lanServer != null) {
+                val lanRunning = AtomicBoolean(true)
+                val lanThread = Thread {
+                    while (lanRunning.get()) {
+                        val sock = try { lanServer.accept() } catch (_: Exception) { break }
+                        Thread {
+                            sock.use { s ->
+                                val inp = s.getInputStream()
+                                val out = s.getOutputStream()
+                                val buf = ByteArray(4096)
+                                while (true) {
+                                    val n = inp.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                    out.flush()
+                                }
+                            }
+                        }.start()
+                    }
+                }.apply { isDaemon = true; start() }
+
+                val engine = NioProxyEngine(binder, localIpv4Provider = { localLanIp }).apply { start() }
+                try {
+                    val sTx = DirectTransport()
+                    val aTx = DirectTransport()
+                    val agentSmux = SmuxSession(aTx, isClient = true, onIncomingStream = { engine.handleIncomingStream(it) })
+                    val serverSmux = SmuxSession(sTx, isClient = false)
+                    sTx.peer = agentSmux
+                    aTx.peer = serverSmux
+
+                    val payload = "CNXN-WIRELESS-LAN-BIND".toByteArray()
+                    val received = ByteArrayOutputStream()
+                    val doneLatch = CountDownLatch(1)
+                    val stream = serverSmux.openStream(object : SmuxSession.StreamListener {
+                        override fun onData(stream: SmuxStream, data: ByteArray, offset: Int, length: Int) {
+                            synchronized(received) {
+                                received.write(data, offset, length)
+                                stream.consume(length)
+                                if (received.size() >= 1 + payload.size) doneLatch.countDown()
+                            }
+                        }
+                        override fun onRemoteFin(stream: SmuxStream) {}
+                    })
+
+                    val port = lanServer.localPort
+                    stream.writeBlocking(
+                        byteArrayOf(
+                            NioProxyEngine.STREAM_TYPE_LOCAL_ADB,
+                            ((port ushr 8) and 0xFF).toByte(),
+                            (port and 0xFF).toByte()
+                        )
+                    )
+                    stream.writeBlocking(payload)
+
+                    assertTrue("Expected LOCAL_ADB fallback echo over $localLanIp:$port", doneLatch.await(5, TimeUnit.SECONDS))
+                    val out = received.toByteArray()
+                    assertEquals(NioProxyEngine.REPLY_OK, out[0])
+                    assertArrayEquals(payload, out.copyOfRange(1, out.size))
+                    stream.close()
+                } finally {
+                    engine.shutdown()
+                    lanRunning.set(false)
+                    try { lanServer.close() } catch (_: Exception) {}
+                    lanThread.join(1000)
+                }
+            }
         }
     }
 }

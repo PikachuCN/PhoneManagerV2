@@ -237,6 +237,61 @@ export function reportWebAdbAudit(
   );
 }
 
+// ======================== 跨公网无线调试配对 (SPAKE2+ 二维码 / 配对码 / 一键补权) ========================
+
+export function createWirelessAdbPairSession(
+  deviceId: number | string,
+  payload?: API.WirelessAdbPairSessionPayload,
+) {
+  return apiPost<API.WirelessAdbPairSession>(
+    `/api/v1/devices/${deviceId}/webadb/pair-session`,
+    payload || {},
+  );
+}
+
+export function getWirelessAdbPairSession(
+  deviceId: number | string,
+  sessionId: string,
+  options?: { silent?: boolean },
+) {
+  return apiGet<API.WirelessAdbPairSession>(
+    `/api/v1/devices/${deviceId}/webadb/pair-session/${encodeURIComponent(sessionId)}`,
+    undefined,
+    { silent: true, ...options },
+  );
+}
+
+export function cancelWirelessAdbPairSession(
+  deviceId: number | string,
+  sessionId: string,
+) {
+  return apiDelete<{ cancelled: boolean }>(
+    `/api/v1/devices/${deviceId}/webadb/pair-session/${encodeURIComponent(sessionId)}`,
+    undefined,
+    { silent: true },
+  );
+}
+
+export function pairWirelessAdbByCode(
+  deviceId: number | string,
+  payload: API.WirelessAdbPairCodePayload,
+) {
+  return apiPost<API.WirelessAdbPairSession>(
+    `/api/v1/devices/${deviceId}/webadb/pair-code`,
+    payload,
+  );
+}
+
+export function runWirelessAdbAutoSetup(
+  deviceId: number | string,
+  payload?: API.WirelessAdbAutoSetupPayload,
+) {
+  return apiPost<API.WirelessAdbAutoSetupResult>(
+    `/api/v1/devices/${deviceId}/webadb/auto-setup`,
+    payload || {},
+  );
+}
+
 export function sendBatchDeviceCommand(
   deviceIds: number[],
   commandType: string,

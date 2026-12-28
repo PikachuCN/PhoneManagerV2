@@ -47,6 +47,7 @@ type Server struct {
 	socksSrv      *socks5.Server
 	portMgr       *socks5.PortManager
 	webAdbGW      *remote.WebAdbGateway
+	wirelessAdb   *remote.WirelessAdbManager
 	accHub        *remote.AccessibilityHub
 	otaSvc        *ota.Service
 	mcmsSvc       *mcms.SyncService
@@ -77,6 +78,7 @@ type Dependencies struct {
 	SocksSrv      *socks5.Server
 	PortMgr       *socks5.PortManager
 	WebAdbGW      *remote.WebAdbGateway
+	WirelessAdb   *remote.WirelessAdbManager
 	AccHub        *remote.AccessibilityHub
 	OtaSvc        *ota.Service
 	McmsSvc       *mcms.SyncService
@@ -102,6 +104,16 @@ func NewServer(deps Dependencies) *Server {
 	snaps := deps.Snapshots
 	if snaps == nil {
 		snaps = remote.NewSnapshotStore(filepath.Join(dataDir, "snapshots"))
+	}
+	wirelessAdb := deps.WirelessAdb
+	if wirelessAdb == nil && deps.Store != nil {
+		wirelessAdb = remote.NewWirelessAdbManager(deps.Store.DB, deps.Hub, remote.NewAdbKeyManager(dataDir))
+	}
+	if deps.WebAdbGW != nil && wirelessAdb != nil {
+		deps.WebAdbGW.SetWirelessManager(wirelessAdb)
+	}
+	if deps.HbProc != nil && wirelessAdb != nil {
+		deps.HbProc.SetWirelessAdbReporter(wirelessAdb.UpdateHeartbeatEndpoint)
 	}
 	quotaGuard := deps.QuotaGuard
 	if quotaGuard == nil && deps.HbProc != nil {
@@ -175,6 +187,7 @@ func NewServer(deps Dependencies) *Server {
 		socksSrv:        deps.SocksSrv,
 		portMgr:         deps.PortMgr,
 		webAdbGW:        deps.WebAdbGW,
+		wirelessAdb:     wirelessAdb,
 		accHub:          deps.AccHub,
 		otaSvc:          deps.OtaSvc,
 		mcmsSvc:         deps.McmsSvc,
@@ -231,6 +244,11 @@ func NewServer(deps Dependencies) *Server {
 		if deps.Hub.OnRecordStatus == nil {
 			deps.Hub.OnRecordStatus = func(sess *tunnel.AgentSession, payload json.RawMessage) {
 				_, _ = srv.ApplyAgentRecordStatus(sess.DeviceID, sess.DeviceUUID, payload, false)
+			}
+		}
+		if deps.Hub.OnWirelessAdbDiscovered == nil && wirelessAdb != nil {
+			deps.Hub.OnWirelessAdbDiscovered = func(sess *tunnel.AgentSession, payload json.RawMessage) {
+				wirelessAdb.HandleWirelessDiscovered(sess, payload)
 			}
 		}
 	}
@@ -386,9 +404,14 @@ func (s *Server) Router() *gin.Engine {
 			devs.POST("/:id/snapshot", s.RequirePerm("device:list"), s.handleCaptureDeviceSnapshot)
 			devs.POST("/:id/purge", s.RequirePerm("device:delete"), s.handleDevicePurge)
 
-			// Dual-channel Remote Control WebSockets
+			// Dual-channel Remote Control WebSockets & Wireless ADB Pairing
 			devs.GET("/:id/webadb/ws", s.RequirePerm("device:webadb:remote"), s.handleDeviceWebAdbWS)
 			devs.POST("/:id/webadb/audit", s.RequirePerm("device:webadb:remote"), s.handleDeviceWebAdbAudit)
+			devs.POST("/:id/webadb/pair-session", s.RequirePerm("device:webadb:remote"), s.handleCreateWirelessAdbPairSession)
+			devs.GET("/:id/webadb/pair-session/:sessionId", s.RequirePerm("device:webadb:remote"), s.handleGetWirelessAdbPairSession)
+			devs.DELETE("/:id/webadb/pair-session/:sessionId", s.RequirePerm("device:webadb:remote"), s.handleCancelWirelessAdbPairSession)
+			devs.POST("/:id/webadb/pair-code", s.RequirePerm("device:webadb:remote"), s.handlePairWirelessAdbByCode)
+			devs.POST("/:id/webadb/auto-setup", s.RequirePerm("device:webadb:remote"), s.handleRunWirelessAdbAutoSetup)
 			devs.GET("/:id/accessibility/ws", s.RequirePerm("device:accessibility:control"), s.handleDeviceAccessibilityWS)
 
 			// Background Screen Recordings

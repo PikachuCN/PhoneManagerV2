@@ -381,4 +381,66 @@ class OtaAutoConfirmAndFallbackTest {
             )
         )
     }
+
+    @Test
+    fun `dual-track install router bypasses PackageInstaller Session for non-DO and preserves DOWNLOADED without permission`() {
+        // Device Owner always takes silent PackageInstaller.Session regardless of unknown-sources flag
+        assertEquals(
+            OtaUpgradeManager.InstallTrack.DEVICE_OWNER_SILENT_SESSION,
+            OtaUpgradeManager.decideInstallTrack(isDeviceOwner = true, canRequestPackageInstalls = false)
+        )
+        assertEquals(
+            OtaUpgradeManager.InstallTrack.DEVICE_OWNER_SILENT_SESSION,
+            OtaUpgradeManager.decideInstallTrack(isDeviceOwner = true, canRequestPackageInstalls = true)
+        )
+
+        // Standard non-DO WITHOUT unknown-sources permission MUST require permission (never fail)
+        assertEquals(
+            OtaUpgradeManager.InstallTrack.REQUIRE_INSTALL_PERMISSION,
+            OtaUpgradeManager.decideInstallTrack(isDeviceOwner = false, canRequestPackageInstalls = false)
+        )
+
+        // Standard non-DO WITH unknown-sources permission MUST directly launch ACTION_VIEW installer
+        assertEquals(
+            OtaUpgradeManager.InstallTrack.DIRECT_VIEW_INSTALLER,
+            OtaUpgradeManager.decideInstallTrack(isDeviceOwner = false, canRequestPackageInstalls = true)
+        )
+
+        // Missing unknown-sources transition keeps STATE_DOWNLOADED & cached localFilePath (no FAILED circuit break)
+        val baseTask = OtaUpgradeManager.OtaTaskState(
+            taskId = 42L,
+            releaseId = 7L,
+            packageName = agentPkg,
+            versionCode = 20500,
+            versionName = "2.5.0",
+            downloadUrl = "https://pm.example.com/api/v1/agent/apk-download/7",
+            expectedSha256 = "abc123",
+            mode = "silent",
+            allowMetered = false,
+            approved = true,
+            state = OtaUpgradeManager.STATE_DOWNLOADED,
+            progress = 80,
+            awaitingScreenReady = true
+        )
+        val waitingPerm = OtaUpgradeManager.applyMissingInstallPermissionState(
+            task = baseTask,
+            apkPath = "/data/user/0/$agentPkg/files/ota/ota_7_20500.apk",
+            seq = 99L
+        )
+        assertEquals(OtaUpgradeManager.STATE_DOWNLOADED, waitingPerm.state)
+        assertTrue(waitingPerm.needsInstallPermission)
+        assertFalse(waitingPerm.awaitingScreenReady)
+        assertEquals("/data/user/0/$agentPkg/files/ota/ota_7_20500.apk", waitingPerm.localFilePath)
+        assertEquals(OtaUpgradeManager.MISSING_INSTALL_PERMISSION_MESSAGE, waitingPerm.message)
+        assertEquals(99L, waitingPerm.updateSeq)
+
+        // allowMetered transition only applies to WAITING_WIFI tasks
+        val waitingWifi = baseTask.copy(state = OtaUpgradeManager.STATE_WAITING_WIFI, allowMetered = false, manualTriggered = false)
+        val resumedMetered = OtaUpgradeManager.applyAllowMeteredTransition(waitingWifi, seq = 100L)
+        assertTrue(resumedMetered != null)
+        assertTrue(resumedMetered!!.allowMetered)
+        assertTrue(resumedMetered.manualTriggered)
+        assertEquals(100L, resumedMetered.updateSeq)
+        assertTrue(OtaUpgradeManager.applyAllowMeteredTransition(waitingPerm) == null)
+    }
 }

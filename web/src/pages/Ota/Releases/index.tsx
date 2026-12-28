@@ -346,7 +346,7 @@ const OtaReleasesPage: React.FC = () => {
     pushForm.setFieldsValue({
       releaseId: rel.id,
       targetType: 'group',
-      installMode: 'confirm',
+      installMode: 'silent',
       allowMetered: false,
     });
     setPushOpen(true);
@@ -2014,8 +2014,8 @@ const OtaReleasesPage: React.FC = () => {
                 name="installMode"
                 label="安装模式"
                 options={[
+                  { label: '全自动静默升级 (DO真静默 / 下载后立即拉起安装)', value: 'silent' },
                   { label: '两段式 (先静默下载，后台确认再装)', value: 'confirm' },
-                  { label: '全自动静默升级 (DO真静默/无障碍辅助)', value: 'silent' },
                 ]}
               />
             </Col>
@@ -2024,6 +2024,7 @@ const OtaReleasesPage: React.FC = () => {
                 name="allowMetered"
                 label="允许使用 4G 移动网络下载"
                 tooltip="关闭时手机会在 WAITING_WIFI 状态等待连接办公 WiFi 后再免流下载"
+                extra="若目标手机未连 Wi-Fi 仅使用 4G/5G 流量，请开启此项，否则手机会停在「等待 WiFi」状态"
               />
             </Col>
           </Row>

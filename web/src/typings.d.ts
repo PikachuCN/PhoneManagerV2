@@ -570,6 +570,68 @@ declare namespace API {
     detail?: string;
   }
 
+  export type WirelessAdbPairStatus =
+    | 'waiting_scan'
+    | 'pairing'
+    | 'granting_permissions'
+    | 'switching_tcpip'
+    | 'ready'
+    | 'failed'
+    | 'expired';
+
+  export interface WirelessAdbPermissionStep {
+    name: string;
+    ok: boolean;
+    warning?: boolean;
+    detail: string;
+  }
+
+  export interface WirelessAdbPairSession {
+    sessionId: string;
+    deviceId: number;
+    serviceName: string;
+    password: string;
+    qrContent: string;
+    status: WirelessAdbPairStatus;
+    message: string;
+    pairingPort?: number;
+    connectPort?: number;
+    finalAdbPort?: number;
+    securitySettingsBlocked?: boolean;
+    permissionSteps?: WirelessAdbPermissionStep[];
+    expiresAt: string;
+    updatedAt: string;
+  }
+
+  export interface WirelessAdbPairSessionPayload {
+    autoGrantPermissions?: boolean;
+    autoSwitchTcpip5555?: boolean;
+    openSettings?: boolean;
+  }
+
+  export interface WirelessAdbPairCodePayload {
+    pairingPort: number;
+    pairingCode: string;
+    connectPort?: number;
+    autoGrantPermissions?: boolean;
+    autoSwitchTcpip5555?: boolean;
+  }
+
+  export interface WirelessAdbAutoSetupPayload {
+    port?: number;
+    grantPermissions?: boolean;
+    switchTcpip5555?: boolean;
+  }
+
+  export interface WirelessAdbAutoSetupResult {
+    ok: boolean;
+    finalAdbPort: number;
+    adbdMode: 'tcpip' | 'tls' | string;
+    securitySettingsBlocked: boolean;
+    message: string;
+    permissionSteps: WirelessAdbPermissionStep[];
+  }
+
   export interface DeviceLog {
     id: number;
     deviceId: number;

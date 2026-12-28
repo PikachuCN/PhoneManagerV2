@@ -212,6 +212,10 @@ func (s *AgentSession) dispatchControlMessage(msg *ControlMessage) {
 		if s.hub.OnSnapshot != nil {
 			s.hub.OnSnapshot(s, msg.Payload)
 		}
+	case MsgAdbWirelessDiscovered:
+		if s.hub.OnWirelessAdbDiscovered != nil {
+			s.hub.OnWirelessAdbDiscovered(s, msg.Payload)
+		}
 	}
 }
 

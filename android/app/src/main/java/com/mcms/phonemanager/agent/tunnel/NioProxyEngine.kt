@@ -1,6 +1,8 @@
 package com.mcms.phonemanager.agent.tunnel
 
+import com.mcms.phonemanager.agent.core.DeviceInfoCollector
 import com.mcms.phonemanager.agent.core.RingLogBuffer
+import com.mcms.phonemanager.agent.core.WirelessAdbDiscoverer
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -28,7 +30,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class NioProxyEngine(
     private val cellularBinder: ProxyNetworkBinder,
-    private val bufferPool: ByteBufferPool = ByteBufferPool()
+    private val bufferPool: ByteBufferPool = ByteBufferPool(),
+    private val localIpv4Provider: () -> String = { DeviceInfoCollector.getLocalIpv4() }
 ) {
     companion object {
         const val STREAM_TYPE_PROXY_TCP: Byte = 0x01
@@ -204,6 +207,8 @@ class NioProxyEngine(
         private var isAdb = false
         @Volatile
         private var remoteFin = false
+        private var adbTargetPort: Int = 0
+        private var adbLocalIpFallbackTried: Boolean = false
 
         private var headerAcc = ByteArray(0)
         private var channel: SocketChannel? = null
@@ -391,28 +396,80 @@ class NioProxyEngine(
         }
 
         private fun startLocalAdbDial(port: Int) {
+            adbTargetPort = port
+            adbLocalIpFallbackTried = false
             postToSelector {
                 if (state == ConnState.CLOSED || stream.isClosed()) {
                     closeQuietly()
                     return@postToSelector
                 }
-                var ch: SocketChannel? = null
-                try {
-                    ch = SocketChannel.open()
-                    ch.configureBlocking(false)
-                    try {
-                        ch.socket().tcpNoDelay = true
-                    } catch (_: Exception) {
+                if (!dialLocalAdbAddress(InetAddress.getLoopbackAddress(), port)) {
+                    if (!tryLocalAdbIpv4Fallback()) {
+                        replyAndClose(REPLY_CONNECT_FAILED)
                     }
-                    val connectedImmediately = ch.connect(
-                        InetSocketAddress(InetAddress.getLoopbackAddress(), port)
-                    )
-                    registerConnectedOrConnecting(ch, connectedImmediately)
-                } catch (_: Exception) {
-                    try { ch?.close() } catch (_: Exception) {}
-                    replyAndClose(REPLY_CONNECT_FAILED)
                 }
             }
+        }
+
+        private fun dialLocalAdbAddress(addr: InetAddress, port: Int): Boolean {
+            var ch: SocketChannel? = null
+            return try {
+                ch = SocketChannel.open()
+                ch.configureBlocking(false)
+                try {
+                    ch.socket().tcpNoDelay = true
+                } catch (_: Exception) {
+                }
+                val connectedImmediately = ch.connect(InetSocketAddress(addr, port))
+                registerConnectedOrConnecting(ch, connectedImmediately)
+                true
+            } catch (_: Exception) {
+                try { ch?.close() } catch (_: Exception) {}
+                false
+            }
+        }
+
+        /**
+         * Fallback strictly to THIS device's own local IPv4 on the same NIO Selector when
+         * `127.0.0.1:<port>` is refused (handles ROMs where wireless `adbd` binds only to Wi-Fi IP).
+         * Never resolves hostnames or connects to external addresses.
+         */
+        private fun tryLocalAdbIpv4Fallback(): Boolean {
+            if (!isAdb || adbLocalIpFallbackTried || state == ConnState.CLOSED || stream.isClosed()) {
+                return false
+            }
+            val port = adbTargetPort
+            if (port !in 1..65535) return false
+            adbLocalIpFallbackTried = true
+
+            val rawLocalIp = try {
+                localIpv4Provider().trim()
+            } catch (_: Exception) {
+                ""
+            }
+            if (rawLocalIp.isEmpty() || rawLocalIp == "127.0.0.1" || !WirelessAdbDiscoverer.isNumericIpv4(rawLocalIp)) {
+                return false
+            }
+            val localIps = WirelessAdbDiscoverer.collectLocalIpAddresses()
+            if (localIps.isNotEmpty() && !localIps.contains(rawLocalIp)) {
+                return false
+            }
+            val addr = try {
+                InetAddress.getByName(rawLocalIp)
+            } catch (_: Exception) {
+                return false
+            }
+            if (addr.isAnyLocalAddress || addr.isMulticastAddress) {
+                return false
+            }
+
+            try { selectionKey?.cancel() } catch (_: Exception) {}
+            selectionKey = null
+            try { channel?.close() } catch (_: Exception) {}
+            channel = null
+
+            RingLogBuffer.d("NioProxy", "LOCAL_ADB 127.0.0.1:$port refused; trying device local IPv4 $rawLocalIp:$port")
+            return dialLocalAdbAddress(addr, port)
         }
 
         private fun registerConnectedOrConnecting(ch: SocketChannel, connectedImmediately: Boolean) {
@@ -443,6 +500,9 @@ class NioProxyEngine(
                     onEstablished(key)
                 }
             } catch (_: Exception) {
+                if (isAdb && tryLocalAdbIpv4Fallback()) {
+                    return
+                }
                 replyAndClose(REPLY_CONNECT_FAILED)
             }
         }

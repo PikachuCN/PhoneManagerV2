@@ -34,6 +34,34 @@ function shellEscape(val: string): string {
   return `'${val.replace(/'/g, `'\\''`)}'`;
 }
 
+const INSTALL_USER_RESTRICTED_RE =
+  /INSTALL_FAILED_USER_RESTRICTED|Install canceled by user|user restricted/i;
+
+const HYPEROS_SECURITY_BLOCK_RE =
+  /SecurityException|USB debugging \(Security settings\)|Operation not allowed|Neither user \d+ nor current process has/i;
+
+function isInstallUserRestricted(output: string): boolean {
+  return INSTALL_USER_RESTRICTED_RE.test(output || '');
+}
+
+function buildInstallRestrictedError(rawOutput: string): string {
+  const detail = (rawOutput || '').trim().split(/\r?\n/)[0] || 'INSTALL_FAILED_USER_RESTRICTED';
+  return `被手机系统拦截安装（${detail}）：请开启 HyperOS「开发者选项 → USB 安装」并在手机弹窗点击「继续安装」后重试；或取消勾选「推送安装最新 Agent APK」，改用「预配置 APK 直装」扫码安装后再补权。`;
+}
+
+interface CheckedShellResult {
+  output: string;
+  securityBlocked: boolean;
+}
+
+async function execCheckedShell(adb: Adb, cmd: string): Promise<CheckedShellResult> {
+  const output = (await execAdbShell(adb, cmd)).trim();
+  return {
+    output,
+    securityBlocked: HYPEROS_SECURITY_BLOCK_RE.test(output),
+  };
+}
+
 export async function runUsbProvisionWorkflow(
   adb: Adb,
   options: ProvisionOptions,
@@ -111,9 +139,16 @@ export async function runUsbProvisionWorkflow(
     try {
       const installOut = await execAdbShell(adb, `pm install -r -g "${remotePath}"`);
       if (!installOut.toLowerCase().includes('success')) {
+        if (isInstallUserRestricted(installOut)) {
+          throw new Error(buildInstallRestrictedError(installOut));
+        }
         // 某些 ROM 不支持 -g，回退纯 -r
         const retry = await execAdbShell(adb, `pm install -r "${remotePath}"`);
         if (!retry.toLowerCase().includes('success')) {
+          const combined = `${installOut}\n${retry}`.trim();
+          if (isInstallUserRestricted(combined)) {
+            throw new Error(buildInstallRestrictedError(combined));
+          }
           throw new Error(`Agent APK 安装失败: ${installOut || retry}`);
         }
       }
@@ -147,29 +182,42 @@ export async function runUsbProvisionWorkflow(
   }
 
   // 4. 授予运行时权限 & 电池白名单 & 无障碍服务
+  let accessibilityBlocked = false;
   if (options.grantPermissions) {
     onLog({ step: '预授权限与省电白名单', status: 'running', detail: '正在授予电话/定位/通知权限与后台保活白名单...' });
-    const perms = [
-      'android.permission.READ_PHONE_STATE',
-      'android.permission.ACCESS_FINE_LOCATION',
-      'android.permission.ACCESS_COARSE_LOCATION',
-      'android.permission.ACCESS_BACKGROUND_LOCATION',
-      'android.permission.POST_NOTIFICATIONS',
+    const blockedItems: string[] = [];
+    const grantCommands: Array<{ label: string; cmd: string }> = [
+      { label: 'READ_PHONE_STATE', cmd: `pm grant ${AGENT_PACKAGE} android.permission.READ_PHONE_STATE` },
+      { label: 'ACCESS_FINE_LOCATION', cmd: `pm grant ${AGENT_PACKAGE} android.permission.ACCESS_FINE_LOCATION` },
+      { label: 'ACCESS_COARSE_LOCATION', cmd: `pm grant ${AGENT_PACKAGE} android.permission.ACCESS_COARSE_LOCATION` },
+      { label: 'ACCESS_BACKGROUND_LOCATION', cmd: `pm grant ${AGENT_PACKAGE} android.permission.ACCESS_BACKGROUND_LOCATION` },
+      { label: 'POST_NOTIFICATIONS', cmd: `pm grant ${AGENT_PACKAGE} android.permission.POST_NOTIFICATIONS` },
+      { label: 'Doze省电白名单', cmd: `dumpsys deviceidle whitelist +${AGENT_PACKAGE}` },
+      { label: 'RUN_IN_BACKGROUND', cmd: `appops set ${AGENT_PACKAGE} RUN_IN_BACKGROUND allow` },
+      { label: 'RUN_ANY_IN_BACKGROUND', cmd: `appops set ${AGENT_PACKAGE} RUN_ANY_IN_BACKGROUND allow` },
+      { label: 'PROJECT_MEDIA(免弹窗投屏)', cmd: `appops set ${AGENT_PACKAGE} PROJECT_MEDIA allow` },
+      { label: 'WRITE_SECURE_SETTINGS', cmd: `pm grant ${AGENT_PACKAGE} android.permission.WRITE_SECURE_SETTINGS` },
+      { label: 'Agent输入法', cmd: `ime enable ${AGENT_PACKAGE}/.ime.AgentInputMethodService` },
     ];
-    for (const p of perms) {
-      await execAdbShell(adb, `pm grant ${AGENT_PACKAGE} ${p}`);
+    for (const item of grantCommands) {
+      const res = await execCheckedShell(adb, item.cmd);
+      if (res.securityBlocked) {
+        blockedItems.push(item.label);
+      }
     }
-    await execAdbShell(adb, `dumpsys deviceidle whitelist +${AGENT_PACKAGE}`);
-    await execAdbShell(adb, `appops set ${AGENT_PACKAGE} RUN_IN_BACKGROUND allow`);
-    await execAdbShell(adb, `appops set ${AGENT_PACKAGE} RUN_ANY_IN_BACKGROUND allow`);
-    await execAdbShell(adb, `appops set ${AGENT_PACKAGE} PROJECT_MEDIA allow`);
-    await execAdbShell(adb, `pm grant ${AGENT_PACKAGE} android.permission.WRITE_SECURE_SETTINGS`);
-    await execAdbShell(adb, `ime enable ${AGENT_PACKAGE}/.ime.AgentInputMethodService`);
-    onLog({
-      step: '预授权限与省电白名单',
-      status: 'success',
-      detail: '运行时权限、Doze 白名单、免弹窗投屏与防风控输入法自动切换权限配置完成',
-    });
+    if (blockedItems.length > 0) {
+      onLog({
+        step: '预授权限与省电白名单',
+        status: 'warning',
+        detail: `检测到 HyperOS 未开启「开发者选项 → USB 调试（安全设置）」导致自动赋权被拦截（受阻项：${blockedItems.join('、')}）；已继续完成配置注入与设备入库，开启该开关后可重新补授`,
+      });
+    } else {
+      onLog({
+        step: '预授权限与省电白名单',
+        status: 'success',
+        detail: '运行时权限、Doze 白名单、免弹窗投屏与防风控输入法自动切换权限配置完成',
+      });
+    }
   }
 
   if (options.enableAccessibility) {
@@ -185,12 +233,22 @@ export async function runUsbProvisionWorkflow(
     if (!list.includes(ACCESSIBILITY_COMPONENT)) {
       list.push(ACCESSIBILITY_COMPONENT);
     }
-    await execAdbShell(
+    const putServicesRes = await execCheckedShell(
       adb,
       `settings put secure enabled_accessibility_services ${shellEscape(list.join(':'))}`,
     );
-    await execAdbShell(adb, 'settings put secure accessibility_enabled 1');
-    onLog({ step: '开启无障碍管控服务', status: 'success', detail: ACCESSIBILITY_COMPONENT });
+    const putEnabledRes = await execCheckedShell(adb, 'settings put secure accessibility_enabled 1');
+    if (putServicesRes.securityBlocked || putEnabledRes.securityBlocked) {
+      accessibilityBlocked = true;
+      onLog({
+        step: '开启无障碍管控服务',
+        status: 'warning',
+        detail:
+          '检测到 HyperOS 未开启「开发者选项 → USB 调试（安全设置）」导致自动赋权被拦截；已继续完成配置注入与设备入库，开启该开关后可重新补授',
+      });
+    } else {
+      onLog({ step: '开启无障碍管控服务', status: 'success', detail: ACCESSIBILITY_COMPONENT });
+    }
   }
 
   // 5. 向 Agent 静默注入服务端地址与注册口令并拉起
@@ -263,7 +321,7 @@ export async function runUsbProvisionWorkflow(
     totalRamMb: info.ramTotal,
     totalStorageGb: info.storageTotal ? Math.round(info.storageTotal / 1024) : undefined,
     isEnterpriseMode: options.enableEnterpriseMode || info.isEnterpriseMode,
-    accessibilityEnabled: options.enableAccessibility,
+    accessibilityEnabled: options.enableAccessibility && !accessibilityBlocked,
     adbdPort: options.enableTcpip5555 ? 5555 : undefined,
   });
   onLog({

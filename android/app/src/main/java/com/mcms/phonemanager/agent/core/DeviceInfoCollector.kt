@@ -48,6 +48,14 @@ object DeviceInfoCollector {
     @Volatile private var cachedImei1: String = ""
     @Volatile private var cachedSerial: String = ""
 
+    data class LocalAdbInfo(
+        val port: Int,
+        val mode: String, // "tcpip" | "tls" | "none"
+        val tlsPort: Int = 0
+    ) {
+        val listening: Boolean get() = port > 0
+    }
+
     data class BatteryExtras(
         val level: Int,
         val status: String,
@@ -135,7 +143,7 @@ object DeviceInfoCollector {
             totalProxyBytesOut = proxyEngine?.proxyBytesOut?.get() ?: 0L,
             onCellularTransport = cellularTrafficMode
         )
-        val adbdPort = scanLocalAdbPort()
+        val adbInfo = detectLocalAdbInfo(if (lightMode) null else context)
         val cellularReady = cellularBinder?.isCellularReady() ?: false
         val publicIp = AgentConfig.getCachedPublicIp(context)
         val carrierName = getCarrier(context)
@@ -169,8 +177,10 @@ object DeviceInfoCollector {
             put("phoneNumber", getPhoneNumber(context))
             put("latitude", loc?.latitude ?: 0.0)
             put("longitude", loc?.longitude ?: 0.0)
-            put("adbdListening", adbdPort > 0)
-            put("adbdPort", adbdPort)
+            put("adbdListening", adbInfo.listening)
+            put("adbdPort", adbInfo.port)
+            put("adbdMode", adbInfo.mode)
+            put("adbdTlsPort", adbInfo.tlsPort)
             put("accessibilityEnabled", AgentAccessibilityService.isRunning())
             put("vpnActive", security.vpnActive)
             put("adbEnabled", security.adbEnabled)
@@ -203,21 +213,39 @@ object DeviceInfoCollector {
     }
 
     /**
-     * Scans local TCP listening sockets for `adbd`:
-     * 1. Fast probe of default `127.0.0.1:5555` (`adb tcpip 5555`).
-     * 2. Fallback scan of `/proc/net/tcp` & `/proc/net/tcp6` for Android 11+ dynamic wireless debugging ports.
+     * Detects local `adbd` listening state & mode:
+     * 1. Fast probe of default `127.0.0.1:5555` (`adbdMode = "tcpip"`).
+     * 2. Native [WirelessAdbDiscoverer] verified wireless debugging port (`adbdMode = "tls"`).
+     * 3. Legacy `/proc/net/tcp` fallback only if both above return 0.
      */
-    fun scanLocalAdbPort(): Int {
-        if (probeLocalPort(5555)) return 5555
+    fun detectLocalAdbInfo(context: Context? = null): LocalAdbInfo {
+        if (probeLocalPort(5555)) {
+            val aliveTls = WirelessAdbDiscoverer.getAliveConnectPort(null)
+            return LocalAdbInfo(port = 5555, mode = "tcpip", tlsPort = aliveTls)
+        }
+        val tlsPort = WirelessAdbDiscoverer.getAliveConnectPort(context)
+        if (tlsPort > 0) {
+            return LocalAdbInfo(port = tlsPort, mode = "tls", tlsPort = tlsPort)
+        }
         val candidates = scanProcNetTcpListeningPorts()
         for (port in candidates) {
-            if (port == 5555) return 5555
+            if (port == 5555 && probeLocalPort(5555)) {
+                return LocalAdbInfo(port = 5555, mode = "tcpip", tlsPort = 0)
+            }
             if (port in 30000..49999 && probeLocalPort(port)) {
-                return port
+                return LocalAdbInfo(port = port, mode = "tls", tlsPort = port)
             }
         }
-        return 0
+        return LocalAdbInfo(port = 0, mode = "none", tlsPort = 0)
     }
+
+    /**
+     * Scans local TCP listening sockets for `adbd`:
+     * 1. Fast probe of default `127.0.0.1:5555` (`adb tcpip 5555`).
+     * 2. Native [WirelessAdbDiscoverer] wireless TLS port.
+     * 3. Fallback scan of `/proc/net/tcp` & `/proc/net/tcp6` when both return 0.
+     */
+    fun scanLocalAdbPort(context: Context? = null): Int = detectLocalAdbInfo(context).port
 
     private fun probeLocalPort(port: Int): Boolean {
         return try {
@@ -438,19 +466,30 @@ object DeviceInfoCollector {
     fun getLocalIpv4(): String {
         return try {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return ""
+            var wlanSiteLocal = ""
+            var anySiteLocal = ""
+            var firstIpv4 = ""
             while (interfaces.hasMoreElements()) {
                 val iface = interfaces.nextElement()
                 if (!iface.isUp || iface.isLoopback) continue
+                val ifaceName = (iface.name ?: "").lowercase()
                 val addrs = iface.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
                     if (!addr.isLoopbackAddress && addr is Inet4Address) {
                         val host = addr.hostAddress
-                        if (!host.isNullOrBlank()) return host
+                        if (host.isNullOrBlank()) continue
+                        if (firstIpv4.isEmpty()) firstIpv4 = host
+                        if (addr.isSiteLocalAddress) {
+                            if (anySiteLocal.isEmpty()) anySiteLocal = host
+                            if (wlanSiteLocal.isEmpty() && (ifaceName.startsWith("wlan") || ifaceName.startsWith("eth"))) {
+                                wlanSiteLocal = host
+                            }
+                        }
                     }
                 }
             }
-            ""
+            wlanSiteLocal.ifEmpty { anySiteLocal.ifEmpty { firstIpv4 } }
         } catch (_: Exception) {
             ""
         }

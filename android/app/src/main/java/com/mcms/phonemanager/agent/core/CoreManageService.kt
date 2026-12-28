@@ -91,6 +91,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         val otaMessage: String,
         val otaUpdateSeq: Long,
         val otaHasCachedApk: Boolean = false,
+        val otaTargetVersionName: String = "",
+        val otaNeedsInstallPermission: Boolean = false,
         val profile: AgentConfig.DeviceProfile = AgentConfig.DeviceProfile(),
         val quota: TrafficStatsTracker.QuotaStatus = TrafficStatsTracker.QuotaStatus(),
         val keepAliveMode: String = ScreenKeepAliveCoordinator.MODE_SMART,
@@ -286,6 +288,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 otaMessage = otaTask?.message ?: "",
                 otaUpdateSeq = otaTask?.updateSeq ?: 0L,
                 otaHasCachedApk = svc?.let { if (it.isOtaManagerReady()) it.otaManager.hasVerifiedCachedApk() else false } ?: false,
+                otaTargetVersionName = otaTask?.versionName ?: "",
+                otaNeedsInstallPermission = otaTask?.needsInstallPermission ?: false,
                 profile = profile,
                 quota = quota,
                 keepAliveMode = AgentConfig.getKeepAliveMode(context),
@@ -458,6 +462,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         ScreenProjectionService.requestStopStreaming(this)
         ImeController.releaseAllRemoteImeSessions(this, "service_destroy")
         ClipboardBridge.stopRemoteClipboardWatch(this)
+        WirelessAdbDiscoverer.stopAll()
         RingFinder.stop()
         if (isKeepAliveCoordinatorReady()) {
             keepAliveCoordinator.stop()
@@ -542,12 +547,19 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         return otaManager.installCachedApkNow()
     }
 
+    /** Allows a paused `WAITING_WIFI` OTA task to download immediately over mobile data. */
+    fun allowMeteredOtaDownloadNow(): Boolean {
+        if (!isOtaManagerReady()) return false
+        return otaManager.allowMeteredForActiveTask()
+    }
+
     private fun handleUnbind() {
         heartbeatJob?.cancel()
         AgentAccessibilityService.getInstance()?.stopRemoteSession()
         ScreenProjectionService.requestStopStreaming(this)
         ImeController.releaseAllRemoteImeSessions(this, "unbind")
         ClipboardBridge.stopRemoteClipboardWatch(this)
+        WirelessAdbDiscoverer.stopAll()
         tunnelClient.stop()
         TrafficStatsTracker.clearServerQuotaState(this)
         if (isProxyEngineReady()) {
@@ -1199,14 +1211,76 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                     }
                     "open_wireless_adb", "enable_adb_guide", "wireless_adb" -> {
                         OemKeepAliveHelper.openWirelessDebuggingSettings(this@CoreManageService)
-                        val port = DeviceInfoCollector.scanLocalAdbPort()
-                        data = JSONObject().put("adbdPort", port).put("adbdListening", port > 0)
-                        message = if (port > 0) "adbd listening on $port" else "已打开开发者选项页面"
+                        val adbInfo = DeviceInfoCollector.detectLocalAdbInfo(this@CoreManageService)
+                        data = JSONObject()
+                            .put("adbdPort", adbInfo.port)
+                            .put("adbdListening", adbInfo.listening)
+                            .put("adbdMode", adbInfo.mode)
+                            .put("adbdTlsPort", adbInfo.tlsPort)
+                        message = if (adbInfo.listening) "adbd listening on ${adbInfo.port} (${adbInfo.mode})" else "已打开开发者选项页面"
                     }
                     "scan_adb" -> {
-                        val port = DeviceInfoCollector.scanLocalAdbPort()
-                        data = JSONObject().put("adbdPort", port).put("adbdListening", port > 0)
-                        message = if (port > 0) "adbd port=$port" else "adbd not listening"
+                        val adbInfo = DeviceInfoCollector.detectLocalAdbInfo(this@CoreManageService)
+                        data = JSONObject()
+                            .put("adbdPort", adbInfo.port)
+                            .put("adbdListening", adbInfo.listening)
+                            .put("adbdMode", adbInfo.mode)
+                            .put("adbdTlsPort", adbInfo.tlsPort)
+                        message = if (adbInfo.listening) "adbd port=${adbInfo.port} (${adbInfo.mode})" else "adbd not listening"
+                    }
+                    "start_wireless_adb_pair_watch" -> {
+                        val sessionId = payload.optString("sessionId", wrapper.optString("sessionId", "")).trim()
+                        val serviceName = payload.optString("serviceName", "").trim()
+                        val durationSec = payload.optInt("durationSec", 90).coerceIn(15, 180)
+                        val openSettings = payload.optBoolean("openSettings", false)
+                        if (openSettings) {
+                            OemKeepAliveHelper.openWirelessDebuggingSettings(this@CoreManageService)
+                        }
+                        val started = WirelessAdbDiscoverer.startPairingWatch(
+                            context = this@CoreManageService,
+                            sessionId = sessionId,
+                            expectedServiceName = serviceName,
+                            durationMs = durationSec * 1_000L
+                        ) { endpoint ->
+                            val eventPayload = JSONObject().apply {
+                                put("sessionId", endpoint.sessionId)
+                                put("serviceType", endpoint.serviceType)
+                                put("serviceName", endpoint.serviceName)
+                                put("host", endpoint.host)
+                                put("port", endpoint.port)
+                                put("pairingPort", endpoint.pairingPort)
+                                put("connectPort", endpoint.connectPort)
+                            }
+                            serviceScope.launch {
+                                tunnelClient.sendControlMessage(
+                                    type = "adb_wireless_discovered",
+                                    id = endpoint.sessionId,
+                                    payload = eventPayload
+                                )
+                            }
+                        }
+                        success = started
+                        val adbInfo = DeviceInfoCollector.detectLocalAdbInfo(null)
+                        data = JSONObject()
+                            .put("sessionId", sessionId)
+                            .put("watching", started)
+                            .put("durationSec", durationSec)
+                            .put("adbdPort", adbInfo.port)
+                            .put("adbdMode", adbInfo.mode)
+                            .put("adbdTlsPort", adbInfo.tlsPort)
+                        message = if (started) {
+                            "wireless adb pair watch started (${durationSec}s)"
+                        } else {
+                            "NsdManager 不可用，无法启动无线调试端口监听"
+                        }
+                    }
+                    "stop_wireless_adb_pair_watch" -> {
+                        val sessionId = payload.optString("sessionId", wrapper.optString("sessionId", "")).trim()
+                        WirelessAdbDiscoverer.stopPairingWatch(sessionId.ifBlank { null })
+                        data = JSONObject()
+                            .put("sessionId", sessionId)
+                            .put("stopped", true)
+                        message = "wireless adb pair watch stopped"
                     }
                     "refresh_ip", "probe_ip" -> {
                         val ip = probeCellularPublicIp()

@@ -38,9 +38,10 @@ type Hub struct {
 	OnCommandAck       func(sess *AgentSession, payload json.RawMessage)
 	OnLogs             func(sess *AgentSession, payload json.RawMessage)
 	OnAccMessage       func(sess *AgentSession, msg *ControlMessage)
-	OnSnapshot         func(sess *AgentSession, payload json.RawMessage)
-	OnProjectionStream func(sess *AgentSession, stream *smux.Stream)
-	OnRecordStatus     func(sess *AgentSession, payload json.RawMessage)
+	OnSnapshot              func(sess *AgentSession, payload json.RawMessage)
+	OnProjectionStream      func(sess *AgentSession, stream *smux.Stream)
+	OnRecordStatus          func(sess *AgentSession, payload json.RawMessage)
+	OnWirelessAdbDiscovered func(sess *AgentSession, payload json.RawMessage)
 }
 
 func NewHub() *Hub {

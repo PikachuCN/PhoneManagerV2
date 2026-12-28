@@ -22,6 +22,7 @@ import android.os.PowerManager
 import com.mcms.phonemanager.agent.R
 import com.mcms.phonemanager.agent.accessibility.AgentAccessibilityService
 import com.mcms.phonemanager.agent.enterprise.EnterprisePolicyManager
+import com.mcms.phonemanager.agent.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -72,6 +73,7 @@ class OtaUpgradeManager(
         const val STATE_FAILED = "FAILED"
 
         const val ACTION_INSTALL_RESULT = "com.mcms.phonemanager.agent.OTA_INSTALL_RESULT"
+        const val ACTION_OTA_INSTALL_FROM_NOTIFICATION = "com.mcms.phonemanager.agent.ACTION_OTA_INSTALL_FROM_NOTIFICATION"
         private const val EXTRA_SESSION_ID = "session_id"
         private const val EXTRA_TASK_ID = "task_id"
         private const val EXTRA_APK_PATH = "apk_path"
@@ -85,9 +87,76 @@ class OtaUpgradeManager(
         const val SIGNATURE_CONFLICT_MESSAGE =
             "签名冲突 (INSTALL_FAILED_UPDATE_INCOMPATIBLE)：新包签名与手机已装旧版不一致，请在管理后台执行企业统一重签名（或先卸载旧版再安装）"
 
+        const val MISSING_INSTALL_PERMISSION_MESSAGE =
+            "新版本已下载就绪，请先开启「允许安装未知应用」权限后立即完成安装"
+
         private const val SESSION_TIMEOUT_MS = 60_000L
         private const val SCREEN_WAKE_LOCK_TIMEOUT_MS = 30_000L
         private const val OTA_ACCESSIBILITY_ARM_MS = 45_000L
+
+        /**
+         * Dual-track install router:
+         * - Device Owner (`isDeviceOwner == true`): silent `PackageInstaller.Session`.
+         * - Standard non-DO without unknown-sources permission: keep in `STATE_DOWNLOADED`
+         *   (`needsInstallPermission = true`) without tripping `STATE_FAILED`.
+         * - Standard non-DO with permission granted: directly launch standard `ACTION_VIEW`
+         *   system installer (eliminates 60s HyperOS 3.0 `PackageInstaller.Session` hang).
+         */
+        fun decideInstallTrack(
+            isDeviceOwner: Boolean,
+            canRequestPackageInstalls: Boolean
+        ): InstallTrack {
+            if (isDeviceOwner) return InstallTrack.DEVICE_OWNER_SILENT_SESSION
+            if (!canRequestPackageInstalls) return InstallTrack.REQUIRE_INSTALL_PERMISSION
+            return InstallTrack.DIRECT_VIEW_INSTALLER
+        }
+
+        /**
+         * Pure transition for non-DO missing unknown-sources permission:
+         * keeps task in [STATE_DOWNLOADED] with cached [apkPath] preserved so server's
+         * 3-strike circuit breaker NEVER trips.
+         */
+        fun applyMissingInstallPermissionState(
+            task: OtaTaskState,
+            apkPath: String,
+            seq: Long = updateSeqGen.incrementAndGet()
+        ): OtaTaskState = task.copy(
+            state = STATE_DOWNLOADED,
+            progress = 80,
+            message = MISSING_INSTALL_PERMISSION_MESSAGE,
+            localFilePath = apkPath,
+            awaitingScreenReady = false,
+            needsInstallPermission = true,
+            updateSeq = seq
+        )
+
+        /**
+         * Pure transition when user taps "使用流量立即下载" on a paused `WAITING_WIFI` task.
+         * Returns null if [task] is not in [STATE_WAITING_WIFI].
+         */
+        fun applyAllowMeteredTransition(
+            task: OtaTaskState,
+            seq: Long = updateSeqGen.incrementAndGet()
+        ): OtaTaskState? {
+            if (task.state != STATE_WAITING_WIFI) return null
+            return task.copy(
+                allowMetered = true,
+                manualTriggered = true,
+                updateSeq = seq
+            )
+        }
+
+        /** Builds an explicit [MainActivity] trampoline Intent for OTA notification taps. */
+        fun buildNotificationTrampolineIntent(context: Context): Intent {
+            return Intent(context, MainActivity::class.java).apply {
+                action = ACTION_OTA_INSTALL_FROM_NOTIFICATION
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP
+                )
+            }
+        }
 
         /**
          * Determines whether an OTA install should proceed immediately, briefly wake an unlocked
@@ -284,12 +353,18 @@ class OtaUpgradeManager(
             }
         }
 
-        /** Posts a high-priority clickable notification whose tap directly launches [confirmIntent], bypassing Android 15 BAL. */
+        /**
+         * Posts a high-priority clickable notification whose tap ALWAYS targets explicit
+         * [MainActivity] (`ACTION_OTA_INSTALL_FROM_NOTIFICATION`), ensuring Android 14/15/16
+         * (HyperOS 3.0) brings the app to foreground cleanly to check unknown-sources permission
+         * and invoke the system installer without BAL silent drops.
+         */
         fun postInstallConfirmNotification(
             context: Context,
-            confirmIntent: Intent,
+            confirmIntent: Intent? = null,
             versionName: String = "",
-            packageName: String = ""
+            packageName: String = "",
+            needsPermission: Boolean = false
         ) {
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -304,9 +379,7 @@ class OtaUpgradeManager(
                 }
                 nm.createNotificationChannel(channel)
 
-                val launchIntent = Intent(confirmIntent).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                val launchIntent = buildNotificationTrampolineIntent(context)
                 val pi = PendingIntent.getActivity(
                     context,
                     OTA_CONFIRM_NOTIF_ID,
@@ -317,11 +390,15 @@ class OtaUpgradeManager(
                     val v = if (versionName.startsWith("v", ignoreCase = true)) versionName else "v$versionName"
                     " ($v)"
                 } else ""
-                val title = "新版本已下载就绪$verSuffix"
-                val body = if (packageName.isNotBlank() && packageName != context.packageName) {
-                    "点击立即确认安装 $packageName"
+                val title = if (needsPermission) {
+                    "新版本待授权安装$verSuffix"
                 } else {
-                    "点击立即确认完成 PhoneManager 更新"
+                    "新版本已下载就绪$verSuffix"
+                }
+                val body = when {
+                    needsPermission -> "请先开启「允许安装未知应用」权限后立即完成更新"
+                    packageName.isNotBlank() && packageName != context.packageName -> "点击立即确认安装 $packageName"
+                    else -> "点击立即确认完成 PhoneManager 更新"
                 }
                 val notif = Notification.Builder(context, OTA_CONFIRM_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_shield_status)
@@ -391,6 +468,12 @@ class OtaUpgradeManager(
         }
     }
 
+    enum class InstallTrack {
+        DEVICE_OWNER_SILENT_SESSION,
+        REQUIRE_INSTALL_PERMISSION,
+        DIRECT_VIEW_INSTALLER
+    }
+
     enum class ScreenInstallAction {
         INSTALL_NOW,
         WAKE_AND_INSTALL,
@@ -416,6 +499,7 @@ class OtaUpgradeManager(
         val manualTriggered: Boolean = false,
         val awaitingScreenReady: Boolean = false,
         val fallbackAttempted: Boolean = false,
+        val needsInstallPermission: Boolean = false,
         val updateSeq: Long = 0L
     )
 
@@ -579,6 +663,20 @@ class OtaUpgradeManager(
         }
     }
 
+    /** Allows the currently paused `WAITING_WIFI` OTA task to download immediately over metered mobile data. */
+    fun allowMeteredForActiveTask(): Boolean {
+        val task = activeTask.get() ?: return false
+        val updated = applyAllowMeteredTransition(task) ?: return false
+        if (!activeTask.compareAndSet(task, updated)) {
+            return false
+        }
+        notifyUiChanged()
+        scope.launch {
+            proceedTask(updated)
+        }
+        return true
+    }
+
     /** Called when admin clicks "Approve Install" (`ota_approve`) for a `DOWNLOADED` task. */
     fun approveInstall(taskId: Long = 0L) {
         val task = activeTask.get() ?: return
@@ -619,21 +717,19 @@ class OtaUpgradeManager(
 
     /**
      * Immediately triggers installation of the verified local cached APK without re-downloading.
-     * If a previous `PackageInstaller.Session` failed or fell back on this task (non-DO),
-     * launches the standard `ACTION_VIEW` system installer directly.
+     * Routes cleanly through the dual-track [installApk] strategy (DO silent session vs.
+     * non-DO pre-permission check + direct `ACTION_VIEW` system installer).
      */
     fun installCachedApkNow(): Boolean {
         val task = activeTask.get() ?: return false
         if (!hasVerifiedCachedApk()) return false
         val apkFile = File(task.localFilePath)
-        val isDo = EnterprisePolicyManager.isDeviceOwner(context)
-        val useDirectViewFallback = !isDo && (task.fallbackAttempted || task.state == STATE_FAILED)
 
         val updatedTask = task.copy(
             approved = true,
             manualTriggered = true,
             awaitingScreenReady = false,
-            fallbackAttempted = task.fallbackAttempted || useDirectViewFallback,
+            needsInstallPermission = false,
             updateSeq = updateSeqGen.incrementAndGet()
         )
         activeTask.set(updatedTask)
@@ -657,26 +753,7 @@ class OtaUpgradeManager(
                 return@launch
             }
 
-            if (useDirectViewFallback) {
-                AgentAccessibilityService.getInstance()?.armOtaAutoConfirm(
-                    updatedTask.packageName,
-                    OTA_ACCESSIBILITY_ARM_MS
-                )
-                val installing = updateAndReport(
-                    updatedTask,
-                    STATE_INSTALLING,
-                    "正在直接调起标准系统安装器（免重下）...",
-                    progress = 90
-                )
-                tryFallbackInstaller(
-                    installing = installing,
-                    apkFile = apkFile,
-                    fgMessage = "已调起标准系统安装器（免重下），请确认安装",
-                    bgMessage = "已切换标准系统安装器，请点击系统通知完成安装"
-                )
-            } else {
-                installApk(updatedTask, apkFile, autoAssist = true)
-            }
+            installApk(updatedTask, apkFile, autoAssist = true)
         }
         return true
     }
@@ -926,11 +1003,18 @@ class OtaUpgradeManager(
 
         when (screenAction) {
             ScreenInstallAction.DEFER_UNTIL_UNLOCKED -> {
+                val missingPerm = !isDo && !canRequestPackageInstallsSafe()
                 val deferred = task.copy(
                     state = STATE_DOWNLOADED,
                     progress = 80,
+                    localFilePath = apkFile.absolutePath,
                     awaitingScreenReady = true,
-                    message = "新版本已下载校验就绪（设备锁屏暂缓安装，解锁亮屏后自动续装，或点击通知立即安装）",
+                    needsInstallPermission = missingPerm,
+                    message = if (missingPerm) {
+                        MISSING_INSTALL_PERMISSION_MESSAGE
+                    } else {
+                        "新版本已下载校验就绪（设备锁屏暂缓安装，解锁亮屏后自动续装，或点击通知立即安装）"
+                    },
                     updateSeq = updateSeqGen.incrementAndGet()
                 )
                 activeTask.set(deferred)
@@ -938,7 +1022,8 @@ class OtaUpgradeManager(
                     context = context,
                     confirmIntent = buildFallbackViewIntent(apkFile),
                     versionName = deferred.versionName,
-                    packageName = deferred.packageName
+                    packageName = deferred.packageName,
+                    needsPermission = missingPerm
                 )
                 report(deferred.taskId, STATE_DOWNLOADED, deferred.message)
                 notifyUiChanged()
@@ -1209,37 +1294,83 @@ class OtaUpgradeManager(
 
     private suspend fun installApk(task: OtaTaskState, apkFile: File, autoAssist: Boolean) = withContext(Dispatchers.IO) {
         val isDo = EnterprisePolicyManager.isDeviceOwner(context)
-        val tierLabel = when {
-            isDo -> "企业静默安装"
-            autoAssist && AgentAccessibilityService.isRunning() -> "无障碍辅助安装"
-            else -> "系统确认安装"
-        }
-        val installing = updateAndReport(task, STATE_INSTALLING, "正在校验并调起安装 ($tierLabel)...", progress = 90)
+        val canInstall = if (isDo) true else canRequestPackageInstallsSafe()
 
-        // Tier 2: arm strictly gated Accessibility auto-confirm only for non-DO devices
-        if (!isDo && autoAssist) {
-            AgentAccessibilityService.getInstance()?.armOtaAutoConfirm(task.packageName, OTA_ACCESSIBILITY_ARM_MS)
-        }
-
-        try {
-            commitPackageInstallerSession(installing, apkFile, silent = isDo)
-        } catch (e: SecurityException) {
-            releaseScreenWakeLock()
-            AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
-            if (!isDo && !canRequestPackageInstallsSafe()) {
-                updateAndReport(
-                    installing,
-                    STATE_FAILED,
-                    "缺少「允许安装未知应用」权限，请打开客户端开启「安装未知应用 → 始终允许」后免重下立即安装",
-                    progress = 0
+        when (decideInstallTrack(isDeviceOwner = isDo, canRequestPackageInstalls = canInstall)) {
+            InstallTrack.DEVICE_OWNER_SILENT_SESSION -> {
+                val installing = updateAndReport(
+                    task = task.copy(localFilePath = apkFile.absolutePath, needsInstallPermission = false),
+                    newState = STATE_INSTALLING,
+                    msg = "正在校验并调起安装 (企业静默安装)...",
+                    progress = 90,
+                    needsInstallPermission = false
                 )
-            } else {
-                RingLogBuffer.w("OTA", "PackageInstaller SecurityException, trying fallback installer: ${e.message}")
-                tryFallbackInstaller(installing, apkFile)
+                try {
+                    commitPackageInstallerSession(installing, apkFile, silent = true)
+                } catch (e: Exception) {
+                    RingLogBuffer.w("OTA", "DO PackageInstaller session failed, falling back to content URI: ${e.message}")
+                    tryFallbackInstaller(installing, apkFile)
+                }
             }
-        } catch (e: Exception) {
-            RingLogBuffer.w("OTA", "PackageInstaller session failed, falling back to content URI: ${e.message}")
-            tryFallbackInstaller(installing, apkFile)
+
+            InstallTrack.REQUIRE_INSTALL_PERMISSION -> {
+                // Keep task in STATE_DOWNLOADED with verified localFilePath intact so server's
+                // 3-strike circuit breaker NEVER trips on missing unknown-sources permission.
+                releaseScreenWakeLock()
+                AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
+                val waitingPerm = applyMissingInstallPermissionState(task, apkFile.absolutePath)
+                activeTask.set(waitingPerm)
+                postInstallConfirmNotification(
+                    context = context,
+                    versionName = waitingPerm.versionName,
+                    packageName = waitingPerm.packageName,
+                    needsPermission = true
+                )
+                report(waitingPerm.taskId, STATE_DOWNLOADED, MISSING_INSTALL_PERMISSION_MESSAGE)
+                notifyUiChanged()
+                RingLogBuffer.w(
+                    "OTA",
+                    "Non-DO task #${waitingPerm.taskId} lacks REQUEST_INSTALL_PACKAGES; kept in STATE_DOWNLOADED awaiting user grant"
+                )
+            }
+
+            InstallTrack.DIRECT_VIEW_INSTALLER -> {
+                val tierLabel = if (autoAssist && AgentAccessibilityService.isRunning()) {
+                    "无障碍辅助标准安装"
+                } else {
+                    "标准系统安装器"
+                }
+                if (autoAssist) {
+                    AgentAccessibilityService.getInstance()?.armOtaAutoConfirm(
+                        task.packageName,
+                        OTA_ACCESSIBILITY_ARM_MS
+                    )
+                }
+                val installing = updateAndReport(
+                    task = task.copy(
+                        localFilePath = apkFile.absolutePath,
+                        fallbackAttempted = true,
+                        awaitingScreenReady = false,
+                        needsInstallPermission = false
+                    ),
+                    newState = STATE_INSTALLING,
+                    msg = "正在调起$tierLabel...",
+                    progress = 90,
+                    needsInstallPermission = false
+                )
+                try {
+                    launchFallbackInstaller(
+                        task = installing,
+                        apkFile = apkFile,
+                        fgMessage = "已调起系统安装器，请确认安装",
+                        bgMessage = "新版本已下载就绪，请点击系统通知完成安装"
+                    )
+                } catch (e: Exception) {
+                    releaseScreenWakeLock()
+                    AgentAccessibilityService.getInstance()?.disarmOtaAutoConfirm()
+                    updateAndReport(installing, STATE_FAILED, "拉起系统安装器失败：${e.message}", progress = 0)
+                }
+            }
         }
     }
 
@@ -1491,7 +1622,8 @@ class OtaUpgradeManager(
         task: OtaTaskState,
         newState: String,
         msg: String,
-        progress: Int = task.progress
+        progress: Int = task.progress,
+        needsInstallPermission: Boolean? = null
     ): OtaTaskState {
         val current = activeTask.get()
         val base = if (current != null && current.taskId == task.taskId && current.releaseId == task.releaseId) {
@@ -1499,10 +1631,16 @@ class OtaUpgradeManager(
         } else {
             task
         }
+        val resolvedNeedsPerm = needsInstallPermission
+            ?: if (newState == STATE_INSTALLED) false else task.needsInstallPermission
         val updated = base.copy(
             state = newState,
             progress = progress,
             message = msg,
+            localFilePath = task.localFilePath.ifBlank { base.localFilePath },
+            fallbackAttempted = base.fallbackAttempted || task.fallbackAttempted,
+            awaitingScreenReady = if (newState == STATE_INSTALLING || newState == STATE_INSTALLED) false else task.awaitingScreenReady,
+            needsInstallPermission = resolvedNeedsPerm,
             updateSeq = updateSeqGen.incrementAndGet()
         )
         activeTask.set(updated)
