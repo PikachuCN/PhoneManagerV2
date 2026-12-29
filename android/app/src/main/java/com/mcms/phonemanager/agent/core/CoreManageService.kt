@@ -98,6 +98,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         val keepAliveMode: String = ScreenKeepAliveCoordinator.MODE_SMART,
         val tunnelTransport: String = TunnelClient.TRANSPORT_DEFAULT,
         val opsPasswordRequired: Boolean = false,
+        val lockedPolicy: LockedScreenPolicy = LockedScreenPolicy(),
         val showPublicIp: Boolean = true,
         val showProxyPort: Boolean = true,
         val showHardwareIds: Boolean = true,
@@ -295,6 +296,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 keepAliveMode = AgentConfig.getKeepAliveMode(context),
                 tunnelTransport = tunnelTransport,
                 opsPasswordRequired = OpsPasswordGuard.isPasswordRequired(context),
+                lockedPolicy = AgentConfig.getLockedScreenPolicy(context),
                 showPublicIp = AgentConfig.isShowPublicIp(context),
                 showProxyPort = AgentConfig.isShowProxyPort(context),
                 showHardwareIds = AgentConfig.isShowHardwareIds(context),
@@ -339,6 +341,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     @Volatile private var lastIpProbeSuccessMs: Long = 0L
     @Volatile private var lastProbedCellularHandle: Long = 0L
     @Volatile private var lastAppliedChannelName: String = ""
+    @Volatile private var lastRenderedNotif: NotificationTemplateRenderer.RenderedNotification? = null
     @Volatile private var lastLanFailbackProbeMs: Long = 0L
 
     private lateinit var cellularBinder: CellularNetworkBinder
@@ -800,7 +803,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
                 RingLogBuffer.i("Enroll", "Enrolled successfully via $serverUrl (deviceId=${data.optLong("deviceId", 0L)})")
                 lastStatusDetail = "注册成功，正在建立隧道..."
-                refreshForegroundNotification()
+                refreshForegroundNotification(force = true)
                 tunnelClient.start(serverUrl, AgentConfig.getDeviceUuid(this), secret)
                 SingleEnrollOutcome(true, "绑定成功")
             }
@@ -974,6 +977,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
     override fun onControlMessage(type: String, id: String, payload: JSONObject) {
         when (type) {
             "heartbeat_ack" -> handleHeartbeatAck(payload)
+            "sync_bundle" -> handleSyncBundle(payload)
             "command" -> handleRemoteCommand(id, payload)
             "acc_session_start" -> handleAccSessionStart(payload)
             "acc_session_stop" -> handleAccSessionStop()
@@ -1026,7 +1030,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
 
     private fun sendHeartbeatNow(
         preciseLoc: LocationCollector.LocationData? = null,
-        lightMode: Boolean = false
+        lightMode: Boolean = false,
+        forceEmptyConfigHash: Boolean = false
     ) {
         if (!tunnelClient.isConnected()) return
         val onCellular = !DeviceInfoCollector.isWifiConnected(this) || tunnelClient.isUsingCellularFailover()
@@ -1038,7 +1043,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             activeStreams = tunnelClient.activeStreamCount(),
             preciseLocation = preciseLoc,
             lightMode = lightMode,
-            onCellularTransport = onCellular
+            onCellularTransport = onCellular,
+            forceEmptyConfigHash = forceEmptyConfigHash
         )
         syncQuotaCircuitState()
         tunnelClient.sendControlMessage("heartbeat", id = hb.optLong("heartbeatSeq").toString(), payload = hb)
@@ -1074,16 +1080,18 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         }
     }
 
-    private fun handleHeartbeatAck(payload: JSONObject) {
-        val intervalMs = payload.optLong("heartbeatIntervalMs", 0L)
-        if (intervalMs > 0L) {
-            serverOverrideIntervalMs = PowerPolicy.clampServerOverride(intervalMs)
-        }
-
+    private fun applySyncBundleCommon(
+        payload: JSONObject,
+        source: String,
+        forceNotifRefresh: Boolean
+    ): AgentConfig.SyncBundleResult {
         val prevActiveUrl = AgentConfig.getServerUrl(this)
         val syncRes = AgentConfig.applyServerSyncBundle(this, payload)
         if (syncRes.remoteConfigChanged) {
-            RingLogBuffer.i("Config", "Synced remote config (hash=${AgentConfig.getRemoteConfigHash(this).take(10)})")
+            RingLogBuffer.i(
+                "Config",
+                "Synced remote config via $source (hash=${AgentConfig.getRemoteConfigHash(this).take(10)})"
+            )
         }
         if (syncRes.remoteConfigChanged || syncRes.profileChanged) {
             if (isKeepAliveCoordinatorReady()) {
@@ -1092,9 +1100,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         }
         syncQuotaCircuitState()
 
-        if (syncRes.profileChanged || syncRes.remoteConfigChanged || syncRes.quotaSynced) {
-            refreshForegroundNotification()
-        }
+        val forceRefresh = forceNotifRefresh || syncRes.remoteConfigChanged || syncRes.profileChanged
+        refreshForegroundNotification(force = forceRefresh)
 
         if (syncRes.activeServerChanged || syncRes.serverUrlsChanged) {
             val updatedUrls = AgentConfig.getServerUrls(this)
@@ -1116,6 +1123,23 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                 }
             }
         }
+        return syncRes
+    }
+
+    private fun handleSyncBundle(payload: JSONObject) {
+        val reason = payload.optString("reason", "").trim().ifBlank { "push" }
+        RingLogBuffer.i("Config", "Received server sync_bundle (reason=$reason)")
+        applySyncBundleCommon(payload, source = "sync_bundle:$reason", forceNotifRefresh = true)
+        publishUiSnapshot()
+    }
+
+    private fun handleHeartbeatAck(payload: JSONObject) {
+        val intervalMs = payload.optLong("heartbeatIntervalMs", 0L)
+        if (intervalMs > 0L) {
+            serverOverrideIntervalMs = PowerPolicy.clampServerOverride(intervalMs)
+        }
+
+        applySyncBundleCommon(payload, source = "heartbeat_ack", forceNotifRefresh = false)
 
         // Enterprise policy push (Device Owner only)
         val ep = payload.optJSONObject("enterprisePolicy")
@@ -1358,8 +1382,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
                         }
                     }
                     "refresh_config" -> {
-                        AgentConfig.saveRemoteConfig(this@CoreManageService, "", JSONObject())
-                        sendHeartbeatNow()
+                        sendHeartbeatNow(forceEmptyConfigHash = true)
                         message = "config refresh requested"
                     }
                     "reconnect" -> {
@@ -1898,6 +1921,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             else -> "v$rawVer"
         }
         val todayTrafficBytes = maxOf(quota.todayAgentBytes, quota.dailyUsedBytes)
+        val resolvedPhone = profile.phoneNumber.ifBlank { DeviceInfoCollector.getPhoneNumber(this) }
         val data = NotificationTemplateRenderer.ContextData(
             deviceName = profile.deviceName.ifBlank {
                 AgentConfig.getDeviceName(this).ifBlank { DeviceInfoCollector.getModelDisplay() }
@@ -1911,7 +1935,9 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             version = versionLabel,
             ownerName = profile.ownerName,
             wechatAccount = profile.wechatAccount,
-            todayTraffic = TrafficStatsTracker.formatBytes(todayTrafficBytes)
+            todayTraffic = TrafficStatsTracker.formatBytes(todayTrafficBytes),
+            phoneNumber = resolvedPhone,
+            remark = profile.remark
         )
         val titleTpl = AgentConfig.getRemoteString(
             this,
@@ -1922,6 +1948,11 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             this,
             NotificationTemplateRenderer.KEY_BODY_TEMPLATE,
             NotificationTemplateRenderer.DEFAULT_BODY_TEMPLATE
+        )
+        val subTextTpl = AgentConfig.getRemoteString(
+            this,
+            NotificationTemplateRenderer.KEY_SUB_TEXT_TEMPLATE,
+            ""
         )
         val channelName = AgentConfig.getRemoteString(
             this,
@@ -1934,7 +1965,8 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             channelName = channelName,
             data = data,
             enrolled = enrolled,
-            overrideStatus = overrideStatus
+            overrideStatus = overrideStatus,
+            subTextTemplate = subTextTpl
         )
     }
 
@@ -1959,7 +1991,7 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         val rendered = renderForegroundNotificationContent(overrideStatus)
         ensureNotificationChannel(nm, rendered.channelName)
 
-        val notif = buildNotification(rendered.title, rendered.body)
+        val notif = buildNotification(rendered.title, rendered.body, rendered.subText)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIF_ID,
@@ -1969,19 +2001,49 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
         } else {
             startForeground(NOTIF_ID, notif)
         }
+        lastRenderedNotif = rendered
     }
 
-    private fun refreshForegroundNotification(overrideStatus: String? = null) {
+    private fun postForegroundNotification(nm: NotificationManager, notif: Notification): Boolean {
         try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val rendered = renderForegroundNotificationContent(overrideStatus)
-            ensureNotificationChannel(nm, rendered.channelName)
-            nm.notify(NOTIF_ID, buildNotification(rendered.title, rendered.body))
-        } catch (_: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIF_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            return true
+        } catch (e: Throwable) {
+            RingLogBuffer.w("Notif", "startForeground refresh fallback: ${e.message}")
+        }
+        return try {
+            nm.notify(NOTIF_ID, notif)
+            true
+        } catch (e: Throwable) {
+            RingLogBuffer.w("Notif", "notify refresh failed: ${e.message}")
+            false
         }
     }
 
-    private fun buildNotification(title: String, body: String): Notification {
+    private fun refreshForegroundNotification(overrideStatus: String? = null, force: Boolean = false) {
+        try {
+            val rendered = renderForegroundNotificationContent(overrideStatus)
+            if (!force && rendered == lastRenderedNotif) return
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            ensureNotificationChannel(nm, rendered.channelName)
+            val notif = buildNotification(rendered.title, rendered.body, rendered.subText)
+            if (postForegroundNotification(nm, notif)) {
+                lastRenderedNotif = rendered
+            }
+        } catch (e: Throwable) {
+            RingLogBuffer.w("Notif", "refreshForegroundNotification error: ${e.message}")
+        }
+    }
+
+    private fun buildNotification(title: String, body: String, subText: String = ""): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -1994,21 +2056,34 @@ class CoreManageService : Service(), TunnelClient.TunnelListener {
             Intent(ACTION_NOTIF_DISMISSED).setPackage(packageName),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_shield_status)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(
+                Notification.BigTextStyle()
+                    .setBigContentTitle(title)
+                    .bigText(body)
+            )
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setContentIntent(contentPi)
             .setDeleteIntent(dismissPi)
-            .build()
+        if (subText.isNotBlank()) {
+            builder.setSubText(subText)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        return builder.build()
     }
 
     private fun registerNotifDismissReceiver() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == ACTION_NOTIF_DISMISSED) {
-                    refreshForegroundNotification()
+                    refreshForegroundNotification(force = true)
                 }
             }
         }

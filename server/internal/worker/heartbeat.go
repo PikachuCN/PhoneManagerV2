@@ -182,13 +182,36 @@ type HeartbeatPayload struct {
 	AgentCellularBytesDelta int64   `json:"agentCellularBytesDelta"`
 	ApkDownloadBytesDelta   int64   `json:"apkDownloadBytesDelta"`
 	LogUploadBytesDelta     int64   `json:"logUploadBytesDelta"`
-	RemoteConfigHash      string  `json:"remoteConfigHash"`
-	PendingApk            *struct {
+	RemoteConfigHash        string  `json:"remoteConfigHash"`
+	SupportsSyncBundle      bool    `json:"supportsSyncBundle,omitempty"`
+	PendingApk              *struct {
 		TaskID   uint   `json:"taskId"`
 		Phase    string `json:"phase"`
 		Progress int    `json:"progress"`
 		Error    string `json:"error"`
 	} `json:"pendingApk"`
+}
+
+// SyncBundleRemoteConfig carries the full merged remote config snapshot inside a "sync_bundle" push.
+// Unlike HeartbeatAckPayload's diff RemoteConfigSnapshot, Values has no omitempty so even an empty
+// config map is emitted explicitly as "values": {}.
+type SyncBundleRemoteConfig struct {
+	Hash   string            `json:"hash"`
+	Values map[string]string `json:"values"`
+}
+
+// SyncBundlePayload is pushed directly over 0x03 CONTROL_RPC ("sync_bundle") to capable online
+// Agents for zero-RTT hot synchronization of remote config, device profile, and traffic quota.
+// DeviceName, AssetCode, and GroupName intentionally omit `omitempty` so clearing them emits explicit "".
+type SyncBundlePayload struct {
+	Reason        string                  `json:"reason,omitempty"`
+	ServerTime    int64                   `json:"serverTime"`
+	DeviceName    string                  `json:"deviceName"`
+	AssetCode     string                  `json:"assetCode"`
+	GroupName     string                  `json:"groupName"`
+	DeviceProfile *DeviceProfilePayload   `json:"deviceProfile,omitempty"`
+	TrafficQuota  *TrafficQuotaSnapshot   `json:"trafficQuota,omitempty"`
+	RemoteConfig  *SyncBundleRemoteConfig `json:"remoteConfig,omitempty"`
 }
 
 // HeartbeatAckPayload is sent back to the Agent inside "heartbeat_ack".
@@ -269,11 +292,72 @@ func (p *HeartbeatProcessor) SetWirelessAdbReporter(fn func(deviceID uint, adbdP
 	p.onWirelessAdbReport = fn
 }
 
+// BuildSyncBundle constructs a full SyncBundlePayload matching HeartbeatAckPayload's sync fields
+// (deviceName, assetCode, groupName, deviceProfile, trafficQuota, and full merged remoteConfig).
+func (p *HeartbeatProcessor) BuildSyncBundle(dev *model.Device, reason string) *SyncBundlePayload {
+	if dev == nil {
+		return nil
+	}
+	cur := *dev
+	if p.db != nil && cur.ID > 0 {
+		var fresh model.Device
+		if err := p.db.First(&fresh, cur.ID).Error; err == nil {
+			cur = fresh
+		}
+	}
+
+	groupName := ""
+	if cur.GroupID > 0 && p.db != nil {
+		var grp model.DeviceGroup
+		if err := p.db.First(&grp, cur.GroupID).Error; err == nil {
+			groupName = grp.Name
+		}
+	}
+	assetCode := strings.TrimSpace(cur.AssetCode)
+	if assetCode == "" {
+		assetCode = strings.TrimSpace(cur.McmsAssetCode)
+	}
+
+	profile := BuildDeviceProfile(p.db, &cur, groupName)
+	var quotaPtr *TrafficQuotaSnapshot
+	if p.quotaGuard != nil {
+		q := p.quotaGuard.EvaluateDevice(&cur)
+		quotaPtr = &q
+	}
+
+	var rcPtr *SyncBundleRemoteConfig
+	if p.cfgCache != nil {
+		snap := p.cfgCache.Snapshot(cur.GroupID)
+		vals := snap.Values
+		if vals == nil {
+			vals = map[string]string{}
+		}
+		rcPtr = &SyncBundleRemoteConfig{
+			Hash:   snap.Hash,
+			Values: vals,
+		}
+	}
+
+	return &SyncBundlePayload{
+		Reason:        strings.TrimSpace(reason),
+		ServerTime:    time.Now().UTC().UnixMilli(),
+		DeviceName:    cur.Name,
+		AssetCode:     assetCode,
+		GroupName:     groupName,
+		DeviceProfile: profile,
+		TrafficQuota:  quotaPtr,
+		RemoteConfig:  rcPtr,
+	}
+}
+
 // ProcessHeartbeat processes a Control RPC or HTTP heartbeat from a device and returns heartbeat_ack.
 func (p *HeartbeatProcessor) ProcessHeartbeat(sess *tunnel.AgentSession, raw json.RawMessage) (*HeartbeatAckPayload, error) {
 	var hb HeartbeatPayload
 	if err := json.Unmarshal(raw, &hb); err != nil {
 		return nil, fmt.Errorf("decode heartbeat: %w", err)
+	}
+	if hb.SupportsSyncBundle && sess != nil {
+		sess.SetSupportsSyncBundle(true)
 	}
 
 	var dev model.Device

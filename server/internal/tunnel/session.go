@@ -44,9 +44,10 @@ type AgentSession struct {
 	ackMu      sync.Mutex
 	pendingAck map[string]chan json.RawMessage
 
-	activeStreams atomic.Int64
-	closed        atomic.Bool
-	closeOnce     sync.Once
+	activeStreams      atomic.Int64
+	supportsSyncBundle atomic.Bool
+	closed             atomic.Bool
+	closeOnce          sync.Once
 }
 
 func newAgentSession(sessionID uint64, deviceID uint, deviceUUID, remoteAddr string, sess *smux.Session, hub *Hub) *AgentSession {
@@ -60,6 +61,22 @@ func newAgentSession(sessionID uint64, deviceID uint, deviceUUID, remoteAddr str
 		hub:         hub,
 		pendingAck:  make(map[string]chan json.RawMessage),
 	}
+}
+
+// SetSupportsSyncBundle records whether this Agent session declared support for zero-RTT "sync_bundle" hot pushes.
+func (s *AgentSession) SetSupportsSyncBundle(v bool) {
+	if s == nil {
+		return
+	}
+	s.supportsSyncBundle.Store(v)
+}
+
+// SupportsSyncBundle reports whether this Agent session declared "sync_bundle" hot-push capability.
+func (s *AgentSession) SupportsSyncBundle() bool {
+	if s == nil {
+		return false
+	}
+	return s.supportsSyncBundle.Load()
 }
 
 // ActiveStreams returns the current number of active Smux streams.
@@ -229,6 +246,8 @@ func (s *AgentSession) SendControl(msg *ControlMessage) error {
 	if msg.Ts == 0 {
 		msg.Ts = time.Now().UnixMilli()
 	}
+	_ = s.ctrlStream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	defer func() { _ = s.ctrlStream.SetWriteDeadline(time.Time{}) }()
 	return WriteControlFrame(s.ctrlStream, msg)
 }
 

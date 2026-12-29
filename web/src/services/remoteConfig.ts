@@ -39,6 +39,19 @@ export function deleteRemoteConfig(id: number) {
   return apiDelete(`/api/v1/remote-configs/${id}`);
 }
 
+export function batchSaveRemoteConfigs(payload: {
+  groupId: number;
+  items: Array<{
+    cfgKey: string;
+    value: string;
+    valueType?: string;
+    description?: string;
+  }>;
+  deleteKeys?: string[];
+}) {
+  return apiPost<API.RemoteConfigBatchResult>('/api/v1/remote-configs/batch', payload);
+}
+
 export function listWallpapers() {
   return apiGet<API.WallpaperItem[]>('/api/v1/wallpapers');
 }

@@ -22,6 +22,10 @@ class OpsPasswordGuardTest {
         override fun putBoolean(key: String, value: Boolean) { map[key] = value }
         override fun remove(key: String) { map.remove(key) }
         override fun clear() { map.clear() }
+        override fun replaceAll(entries: Map<String, String>) {
+            map.clear()
+            map.putAll(entries)
+        }
     }
 
     private lateinit var coreStore: InMemoryStore

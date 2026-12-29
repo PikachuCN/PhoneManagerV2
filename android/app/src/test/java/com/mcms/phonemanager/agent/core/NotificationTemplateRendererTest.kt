@@ -306,4 +306,55 @@ class NotificationTemplateRendererTest {
             NotificationTemplateRenderer.render("{assetCode} · {ownerName} · {wechatAccount} · {todayTraffic}", partialCtx)
         )
     }
+
+    @Test
+    fun `renders subTextTemplate phoneNumber remark and renderMultiline accurately`() {
+        val ctx = NotificationTemplateRenderer.ContextData(
+            deviceName = "业务机-08",
+            assetCode = "PM-008",
+            groupName = "华北直播组",
+            mode = "企业专机",
+            status = "在线",
+            network = "4G/5G就绪",
+            ownerName = "赵六",
+            phoneNumber = "13900139000",
+            remark = "双卡主力机"
+        )
+
+        val rendered = NotificationTemplateRenderer.renderNotification(
+            titleTemplate = "{deviceName} · {phoneNumber}",
+            bodyTemplate = "{status} · {remark}",
+            channelName = "企业托管通道",
+            data = ctx,
+            enrolled = true,
+            subTextTemplate = "{groupName} · {assetCode}"
+        )
+        assertEquals("企业托管通道", rendered.channelName)
+        assertEquals("业务机-08 · 13900139000", rendered.title)
+        assertEquals("在线 · 双卡主力机", rendered.body)
+        assertEquals("华北直播组 · PM-008", rendered.subText)
+
+        // Null or all-empty subTextTemplate yields empty string without fallback noise
+        val emptySub = NotificationTemplateRenderer.renderNotification(
+            titleTemplate = "{deviceName}",
+            bodyTemplate = "{status}",
+            channelName = null,
+            data = ctx.copy(phoneNumber = "", remark = ""),
+            subTextTemplate = "{phoneNumber} · {remark}"
+        )
+        assertEquals("", emptySub.subText)
+
+        // Missing phoneNumber / remark collapses separators cleanly
+        assertEquals(
+            "业务机-08",
+            NotificationTemplateRenderer.render("{deviceName} · {phoneNumber} · {remark}", ctx.copy(phoneNumber = "", remark = ""))
+        )
+
+        // Multiline preserves blank separators and collapses consecutive blank lines
+        val multi = NotificationTemplateRenderer.renderMultiline(
+            "负责人：{ownerName}\n\n{phoneNumber}\n\n备注：{remark}",
+            ctx.copy(phoneNumber = "")
+        )
+        assertEquals("负责人：赵六\n\n备注：双卡主力机", multi)
+    }
 }

@@ -529,6 +529,7 @@ func (s *Server) Router() *gin.Engine {
 			rc.GET("", s.RequirePerm("config:manage", "ota:view"), s.handleListRemoteConfigs)
 			rc.GET("/catalog", s.handleRemoteConfigCatalog)
 			rc.POST("", s.RequirePerm("config:manage"), s.handleUpsertRemoteConfig)
+			rc.POST("/batch", s.RequirePerm("config:manage"), s.handleBatchRemoteConfigs)
 			rc.PUT("/:id", s.RequirePerm("config:manage"), s.handleUpdateRemoteConfig)
 			rc.DELETE("/:id", s.RequirePerm("config:manage"), s.handleDeleteRemoteConfig)
 		}

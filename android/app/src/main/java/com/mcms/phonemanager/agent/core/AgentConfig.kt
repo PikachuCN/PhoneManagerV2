@@ -101,6 +101,7 @@ object AgentConfig {
         fun putBoolean(key: String, value: Boolean)
         fun remove(key: String)
         fun clear()
+        fun replaceAll(entries: Map<String, String>)
     }
 
     private class SharedPrefsStore(private val sp: SharedPreferences) : KeyValueStore {
@@ -112,6 +113,12 @@ object AgentConfig {
         override fun putBoolean(key: String, value: Boolean) = sp.edit().putBoolean(key, value).apply()
         override fun remove(key: String) = sp.edit().remove(key).apply()
         override fun clear() = sp.edit().clear().apply()
+        override fun replaceAll(entries: Map<String, String>) {
+            sp.edit().apply {
+                clear()
+                entries.forEach { (k, v) -> putString(k, v) }
+            }.apply()
+        }
     }
 
     @Volatile private var cachedUuid: String? = null
@@ -836,7 +843,7 @@ object AgentConfig {
         if (rc != null) {
             val hash = rc.optString("hash", "")
             val values = rc.optJSONObject("values")
-            if (hash.isNotBlank() && (values != null || hash != getRemoteConfigHash(context))) {
+            if (values != null || (hash.isNotBlank() && hash != getRemoteConfigHash(context))) {
                 val prevUrls = getServerUrls(context)
                 val prevActive = getServerUrl(context)
                 saveRemoteConfig(context, hash, values ?: JSONObject())
@@ -994,18 +1001,21 @@ object AgentConfig {
         coreStore(context).getString(K_REMOTE_CFG_HASH, "") ?: ""
 
     fun saveRemoteConfig(context: Context?, hash: String, values: JSONObject) {
-        val rStore = remoteStore(context)
-        rStore.clear()
+        val entries = LinkedHashMap<String, String>(values.length())
         val keys = values.keys()
         while (keys.hasNext()) {
             val k = keys.next()
             val v = values.opt(k)
             if (v != null && v != JSONObject.NULL) {
-                rStore.putString(k, v.toString())
+                entries[k] = v.toString()
             }
         }
+        remoteStore(context).replaceAll(entries)
         coreStore(context).putString(K_REMOTE_CFG_HASH, hash)
     }
+
+    fun getLockedScreenPolicy(context: Context?): LockedScreenPolicy =
+        LockedScreenPolicy.parse(getRemoteString(context, LockedScreenPolicy.KEY_LOCKED_SCREEN_CONFIG, ""))
 
     fun getRemoteString(context: Context?, key: String, default: String): String =
         remoteStore(context).getString(key, null) ?: default

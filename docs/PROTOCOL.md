@@ -245,8 +245,9 @@ Agent 建立 Smux 会话后立即主动打开 `sid = 3` 奇数流，首字节写
 
 | `type` | 方向 | 说明 |
 | :--- | :--- | :--- |
-| `heartbeat` | Agent -> Server | 周期遥测（携带递增 `heartbeatSeq` 幂等序号、电量、温度、信号、SIM 卡状态、蜂窝就绪状态、流量增量 `mobileTxDelta`/`mobileRxDelta`/`wifiTxDelta`/`wifiRxDelta`/`proxyTxDelta`/`proxyRxDelta`/`agentTxDelta`/`agentRxDelta`/`agentCellularBytesDelta`/`apkDownloadBytesDelta`/`logUploadBytesDelta`、应用指纹哈希 `appListHash`、安全合规项、系统定制版本 `osName`/`osVersion`/`osBuild`/`androidVersion`/`sdkInt`（支持系统 OTA 后自动刷新）、远控输入法就绪态 `imeEnabled`/`imeActive`/`imeAutoSwitch`、ADB 监听状态与动态端口 `adbdListening`/`adbdPort`/`adbdTlsPort`/`adbdMode`（`"tcpip"|"tls"|"none"`）、企业模式状态、待装 APK 进度） |
+| `heartbeat` | Agent -> Server | 周期遥测（携带递增 `heartbeatSeq` 幂等序号、电量、温度、信号、SIM 卡状态、蜂窝就绪状态、流量增量 `mobileTxDelta`/`mobileRxDelta`/`wifiTxDelta`/`wifiRxDelta`/`proxyTxDelta`/`proxyRxDelta`/`agentTxDelta`/`agentRxDelta`/`agentCellularBytesDelta`/`apkDownloadBytesDelta`/`logUploadBytesDelta`、应用指纹哈希 `appListHash`、远程配置哈希 `remoteConfigHash`、能力协商位 `supportsSyncBundle`（`bool`，为 `true` 时声明支持 `sync_bundle` 零往返热推送）、安全合规项、系统定制版本 `osName`/`osVersion`/`osBuild`/`androidVersion`/`sdkInt`（支持系统 OTA 后自动刷新）、远控输入法就绪态 `imeEnabled`/`imeActive`/`imeAutoSwitch`、ADB 监听状态与动态端口 `adbdListening`/`adbdPort`/`adbdTlsPort`/`adbdMode`（`"tcpip"|"tls"|"none"`）、企业模式状态、待装 APK 进度） |
 | `heartbeat_ack` | Server -> Agent | 心跳确认（`serverTime`、`heartbeatIntervalMs`、`requestAppList`、顶层向后兼容 `deviceName`/`assetCode`/`groupName`、完整业务档案 `deviceProfile`、日/月流量配额与熔断快照 `trafficQuota`、差分远程配置 `remoteConfig`、`pendingCommands`、`enterprisePolicy`） |
+| `sync_bundle` | Server -> Agent | 能力协商零往返实时热推送（后台批量/单条更新远程配置、修改设备档案/分组或批量编辑设备后，仅对心跳上报 `supportsSyncBundle=true` 的受影响在线设备直推；载荷 `{reason, serverTime, deviceName, assetCode, groupName, deviceProfile, trafficQuota, remoteConfig:{hash, values}}`，其中 `deviceName`/`assetCode`/`groupName` 永不省略空字符串且 `remoteConfig.values` 始终输出完整对象）。对尚未升级的旧版客户端（`supportsSyncBundle=false`），服务端自动降级发送不落库临时 `command`（`{commandId:"", commandType:"heartbeat", payload:{reason}}`）触发 ~150ms 内即时心跳拉取，不写入 `device_commands` |
 | `command` | Server -> Agent | 即时远程指令下发（`{commandId, commandType, payload}`：响铃、定位、刷新 IP、拉取应用、OTA 升级、壁纸、企业策略、远程锁屏、开启无线调试页等） |
 | `command_ack` | Agent -> Server | 指令执行回执（`{commandId, success, message, data}`） |
 | `logs` | Agent -> Server | 客户端 `RingLogBuffer` 批量去重日志上报（`{sentAtMs, entries:[{level,tag,message,logTimeMs}]}`，含 ERROR 滑窗保底） |
@@ -275,6 +276,58 @@ Agent 建立 Smux 会话后立即主动打开 `sid = 3` 奇数流，首字节写
 | `stop_screen_record` | `{recordingUid}` | 提前终止正在进行的后台录屏，立即安全封装 MP4 并回传服务端 |
 | `start_wireless_adb_pair_watch` | `{sessionId, serviceName, durationSec, openSettings}` | 启动限时原生 `NsdManager` 发现（默认 90s），同步监听 `_adb-tls-pairing._tcp.` 与 `_adb-tls-connect._tcp.`；`openSettings=true` 时顺带唤起手机无线调试/开发者选项页；发现本机端口后立即回报 `adb_wireless_discovered` |
 | `stop_wireless_adb_pair_watch` | `{sessionId}` | 提前终止 `NsdManager` 无线调试端口监听，恢复空闲态零开销 |
+
+#### 4.3.1 远程配置批量原子热下发与通知栏 / 未解锁界面策略键（v2.5.0+）
+
+- **批量原子保存与即时隧道热推送接口**：`POST /api/v1/remote-configs/batch`（权限 `config:manage`）
+  - **请求体**：`{"groupId": 0, "items": [{"cfgKey": "...", "value": "...", "valueType": "string", "description": "..."}], "deleteKeys": ["..."]}`
+  - **响应体**：`{"items": [...], "deletedCount": 0, "pushedOnline": 12, "totalOnline": 12}`
+  - **行为**：所有增删改在单事务内原子落库（校验 `ui.lockedScreenConfig` 合法 JSON 对象，并自动对 `security.opsPassword*` 加盐 SHA-256 哈希），统一失效 `RemoteConfigCache` 与 `TrafficQuotaGuard` 缓存，并按作用域并发扇出推送受影响在线设备（`groupId = 0` 推送全量在线设备，`groupId > 0` 仅推送该分组在线设备）。单条 CRUD 接口（`POST /PUT /DELETE /api/v1/remote-configs`）与单机/批量设备编辑（`PUT /api/v1/devices/:id`、`POST /api/v1/devices/batch-update`、`assign_group`）亦同步触发热推送。
+- **新增远程配置键（均支持全局 `groupId=0` 与分组覆盖 `groupId>0`）**：
+  - `notification.subTextTemplate`（`string`，默认 `""`）：Android 前台服务通知卡片顶部可选副标题头标模板（渲染至 `Notification.Builder.setSubText`），留空不显示；与 `notification.titleTemplate`、`notification.bodyTemplate` 共同支持全量 13 项动态变量：`{deviceName}`、`{assetCode}`、`{groupName}`、`{mode}`、`{status}`、`{network}`、`{publicIp}`、`{version}`、`{ownerName}`、`{wechatAccount}`、`{phoneNumber}`、`{remark}`、`{todayTraffic}`。
+  - `ui.lockedScreenConfig`（`json`，默认 `""`）：Android 客户端未解锁极简界面展示策略 JSON（留空沿用内置 `standard_profile` 标准业务档案模式），结构如下：
+    ```json
+    {
+      "preset": "standard_profile",
+      "header": {
+        "titleTemplate": "",
+        "subtitleTemplate": "",
+        "showAssetCode": true,
+        "showOnlineStatus": true,
+        "showModeBadge": false,
+        "showServerInfo": false
+      },
+      "notice": {
+        "enabled": false,
+        "title": "",
+        "bodyTemplate": "",
+        "tone": "info"
+      },
+      "profile": {
+        "enabled": true,
+        "showOwner": true,
+        "showWechat": true,
+        "showGroup": true,
+        "showProxyPort": true,
+        "showPhoneNumber": false,
+        "showRemark": true,
+        "showCustomFields": true
+      },
+      "sections": {
+        "showOtaBanner": true,
+        "showTrafficCard": false,
+        "showTelemetryCard": false,
+        "showHealthCard": false
+      },
+      "footer": {
+        "showVersion": true,
+        "showUnlockButton": true
+      }
+    }
+    ```
+    - `preset` 预设标识：`standard_profile`（标准业务档案）、`minimal_stealth`（极简隐身公告）、`staff_self_check`（员工协作自检）、`readonly_dashboard`（全只读看板）。
+    - `notice.tone` 色调标识：`info` | `warn` | `danger` | `neutral`；`notice.bodyTemplate` 支持多行换行与 13 项动态变量渲染。
+    - 当 `footer.showUnlockButton` 为 `false` 时，客户端始终保留隐蔽解锁手势（连续点击顶部图标 5 次或长按顶部图标/标题）并严格经管理员密码校验，未解锁态下长按版本号亦不可绕过管理员锁屏。
 
 ### 4.4 `0x04` — `MEDIA_PROJECTION`（免 ADB 原生高清 H.264 视频流，Agent -> Server）
 

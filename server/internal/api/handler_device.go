@@ -304,6 +304,10 @@ func (s *Server) handleUpdateDevice(c *gin.Context) {
 		}
 	}
 	_ = s.db.First(dev, dev.ID)
+	if len(updates) > 0 && s.isDeviceOnline(dev) {
+		devCopy := *dev
+		go s.pushDeviceSync(&devCopy, "device_updated")
+	}
 	slice := []model.Device{*dev}
 	s.enrichDevices(slice)
 	OK(c, slice[0])
@@ -1166,6 +1170,10 @@ func (s *Server) handleBatchDeviceCommand(c *gin.Context) {
 					s.quotaGuard.InvalidateDevice(devID)
 				}
 			}
+			for i := range devices {
+				devices[i].GroupID = req.GroupID
+			}
+			s.pushDevicesSyncBatch(devices, "assign_group")
 		}
 		OK(c, gin.H{"updated": len(ids)})
 		return

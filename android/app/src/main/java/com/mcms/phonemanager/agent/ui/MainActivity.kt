@@ -26,6 +26,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -36,7 +37,10 @@ import com.mcms.phonemanager.agent.core.AdminViewLockManager
 import com.mcms.phonemanager.agent.core.AgentConfig
 import com.mcms.phonemanager.agent.core.CoreManageService
 import com.mcms.phonemanager.agent.core.DeviceInfoCollector
+import com.mcms.phonemanager.agent.core.HiddenUnlockTapCounter
+import com.mcms.phonemanager.agent.core.LockedScreenPolicy
 import com.mcms.phonemanager.agent.core.NetworkDiagnostics
+import com.mcms.phonemanager.agent.core.NotificationTemplateRenderer
 import com.mcms.phonemanager.agent.core.OemKeepAliveHelper
 import com.mcms.phonemanager.agent.core.OpsPasswordGuard
 import com.mcms.phonemanager.agent.core.OtaUpgradeManager
@@ -88,9 +92,12 @@ class MainActivity : Activity() {
 
     // Header Card views
     private lateinit var svMainRoot: ScrollView
+    private lateinit var ivBrandMark: ImageView
     private lateinit var tvDeviceTitle: TextView
     private lateinit var tvAssetCodeBadge: TextView
     private lateinit var tvDeviceSubtitle: TextView
+    private lateinit var divHeaderStatus: View
+    private lateinit var layoutHeaderStatus: LinearLayout
     private lateinit var viewStatusDot: View
     private lateinit var tvOnlineStatus: TextView
     private lateinit var tvTunnelTransport: TextView
@@ -104,6 +111,11 @@ class MainActivity : Activity() {
     private lateinit var tvOtaBannerMessage: TextView
     private lateinit var pbOtaBanner: ProgressBar
     private lateinit var btnOtaBannerAction: Button
+
+    // Server-Controlled Enterprise Notice Card views (Locked Mode only)
+    private lateinit var cardLockedNotice: LinearLayout
+    private lateinit var tvLockedNoticeTitle: TextView
+    private lateinit var tvLockedNoticeBody: TextView
 
     // Enrollment Card views
     private lateinit var cardEnroll: LinearLayout
@@ -126,6 +138,9 @@ class MainActivity : Activity() {
     private lateinit var divProfileProxyPort: View
     private lateinit var rowProfileProxyPort: LinearLayout
     private lateinit var tvProfileProxyPort: TextView
+    private lateinit var divProfilePhone: View
+    private lateinit var rowProfilePhone: LinearLayout
+    private lateinit var tvProfilePhone: TextView
     private lateinit var divProfileRemark: View
     private lateinit var rowProfileRemark: LinearLayout
     private lateinit var tvProfileRemark: TextView
@@ -210,6 +225,7 @@ class MainActivity : Activity() {
     private var lastCustomFieldsRendered: List<AgentConfig.CustomField> = emptyList()
     private var lastTodayBarResId: Int = R.drawable.progress_bar_blue
     private var lastMonthBarResId: Int = R.drawable.progress_bar_blue
+    private val hiddenUnlockTapCounter = HiddenUnlockTapCounter()
 
     private val stateListener: (CoreManageService.UiSnapshot) -> Unit = { snap ->
         runOnUiThread {
@@ -268,6 +284,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         AdminViewLockManager.onActivityStopped()
+        hiddenUnlockTapCounter.reset()
         stopForegroundRefreshLoop()
         opsLockoutJob?.cancel()
         opsLockoutJob = null
@@ -463,9 +480,12 @@ class MainActivity : Activity() {
         tvMinimalVersion = findViewById(R.id.tv_minimal_version)
         btnAdminUnlock = findViewById(R.id.btn_admin_unlock)
 
+        ivBrandMark = findViewById(R.id.iv_brand_mark)
         tvDeviceTitle = findViewById(R.id.tv_device_title)
         tvAssetCodeBadge = findViewById(R.id.tv_asset_code_badge)
         tvDeviceSubtitle = findViewById(R.id.tv_device_subtitle)
+        divHeaderStatus = findViewById(R.id.div_header_status)
+        layoutHeaderStatus = findViewById(R.id.layout_header_status)
         viewStatusDot = findViewById(R.id.view_status_dot)
         tvOnlineStatus = findViewById(R.id.tv_online_status)
         tvTunnelTransport = findViewById(R.id.tv_tunnel_transport)
@@ -478,6 +498,10 @@ class MainActivity : Activity() {
         tvOtaBannerMessage = findViewById(R.id.tv_ota_banner_message)
         pbOtaBanner = findViewById(R.id.pb_ota_banner)
         btnOtaBannerAction = findViewById(R.id.btn_ota_banner_action)
+
+        cardLockedNotice = findViewById(R.id.card_locked_notice)
+        tvLockedNoticeTitle = findViewById(R.id.tv_locked_notice_title)
+        tvLockedNoticeBody = findViewById(R.id.tv_locked_notice_body)
 
         cardEnroll = findViewById(R.id.card_enroll)
         etServerUrl = findViewById(R.id.et_server_url)
@@ -498,6 +522,9 @@ class MainActivity : Activity() {
         divProfileProxyPort = findViewById(R.id.div_profile_proxy_port)
         rowProfileProxyPort = findViewById(R.id.row_profile_proxy_port)
         tvProfileProxyPort = findViewById(R.id.tv_profile_proxy_port)
+        divProfilePhone = findViewById(R.id.div_profile_phone)
+        rowProfilePhone = findViewById(R.id.row_profile_phone)
+        tvProfilePhone = findViewById(R.id.tv_profile_phone)
         divProfileRemark = findViewById(R.id.div_profile_remark)
         rowProfileRemark = findViewById(R.id.row_profile_remark)
         tvProfileRemark = findViewById(R.id.tv_profile_remark)
@@ -586,6 +613,29 @@ class MainActivity : Activity() {
             requestAdminUnlock()
         }
 
+        // Hidden unlock gestures (remain active even when explicit bottom unlock button is hidden)
+        ivBrandMark.setOnClickListener {
+            if (!AdminViewLockManager.isUnlocked() && hiddenUnlockTapCounter.onTap()) {
+                requestAdminUnlock()
+            }
+        }
+        ivBrandMark.setOnLongClickListener {
+            if (!AdminViewLockManager.isUnlocked()) {
+                requestAdminUnlock()
+                true
+            } else {
+                false
+            }
+        }
+        tvDeviceTitle.setOnLongClickListener {
+            if (!AdminViewLockManager.isUnlocked()) {
+                requestAdminUnlock()
+                true
+            } else {
+                false
+            }
+        }
+
         tvMinimalVersion.setOnLongClickListener {
             requestAdminUnlock()
             true
@@ -620,6 +670,7 @@ class MainActivity : Activity() {
         }
 
         tvDeviceSubtitle.setOnClickListener {
+            if (!AdminViewLockManager.isUnlocked()) return@setOnClickListener
             val uuid = latestSnapshot?.deviceUuid.orEmpty()
             copyToClipboard("设备 UUID", uuid)
         }
@@ -634,6 +685,11 @@ class MainActivity : Activity() {
             if (port > 0) {
                 copyToClipboard("专属代理端口", port.toString())
             }
+        }
+
+        rowProfilePhone.setOnClickListener {
+            val phone = latestSnapshot?.let { it.profile.phoneNumber.ifBlank { it.phoneNumber } }.orEmpty()
+            copyToClipboard("手机号码", phone)
         }
 
         tilePublicIp.setOnClickListener {
@@ -769,11 +825,12 @@ class MainActivity : Activity() {
             triggerManualUpdateCheck()
         }
 
+        // Security boundary: while locked, NEVER jump directly into ops diagnostics/unbind/switch-server
         val openOpsDialog = View.OnLongClickListener {
-            if (AdminViewLockManager.isUnlocked() || !OpsPasswordGuard.isPasswordRequired(this)) {
-                showDiagnosticDialog()
+            if (!AdminViewLockManager.isUnlocked()) {
+                requestAdminUnlock()
             } else {
-                showAdminUnlockPasswordDialog(openDiagAfterUnlock = true)
+                showDiagnosticDialog()
             }
             true
         }
@@ -799,33 +856,65 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderSnapshot(snap: CoreManageService.UiSnapshot) {
-        latestSnapshot = snap
-        val unlocked = AdminViewLockManager.isUnlocked()
-        val verName = DeviceInfoCollector.getAgentVersionName(this)
-
-        // 0. Top Admin Banner & Minimal Bottom Unlock Card
-        bannerAdminUnlocked.visibility = if (unlocked) View.VISIBLE else View.GONE
-        cardMinimalUnlock.visibility = if (unlocked) View.GONE else View.VISIBLE
-        tvMinimalVersion.text = "v$verName"
-
-        // 1. Header Status Card (dual-state: minimal locked vs full admin)
-        val resolvedAsset = snap.assetCode.ifBlank { snap.profile.assetCode }.trim()
-        tvDeviceTitle.text = snap.deviceName.ifBlank { snap.modelDisplay.ifBlank { "PhoneManager" } }
-        if (resolvedAsset.isNotBlank()) {
-            tvAssetCodeBadge.text = resolvedAsset
-            tvAssetCodeBadge.visibility = View.VISIBLE
-        } else {
-            tvAssetCodeBadge.visibility = View.GONE
+    private fun buildTemplateContext(snap: CoreManageService.UiSnapshot): NotificationTemplateRenderer.ContextData {
+        val modeLabel = if (snap.enterpriseMode) "企业专机" else "标准模式"
+        val statusLabel = when {
+            !snap.enrolled && snap.hasBootstrapConfig -> "自动接入中"
+            !snap.enrolled -> "未绑定"
+            snap.tunnelState == TunnelClient.STATE_CONNECTED ->
+                if (snap.quota.circuitOpen) "在线(限流保护)" else "在线"
+            snap.tunnelState == TunnelClient.STATE_CONNECTING || snap.enrolling -> "连接中"
+            else -> "重连中"
         }
-
-        if (unlocked) {
-            tvDeviceSubtitle.text = "UUID: ${snap.deviceUuid}"
-            tvDeviceSubtitle.visibility = View.VISIBLE
-        } else {
-            tvDeviceSubtitle.visibility = View.GONE
+        val networkLabel = if (snap.cellularReady) "4G/5G就绪" else "无移动网络"
+        val rawVer = DeviceInfoCollector.getAgentVersionName(this).trim()
+        val versionLabel = when {
+            rawVer.isEmpty() -> ""
+            rawVer.startsWith("v", ignoreCase = true) -> rawVer
+            else -> "v$rawVer"
         }
+        val todayTrafficBytes = maxOf(snap.quota.todayAgentBytes, snap.quota.dailyUsedBytes)
+        return NotificationTemplateRenderer.ContextData(
+            deviceName = snap.deviceName.ifBlank { snap.modelDisplay.ifBlank { "PhoneManager" } },
+            assetCode = snap.assetCode.ifBlank { snap.profile.assetCode }.trim(),
+            groupName = snap.groupName.ifBlank { snap.profile.groupName }.trim(),
+            mode = modeLabel,
+            status = statusLabel,
+            network = networkLabel,
+            publicIp = snap.publicIp.trim(),
+            version = versionLabel,
+            ownerName = snap.profile.ownerName.trim(),
+            wechatAccount = snap.profile.wechatAccount.trim(),
+            todayTraffic = TrafficStatsTracker.formatBytes(todayTrafficBytes),
+            phoneNumber = snap.profile.phoneNumber.ifBlank { snap.phoneNumber }.trim(),
+            remark = snap.profile.remark.trim()
+        )
+    }
 
+    private fun renderModeBadge(snap: CoreManageService.UiSnapshot) {
+        if (snap.enterpriseMode) {
+            tvModeBadge.text = "企业专机 (DO)"
+            tvModeBadge.setBackgroundResource(R.drawable.pill_enterprise)
+            tvModeBadge.setTextColor(Color.parseColor("#1D4ED8"))
+        } else {
+            tvModeBadge.text = "标准模式"
+            tvModeBadge.setBackgroundResource(R.drawable.pill_standard)
+            tvModeBadge.setTextColor(Color.parseColor("#475569"))
+        }
+    }
+
+    private fun renderActiveServerInfo(snap: CoreManageService.UiSnapshot, show: Boolean) {
+        if (show && snap.serverUrl.isNotBlank()) {
+            val lanLabel = if (snap.activeServerIsLan) "内网直连" else "公网通道"
+            val extraCount = if (snap.serverUrls.size > 1) " (共${snap.serverUrls.size}个地址)" else ""
+            tvActiveServerInfo.text = "$lanLabel · ${snap.serverUrl}$extraCount"
+            tvActiveServerInfo.visibility = View.VISIBLE
+        } else {
+            tvActiveServerInfo.visibility = View.GONE
+        }
+    }
+
+    private fun renderOnlineStatusWidgets(snap: CoreManageService.UiSnapshot, unlocked: Boolean) {
         when {
             !snap.enrolled && snap.hasBootstrapConfig -> {
                 viewStatusDot.setBackgroundResource(R.drawable.dot_amber)
@@ -859,48 +948,233 @@ class MainActivity : Activity() {
                 if (unlocked) renderTransportBadge(snap.tunnelTransport) else tvTunnelTransport.visibility = View.GONE
             }
         }
+    }
 
-        if (unlocked) {
-            tvModeBadge.visibility = View.VISIBLE
-            if (snap.enterpriseMode) {
-                tvModeBadge.text = "企业专机 (DO)"
-                tvModeBadge.setBackgroundResource(R.drawable.pill_enterprise)
-                tvModeBadge.setTextColor(Color.parseColor("#1D4ED8"))
-            } else {
-                tvModeBadge.text = "标准模式"
-                tvModeBadge.setBackgroundResource(R.drawable.pill_standard)
-                tvModeBadge.setTextColor(Color.parseColor("#475569"))
-            }
-            if (snap.serverUrl.isNotBlank()) {
-                val lanLabel = if (snap.activeServerIsLan) "内网直连" else "公网通道"
-                val extraCount = if (snap.serverUrls.size > 1) " (共${snap.serverUrls.size}个地址)" else ""
-                tvActiveServerInfo.text = "$lanLabel · ${snap.serverUrl}$extraCount"
-                tvActiveServerInfo.visibility = View.VISIBLE
-            } else {
-                tvActiveServerInfo.visibility = View.GONE
-            }
+    private fun renderLockedNoticeCard(
+        snap: CoreManageService.UiSnapshot,
+        policy: LockedScreenPolicy,
+        tplCtx: NotificationTemplateRenderer.ContextData
+    ) {
+        if (!snap.enrolled || !policy.noticeEnabled) {
+            cardLockedNotice.visibility = View.GONE
+            return
+        }
+        val renderedTitle = if (policy.noticeTitle.isNotBlank()) {
+            NotificationTemplateRenderer.render(
+                template = policy.noticeTitle,
+                data = tplCtx,
+                fallback = ""
+            )
         } else {
-            tvModeBadge.visibility = View.GONE
-            tvActiveServerInfo.visibility = View.GONE
+            ""
+        }
+        val renderedBody = NotificationTemplateRenderer.renderMultiline(
+            template = policy.noticeBodyTemplate,
+            data = tplCtx,
+            fallback = ""
+        )
+        if (renderedTitle.isEmpty() && renderedBody.isEmpty()) {
+            cardLockedNotice.visibility = View.GONE
+            return
         }
 
-        // 1.5 Active OTA Banner Card: visible in BOTH Minimal Locked Mode AND Unlocked Admin Mode
-        renderOtaBannerCard(snap)
+        val (bgRes, titleColorHex, bodyColorHex) = when (LockedScreenPolicy.normalizeTone(policy.noticeTone)) {
+            LockedScreenPolicy.TONE_WARN -> Triple(R.drawable.bg_notice_warn, "#92400E", "#78350F")
+            LockedScreenPolicy.TONE_DANGER -> Triple(R.drawable.bg_banner_danger, "#B91C1C", "#991B1B")
+            LockedScreenPolicy.TONE_NEUTRAL -> Triple(R.drawable.bg_notice_neutral, "#1E293B", "#475569")
+            else -> Triple(R.drawable.bg_admin_banner, "#1E3A8A", "#334155")
+        }
+        cardLockedNotice.setBackgroundResource(bgRes)
+        cardLockedNotice.visibility = View.VISIBLE
 
-        // Minimal locked UI keeps Business Profile visible while hiding traffic/telemetry/health cards;
-        // generic manual APK (!enrolled && !hasBootstrapConfig) shows card_enroll
+        if (renderedTitle.isNotEmpty()) {
+            tvLockedNoticeTitle.text = renderedTitle
+            tvLockedNoticeTitle.setTextColor(Color.parseColor(titleColorHex))
+            tvLockedNoticeTitle.visibility = View.VISIBLE
+        } else {
+            tvLockedNoticeTitle.visibility = View.GONE
+        }
+
+        if (renderedBody.isNotEmpty()) {
+            tvLockedNoticeBody.text = renderedBody
+            tvLockedNoticeBody.setTextColor(Color.parseColor(bodyColorHex))
+            val lp = tvLockedNoticeBody.layoutParams as? LinearLayout.LayoutParams
+            if (lp != null) {
+                val wantTopMargin = if (renderedTitle.isNotEmpty()) dp(5) else 0
+                if (lp.topMargin != wantTopMargin) {
+                    lp.topMargin = wantTopMargin
+                    tvLockedNoticeBody.layoutParams = lp
+                }
+            }
+            tvLockedNoticeBody.visibility = View.VISIBLE
+        } else {
+            tvLockedNoticeBody.visibility = View.GONE
+        }
+    }
+
+    private fun renderHealthCard(snap: CoreManageService.UiSnapshot) {
+        tvKeepAliveDesc.text = "息屏策略：${keepAliveModeLabel(snap.keepAliveMode)} · 忽略电池优化与自启保护"
+        applyPill(tvKeepAliveBadge, snap.batteryWhitelisted, "已就绪", "去开启")
+        applyPill(tvAccessibilityBadge, snap.accessibilityEnabled, "已开启", "去开启")
+        renderImeHealthRow(snap)
+        applyPill(tvCellularBadge, snap.cellularReady, "已就绪", "未就绪")
+        renderVersionRow(snap)
+    }
+
+    private fun renderSnapshot(snap: CoreManageService.UiSnapshot) {
+        latestSnapshot = snap
+        val unlocked = AdminViewLockManager.isUnlocked()
+        val verName = DeviceInfoCollector.getAgentVersionName(this)
+        val resolvedAsset = snap.assetCode.ifBlank { snap.profile.assetCode }.trim()
+        val defaultTitle = snap.deviceName.ifBlank { snap.modelDisplay.ifBlank { "PhoneManager" } }
+
+        // 0. Top Admin Banner
+        bannerAdminUnlocked.visibility = if (unlocked) View.VISIBLE else View.GONE
+        tvMinimalVersion.text = "v$verName"
+
         if (!unlocked) {
+            val policy = snap.lockedPolicy
+            val tplCtx = buildTemplateContext(snap)
+
+            // 1. Header Card (server-controlled locked layout)
+            tvDeviceTitle.text = if (policy.headerTitleTemplate.isNotBlank()) {
+                NotificationTemplateRenderer.render(
+                    template = policy.headerTitleTemplate,
+                    data = tplCtx,
+                    fallback = defaultTitle
+                )
+            } else {
+                defaultTitle
+            }
+
+            if (policy.showAssetCode && resolvedAsset.isNotBlank()) {
+                tvAssetCodeBadge.text = resolvedAsset
+                tvAssetCodeBadge.visibility = View.VISIBLE
+            } else {
+                tvAssetCodeBadge.visibility = View.GONE
+            }
+
+            val renderedSubtitle = if (policy.headerSubtitleTemplate.isNotBlank()) {
+                NotificationTemplateRenderer.render(
+                    template = policy.headerSubtitleTemplate,
+                    data = tplCtx,
+                    fallback = ""
+                )
+            } else {
+                ""
+            }
+            if (renderedSubtitle.isNotEmpty()) {
+                tvDeviceSubtitle.text = renderedSubtitle
+                tvDeviceSubtitle.visibility = View.VISIBLE
+            } else {
+                tvDeviceSubtitle.visibility = View.GONE
+            }
+
+            val showStatusRow = policy.showOnlineStatus || policy.showModeBadge
+            divHeaderStatus.visibility = if (showStatusRow) View.VISIBLE else View.GONE
+            layoutHeaderStatus.visibility = if (showStatusRow) View.VISIBLE else View.GONE
+            if (policy.showOnlineStatus) {
+                viewStatusDot.visibility = View.VISIBLE
+                tvOnlineStatus.visibility = View.VISIBLE
+                renderOnlineStatusWidgets(snap, unlocked = false)
+            } else {
+                viewStatusDot.visibility = View.GONE
+                tvOnlineStatus.visibility = View.GONE
+                tvTunnelTransport.visibility = View.GONE
+            }
+
+            if (policy.showModeBadge) {
+                tvModeBadge.visibility = View.VISIBLE
+                renderModeBadge(snap)
+            } else {
+                tvModeBadge.visibility = View.GONE
+            }
+
+            renderActiveServerInfo(snap, show = policy.showServerInfo)
+
+            // 1.5 Active OTA Banner Card
+            if (policy.showOtaBanner) {
+                renderOtaBannerCard(snap)
+            } else {
+                cardOtaBanner.visibility = View.GONE
+            }
+
+            // 1.6 Enterprise Notice Card
+            renderLockedNoticeCard(snap, policy, tplCtx)
+
+            // Enrollment Card (generic manual APK when unbound)
             val showManualEnroll = !snap.enrolled && !snap.hasBootstrapConfig
             cardEnroll.visibility = if (showManualEnroll) View.VISIBLE else View.GONE
-            renderProfileCard(snap)
-            cardTraffic.visibility = View.GONE
-            cardTelemetry.visibility = View.GONE
-            cardHealth.visibility = View.GONE
+
+            // 2. Business Profile Card (field-level policy gated)
+            renderProfileCard(snap, unlocked = false)
+
+            // 3. Optional Read-Only Cards (Traffic / Telemetry / Health)
+            if (snap.enrolled && policy.showTrafficCard) {
+                cardTraffic.visibility = View.VISIBLE
+                renderTrafficQuotaCard(snap.quota)
+            } else {
+                cardTraffic.visibility = View.GONE
+            }
+
+            if (snap.enrolled && policy.showTelemetryCard) {
+                cardTelemetry.visibility = View.VISIBLE
+                renderTelemetryCard(snap)
+            } else {
+                cardTelemetry.visibility = View.GONE
+            }
+
+            if (policy.showHealthCard) {
+                cardHealth.visibility = View.VISIBLE
+                renderHealthCard(snap)
+            } else {
+                cardHealth.visibility = View.GONE
+            }
+
+            // Footer Minimal Unlock Card
+            val showFooterVer = policy.showFooterVersion
+            val showFooterBtn = policy.showFooterUnlockButton
+            tvMinimalVersion.visibility = if (showFooterVer) View.VISIBLE else View.GONE
+            btnAdminUnlock.visibility = if (showFooterBtn) View.VISIBLE else View.GONE
+            cardMinimalUnlock.gravity = if (!showFooterVer && showFooterBtn) {
+                Gravity.CENTER_VERTICAL or Gravity.END
+            } else {
+                Gravity.CENTER_VERTICAL
+            }
+            cardMinimalUnlock.visibility = if (showFooterVer || showFooterBtn) View.VISIBLE else View.GONE
             tvFooterHint.visibility = View.GONE
             return
         }
 
-        // Unlocked Admin Mode: show full details (and card_enroll only if unbound)
+        // --- Unlocked Admin Mode: Full dashboard (100% unchanged) ---
+        cardMinimalUnlock.visibility = View.GONE
+        cardLockedNotice.visibility = View.GONE
+
+        tvDeviceTitle.text = defaultTitle
+        if (resolvedAsset.isNotBlank()) {
+            tvAssetCodeBadge.text = resolvedAsset
+            tvAssetCodeBadge.visibility = View.VISIBLE
+        } else {
+            tvAssetCodeBadge.visibility = View.GONE
+        }
+
+        tvDeviceSubtitle.text = "UUID: ${snap.deviceUuid}"
+        tvDeviceSubtitle.visibility = View.VISIBLE
+
+        divHeaderStatus.visibility = View.VISIBLE
+        layoutHeaderStatus.visibility = View.VISIBLE
+        viewStatusDot.visibility = View.VISIBLE
+        tvOnlineStatus.visibility = View.VISIBLE
+        renderOnlineStatusWidgets(snap, unlocked = true)
+
+        tvModeBadge.visibility = View.VISIBLE
+        renderModeBadge(snap)
+        renderActiveServerInfo(snap, show = true)
+
+        // 1.5 Active OTA Banner Card
+        renderOtaBannerCard(snap)
+
+        // Enrollment Card (only if unbound)
         cardEnroll.visibility = if (snap.enrolled) View.GONE else View.VISIBLE
         cardTraffic.visibility = View.VISIBLE
         cardTelemetry.visibility = View.VISIBLE
@@ -908,7 +1182,7 @@ class MainActivity : Activity() {
         tvFooterHint.visibility = View.VISIBLE
 
         // 2. Business Profile Card
-        renderProfileCard(snap)
+        renderProfileCard(snap, unlocked = true)
 
         // 3. Agent Traffic & Quota Card
         renderTrafficQuotaCard(snap.quota)
@@ -917,12 +1191,7 @@ class MainActivity : Activity() {
         renderTelemetryCard(snap)
 
         // 5. Health Check Card & Keep-Alive Mode subtitle
-        tvKeepAliveDesc.text = "息屏策略：${keepAliveModeLabel(snap.keepAliveMode)} · 忽略电池优化与自启保护"
-        applyPill(tvKeepAliveBadge, snap.batteryWhitelisted, "已就绪", "去开启")
-        applyPill(tvAccessibilityBadge, snap.accessibilityEnabled, "已开启", "去开启")
-        renderImeHealthRow(snap)
-        applyPill(tvCellularBadge, snap.cellularReady, "已就绪", "未就绪")
-        renderVersionRow(snap)
+        renderHealthCard(snap)
 
         // Footer hint reflecting auto-relock & ops password status
         tvFooterHint.text = if (snap.opsPasswordRequired) {
@@ -1104,23 +1373,34 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderProfileCard(snap: CoreManageService.UiSnapshot) {
-        if (!snap.enrolled) {
+    private fun renderProfileCard(snap: CoreManageService.UiSnapshot, unlocked: Boolean) {
+        val policy = snap.lockedPolicy
+        if (!snap.enrolled || (!unlocked && !policy.showProfileCard)) {
             cardProfile.visibility = View.GONE
             return
         }
         val profile = snap.profile
-        val owner = profile.ownerName.trim()
-        val wechat = profile.wechatAccount.trim()
-        val group = snap.groupName.ifBlank { profile.groupName }.trim()
-        val showPort = snap.showProxyPort && profile.proxyPort > 0
-        val remark = profile.remark.trim()
-        val customFields = profile.customFields.filter { it.label.isNotBlank() && it.value.isNotBlank() }
+        val owner = if (unlocked || policy.showProfileOwner) profile.ownerName.trim() else ""
+        val wechat = if (unlocked || policy.showProfileWechat) profile.wechatAccount.trim() else ""
+        val group = if (unlocked || policy.showProfileGroup) snap.groupName.ifBlank { profile.groupName }.trim() else ""
+        val showPort = (unlocked || policy.showProfileProxyPort) && snap.showProxyPort && profile.proxyPort > 0
+        val phone = if (unlocked || policy.showProfilePhoneNumber) {
+            profile.phoneNumber.ifBlank { snap.phoneNumber }.trim()
+        } else {
+            ""
+        }
+        val remark = if (unlocked || policy.showProfileRemark) profile.remark.trim() else ""
+        val customFields = if (unlocked || policy.showProfileCustomFields) {
+            profile.customFields.filter { it.label.isNotBlank() && it.value.isNotBlank() }
+        } else {
+            emptyList()
+        }
 
         val hasAny = owner.isNotEmpty() ||
             wechat.isNotEmpty() ||
             group.isNotEmpty() ||
             showPort ||
+            phone.isNotEmpty() ||
             remark.isNotEmpty() ||
             customFields.isNotEmpty()
 
@@ -1169,6 +1449,16 @@ class MainActivity : Activity() {
         } else {
             divProfileProxyPort.visibility = View.GONE
             rowProfileProxyPort.visibility = View.GONE
+        }
+
+        if (phone.isNotEmpty()) {
+            divProfilePhone.visibility = if (hasPrev) View.VISIBLE else View.GONE
+            rowProfilePhone.visibility = View.VISIBLE
+            tvProfilePhone.text = phone
+            hasPrev = true
+        } else {
+            divProfilePhone.visibility = View.GONE
+            rowProfilePhone.visibility = View.GONE
         }
 
         if (remark.isNotEmpty()) {

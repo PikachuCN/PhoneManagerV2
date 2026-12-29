@@ -1255,20 +1255,12 @@ func (s *Server) handleBatchUpdateDevices(c *gin.Context) {
 		}
 	}
 
-	syncedOnline := 0
-	for i := range devices {
-		d := &devices[i]
-		if s.quotaGuard != nil {
-			s.quotaGuard.InvalidateDevice(d.ID)
-		}
-		if s.isDeviceOnline(d) {
-			if _, sentNow := s.dispatchCommandToDevice(d, "heartbeat", map[string]any{
-				"reason": "batch_update",
-			}, ua.User.Username); sentNow {
-				syncedOnline++
-			}
+	if s.quotaGuard != nil {
+		for i := range devices {
+			s.quotaGuard.InvalidateDevice(devices[i].ID)
 		}
 	}
+	syncedOnline, _ := s.pushDevicesSyncBatch(devices, "batch_update")
 
 	OK(c, gin.H{
 		"requested":    len(targetIDs),

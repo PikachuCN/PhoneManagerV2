@@ -113,7 +113,8 @@ object DeviceInfoCollector {
         activeStreams: Int = 0,
         preciseLocation: LocationCollector.LocationData? = null,
         lightMode: Boolean = false,
-        onCellularTransport: Boolean = false
+        onCellularTransport: Boolean = false,
+        forceEmptyConfigHash: Boolean = false
     ): JSONObject {
         heartbeatTick++
         val everyN = AgentConfig.getRemoteLong(context, "location.everyNHeartbeats", 3L).coerceIn(1L, 100L)
@@ -204,7 +205,8 @@ object DeviceInfoCollector {
             put("proxyRxDelta", traffic.proxyRxDelta)
             put("apkDownloadBytesDelta", traffic.otaBytesDelta)
             put("logUploadBytesDelta", traffic.logBytesDelta)
-            put("remoteConfigHash", AgentConfig.getRemoteConfigHash(context))
+            put("supportsSyncBundle", true)
+            put("remoteConfigHash", if (forceEmptyConfigHash) "" else AgentConfig.getRemoteConfigHash(context))
             val pendingApk = otaManager?.currentPendingApkJson()
             if (pendingApk != null) {
                 put("pendingApk", pendingApk)

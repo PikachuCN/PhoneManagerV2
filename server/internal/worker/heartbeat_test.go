@@ -226,3 +226,106 @@ func TestAlertEvaluatorAndWebhook(t *testing.T) {
 		t.Fatalf("expected 1 alert history record, got %d", histCount)
 	}
 }
+
+func TestSyncBundleCapabilityAndExplicitEmptyFields(t *testing.T) {
+	st, err := store.Open(config.DatabaseConfig{
+		Driver: "sqlite",
+		DSN:    filepath.Join(t.TempDir(), "sync_bundle.db"),
+	})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer st.Close()
+	if err := st.Seed(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	grp := model.DeviceGroup{Code: "sync-g", Name: "同步组"}
+	st.DB.Create(&grp)
+	dev := model.Device{
+		DeviceUUID:    "u-sync-1",
+		Name:          "测试机A",
+		AssetCode:     "AST-01",
+		GroupID:       grp.ID,
+		OwnerName:     "张三",
+		PhoneNumber:   "13800138000",
+		Remark:        "测试备注",
+		Status:        1,
+	}
+	st.DB.Create(&dev)
+
+	cfgCache := worker.NewRemoteConfigCache(st.DB)
+	proc := worker.NewHeartbeatProcessor(st.DB, nil, cfgCache, nil, nil, "")
+
+	sess := &tunnel.AgentSession{DeviceID: dev.ID, DeviceUUID: dev.DeviceUUID}
+	if sess.SupportsSyncBundle() {
+		t.Fatalf("expected supportsSyncBundle initially false")
+	}
+
+	// Legacy heartbeat without supportsSyncBundle leaves capability false
+	legacyHB, _ := json.Marshal(worker.HeartbeatPayload{HeartbeatSeq: 1, BatteryLevel: 80})
+	if _, err := proc.ProcessHeartbeat(sess, legacyHB); err != nil {
+		t.Fatalf("legacy heartbeat failed: %v", err)
+	}
+	if sess.SupportsSyncBundle() {
+		t.Fatalf("expected supportsSyncBundle still false after legacy heartbeat")
+	}
+
+	// Capable heartbeat sets capability true
+	newHB, _ := json.Marshal(worker.HeartbeatPayload{HeartbeatSeq: 2, BatteryLevel: 80, SupportsSyncBundle: true})
+	if _, err := proc.ProcessHeartbeat(sess, newHB); err != nil {
+		t.Fatalf("capable heartbeat failed: %v", err)
+	}
+	if !sess.SupportsSyncBundle() {
+		t.Fatalf("expected supportsSyncBundle=true after capable heartbeat")
+	}
+
+	// BuildSyncBundle contains full remoteConfig + deviceProfile + trafficQuota
+	bundle := proc.BuildSyncBundle(&dev, "unit_test")
+	if bundle == nil || bundle.RemoteConfig == nil || bundle.DeviceProfile == nil || bundle.TrafficQuota == nil {
+		t.Fatalf("expected complete SyncBundlePayload, got %+v", bundle)
+	}
+	if bundle.Reason != "unit_test" || bundle.DeviceName != "测试机A" || bundle.AssetCode != "AST-01" || bundle.GroupName != "同步组" {
+		t.Fatalf("unexpected bundle header: %+v", bundle)
+	}
+	if _, ok := bundle.RemoteConfig.Values["notification.subTextTemplate"]; !ok {
+		t.Fatalf("expected seeded notification.subTextTemplate in remoteConfig values")
+	}
+	if _, ok := bundle.RemoteConfig.Values["ui.lockedScreenConfig"]; !ok {
+		t.Fatalf("expected seeded ui.lockedScreenConfig in remoteConfig values")
+	}
+
+	// Clearing deviceName/assetCode/groupId AND deleting all remote configs MUST still emit explicit "" and "values": {}
+	st.DB.Model(&model.Device{}).Where("id = ?", dev.ID).Updates(map[string]any{
+		"name":            "",
+		"asset_code":      "",
+		"mcms_asset_code": "",
+		"group_id":        0,
+	})
+	st.DB.Where("1 = 1").Delete(&model.AgentRemoteConfig{})
+	cfgCache.Invalidate()
+
+	cleared := proc.BuildSyncBundle(&dev, "cleared")
+	raw, err := json.Marshal(cleared)
+	if err != nil {
+		t.Fatalf("marshal cleared bundle: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal cleared bundle: %v", err)
+	}
+	for _, field := range []string{"deviceName", "assetCode", "groupName"} {
+		v, exists := m[field]
+		if !exists || v != "" {
+			t.Fatalf("expected explicit empty %q in SyncBundlePayload JSON, got %s", field, string(raw))
+		}
+	}
+	rcObj, ok := m["remoteConfig"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected remoteConfig object in JSON, got %s", string(raw))
+	}
+	valsObj, exists := rcObj["values"].(map[string]any)
+	if !exists || valsObj == nil {
+		t.Fatalf("expected explicit non-null remoteConfig.values even when empty, got %s", string(raw))
+	}
+}

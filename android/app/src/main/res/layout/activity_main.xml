@@ -94,9 +94,12 @@
                 android:orientation="horizontal">
 
                 <ImageView
+                    android:id="@+id/iv_brand_mark"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
+                    android:clickable="true"
                     android:contentDescription="@string/app_name"
+                    android:focusable="true"
                     android:scaleType="fitCenter"
                     android:src="@drawable/ic_brand_mark" />
 
@@ -162,6 +165,7 @@
             </LinearLayout>
 
             <View
+                android:id="@+id/div_header_status"
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="14dp"
@@ -169,6 +173,7 @@
                 android:background="#EEF2F6" />
 
             <LinearLayout
+                android:id="@+id/layout_header_status"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
@@ -320,6 +325,40 @@
                 android:textColor="#FFFFFF"
                 android:textSize="13.5sp"
                 android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- 1.6 Server-Controlled Enterprise Notice Card (Visible in Locked Mode when enabled by policy) -->
+        <LinearLayout
+            android:id="@+id/card_locked_notice"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_admin_banner"
+            android:orientation="vertical"
+            android:paddingStart="16dp"
+            android:paddingTop="14dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="14dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tv_locked_notice_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#1E3A8A"
+                android:textSize="14.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tv_locked_notice_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:lineSpacingExtra="3dp"
+                android:textColor="#334155"
+                android:textSize="13sp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- Enrollment Form Card (Hidden automatically once bound) -->
@@ -599,6 +638,46 @@
             </LinearLayout>
 
             <View
+                android:id="@+id/div_profile_phone"
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="#EEF2F6"
+                android:visibility="gone" />
+
+            <!-- Phone Number (Tap to copy) -->
+            <LinearLayout
+                android:id="@+id/row_profile_phone"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="86dp"
+                    android:layout_height="wrap_content"
+                    android:text="手机号码"
+                    android:textColor="#6B7280"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tv_profile_phone"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:gravity="end"
+                    android:maxLines="1"
+                    android:textColor="#1677FF"
+                    android:textSize="13.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <View
                 android:id="@+id/div_profile_remark"
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
@@ -648,51 +727,6 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:visibility="gone" />
-        </LinearLayout>
-
-        <!-- Minimal Locked Mode Bottom Card (Sits cleanly below Business Profile Card) -->
-        <LinearLayout
-            android:id="@+id/card_minimal_unlock"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:background="@drawable/bg_card"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="16dp"
-            android:paddingTop="13dp"
-            android:paddingEnd="14dp"
-            android:paddingBottom="13dp">
-
-            <TextView
-                android:id="@+id/tv_minimal_version"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="10dp"
-                android:layout_weight="1"
-                android:clickable="true"
-                android:ellipsize="end"
-                android:focusable="true"
-                android:maxLines="1"
-                android:text="v2.0.0"
-                android:textColor="#6B7280"
-                android:textSize="12.5sp" />
-
-            <TextView
-                android:id="@+id/btn_admin_unlock"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_btn_secondary"
-                android:clickable="true"
-                android:focusable="true"
-                android:paddingStart="13dp"
-                android:paddingTop="7dp"
-                android:paddingEnd="13dp"
-                android:paddingBottom="7dp"
-                android:text="管理员解锁"
-                android:textColor="#1677FF"
-                android:textSize="12.5sp"
-                android:textStyle="bold" />
         </LinearLayout>
 
         <!-- 3. Agent Traffic & Quota Protection Card -->
@@ -1541,6 +1575,51 @@
                     android:textSize="11.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
+        </LinearLayout>
+
+        <!-- Minimal Locked Mode Bottom Card (Always sits cleanly at the bottom of visible locked cards) -->
+        <LinearLayout
+            android:id="@+id/card_minimal_unlock"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:background="@drawable/bg_card"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingTop="13dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="13dp">
+
+            <TextView
+                android:id="@+id/tv_minimal_version"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:layout_weight="1"
+                android:clickable="true"
+                android:ellipsize="end"
+                android:focusable="true"
+                android:maxLines="1"
+                android:text="v2.0.0"
+                android:textColor="#6B7280"
+                android:textSize="12.5sp" />
+
+            <TextView
+                android:id="@+id/btn_admin_unlock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_btn_secondary"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingStart="13dp"
+                android:paddingTop="7dp"
+                android:paddingEnd="13dp"
+                android:paddingBottom="7dp"
+                android:text="管理员解锁"
+                android:textColor="#1677FF"
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <TextView

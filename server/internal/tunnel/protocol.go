@@ -51,9 +51,10 @@ const MaxControlFrameSize = 16 * 1024 * 1024 // 16 MiB safety cap
 
 // Control RPC message type constants.
 const (
-	MsgHeartbeat        = "heartbeat"
-	MsgHeartbeatAck     = "heartbeat_ack"
-	MsgCommand          = "command"
+	MsgHeartbeat             = "heartbeat"
+	MsgHeartbeatAck          = "heartbeat_ack"
+	MsgSyncBundle            = "sync_bundle"
+	MsgCommand               = "command"
 	MsgCommandAck       = "command_ack"
 	MsgLogs             = "logs"
 	MsgAccSessionStart  = "acc_session_start"

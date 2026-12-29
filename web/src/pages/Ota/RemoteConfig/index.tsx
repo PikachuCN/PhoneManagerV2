@@ -54,16 +54,26 @@ import {
 } from '@/components/Ota/BootstrapApkPanel';
 import { listDeviceGroups } from '@/services/deviceGroup';
 import {
+  batchSaveRemoteConfigs,
   deleteRemoteConfig,
   getRemoteConfigCatalog,
   listRemoteConfigs,
   saveRemoteConfig,
 } from '@/services/remoteConfig';
 import { formatTime } from '@/utils/format';
-
-const KEY_TITLE = 'notification.titleTemplate';
-const KEY_BODY = 'notification.bodyTemplate';
-const KEY_CHANNEL = 'notification.channelName';
+import LockedScreenConfigCard from './LockedScreenConfigCard';
+import {
+  DEFAULT_LOCKED_SCREEN_CONFIG,
+  DYNAMIC_VARIABLES,
+  KEY_LOCKED_SCREEN_CONFIG,
+  KEY_NOTIFICATION_BODY,
+  KEY_NOTIFICATION_CHANNEL,
+  KEY_NOTIFICATION_SUBTEXT,
+  KEY_NOTIFICATION_TITLE,
+  buildPreviewTemplateVars,
+  formatLockedScreenSummary,
+  renderTemplate,
+} from './templateHelpers';
 
 const KEY_OPS_PWD_REQUIRED = 'security.opsPasswordRequired';
 const KEY_OPS_PWD_HASH = 'security.opsPasswordHash';
@@ -130,6 +140,7 @@ function parseIntConfig(raw: string | undefined, fallback: number): number {
 const DEFAULT_NOTIFICATION_CFG = {
   titleTemplate: 'PhoneManager · {mode}',
   bodyTemplate: '{status} · {network}',
+  subTextTemplate: '',
   channelName: 'PhoneManager 企业托管服务',
 };
 
@@ -138,6 +149,7 @@ interface NotificationPreset {
   label: string;
   titleTemplate: string;
   bodyTemplate: string;
+  subTextTemplate: string;
   channelName: string;
 }
 
@@ -147,6 +159,7 @@ const NOTIFICATION_PRESETS: NotificationPreset[] = [
     label: '企业品牌 + 本机名',
     titleTemplate: '星辰企业托管 · {deviceName}',
     bodyTemplate: '{groupName} · {status} · {network}',
+    subTextTemplate: '企业托管',
     channelName: '企业设备托管服务',
   },
   {
@@ -154,6 +167,7 @@ const NOTIFICATION_PRESETS: NotificationPreset[] = [
     label: '分组 + 本机名 + 资产号',
     titleTemplate: '{groupName} · {deviceName} · {assetCode}',
     bodyTemplate: '{mode} · {status} · {network} · {publicIp}',
+    subTextTemplate: '',
     channelName: 'PhoneManager 资产监控服务',
   },
   {
@@ -161,6 +175,7 @@ const NOTIFICATION_PRESETS: NotificationPreset[] = [
     label: '归属人 + 微信号 + 今日流量',
     titleTemplate: '{assetCode} · {ownerName} · {wechatAccount}',
     bodyTemplate: '{status} · 今日 {todayTraffic} · {network}',
+    subTextTemplate: '{groupName}',
     channelName: 'PhoneManager 业务手机托管',
   },
   {
@@ -168,62 +183,28 @@ const NOTIFICATION_PRESETS: NotificationPreset[] = [
     label: '默认经典样式',
     titleTemplate: DEFAULT_NOTIFICATION_CFG.titleTemplate,
     bodyTemplate: DEFAULT_NOTIFICATION_CFG.bodyTemplate,
+    subTextTemplate: DEFAULT_NOTIFICATION_CFG.subTextTemplate,
     channelName: DEFAULT_NOTIFICATION_CFG.channelName,
   },
 ];
 
-interface VariableToken {
-  token: string;
-  label: string;
-  sample: string;
-}
-
-const DYNAMIC_VARIABLES: VariableToken[] = [
-  { token: '{deviceName}', label: '设备名', sample: '华东直播专机-01' },
-  { token: '{groupName}', label: '分组名', sample: '华东直播组' },
-  { token: '{assetCode}', label: '手机编号', sample: 'PM-2026-088' },
-  { token: '{ownerName}', label: '归属人', sample: '张敏' },
-  { token: '{wechatAccount}', label: '微信号', sample: 'wx_sales_01' },
-  { token: '{todayTraffic}', label: '今日流量', sample: '128.5 MB' },
-  { token: '{mode}', label: '托管模式', sample: '企业专机' },
-  { token: '{status}', label: '连接状态', sample: '在线已连接' },
-  { token: '{network}', label: '网络状态', sample: '5G 蜂窝就绪' },
-  { token: '{publicIp}', label: '公网出口 IP', sample: '112.64.18.92' },
-  { token: '{version}', label: '客户端版本', sample: 'v2.3.0' },
-];
-
-/**
- * 与 Android 端 NotificationTemplateRenderer 保持一致的模板渲染与空变量分隔符智能折叠算法
- */
-function renderNotificationTemplate(
-  template: string,
-  vars: Record<string, string>,
-  fallback: string,
+function formatRemotePushToast(
+  prefix: string,
+  res?: Pick<API.RemoteConfigBatchResult, 'pushedOnline' | 'totalOnline'>,
 ): string {
-  const raw = (template || '').trim();
-  if (!raw) return fallback;
-
-  let out = raw;
-  Object.entries(vars).forEach(([key, val]) => {
-    out = out.split(key).join(val);
-  });
-
-  // 折叠连续分隔符及空变量留下的多余首尾分隔符（· / - / | / / / 、），保留非空值内部的连字符（如 PM-2026-088）
-  out = out
-    .replace(/\s*([·|—])\s*(?:[·|—/\-]\s*)+/g, ' $1 ')
-    .replace(/\s+([/\-])\s+(?:[·|—/\-]\s+)+/g, ' $1 ')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/^[\s·|/\-—、,，]+/, '')
-    .replace(/[\s·|/\-—、,，]+$/, '')
-    .trim();
-
-  return out || fallback;
+  const pushed = res?.pushedOnline ?? 0;
+  const total = res?.totalOnline ?? 0;
+  if (total > pushed) {
+    return `${prefix}，已实时推送至 ${pushed}/${total} 台在线设备（离线设备重连后自动同步）`;
+  }
+  return `${prefix}，已实时推送至 ${pushed} 台在线设备（离线设备重连后自动同步）`;
 }
 
 const RemoteConfigPage: React.FC = () => {
   const actionRef = useRef<ActionType>();
   const titleInputRef = useRef<InputRef>(null);
   const bodyInputRef = useRef<InputRef>(null);
+  const subTextInputRef = useRef<InputRef>(null);
 
   const [groups, setGroups] = useState<API.DeviceGroup[]>([]);
   const [catalog, setCatalog] = useState<API.RemoteConfigCatalogItem[]>([]);
@@ -237,14 +218,19 @@ const RemoteConfigPage: React.FC = () => {
   // 顶部通知栏可视化编辑器状态
   const [titleTemplate, setTitleTemplate] = useState(DEFAULT_NOTIFICATION_CFG.titleTemplate);
   const [bodyTemplate, setBodyTemplate] = useState(DEFAULT_NOTIFICATION_CFG.bodyTemplate);
+  const [subTextTemplate, setSubTextTemplate] = useState(DEFAULT_NOTIFICATION_CFG.subTextTemplate);
   const [channelName, setChannelName] = useState(DEFAULT_NOTIFICATION_CFG.channelName);
-  const [activeField, setActiveField] = useState<'title' | 'body'>('title');
+  const [activeField, setActiveField] = useState<'title' | 'body' | 'subText'>('title');
   const [previewTheme, setPreviewTheme] = useState<'light' | 'dark'>('light');
   const [simulateEmptyAsset, setSimulateEmptyAsset] = useState(false);
   const [notifSaving, setNotifSaving] = useState(false);
   const [notifResetting, setNotifResetting] = useState(false);
   const [notifLoading, setNotifLoading] = useState(false);
   const [scopeNotifRecords, setScopeNotifRecords] = useState<Record<string, API.RemoteConfigItem>>({});
+
+  // 未解锁界面策略配置状态
+  const [lockedScreenRaw, setLockedScreenRaw] = useState<string>('');
+  const [hasLockedScreenOverride, setHasLockedScreenOverride] = useState<boolean>(false);
 
   // 客户端安全、息屏保活、流量默认限额与敏感项显隐面板状态
   const [opsPasswordRequired, setOpsPasswordRequired] = useState<boolean>(
@@ -311,16 +297,28 @@ const RemoteConfigPage: React.FC = () => {
       const pickVal = (key: string, builtInDefault: string) =>
         currentMap.get(key)?.value ?? globalMap.get(key)?.value ?? builtInDefault;
 
-      setTitleTemplate(pickVal(KEY_TITLE, DEFAULT_NOTIFICATION_CFG.titleTemplate));
-      setBodyTemplate(pickVal(KEY_BODY, DEFAULT_NOTIFICATION_CFG.bodyTemplate));
-      setChannelName(pickVal(KEY_CHANNEL, DEFAULT_NOTIFICATION_CFG.channelName));
+      setTitleTemplate(pickVal(KEY_NOTIFICATION_TITLE, DEFAULT_NOTIFICATION_CFG.titleTemplate));
+      setBodyTemplate(pickVal(KEY_NOTIFICATION_BODY, DEFAULT_NOTIFICATION_CFG.bodyTemplate));
+      setSubTextTemplate(pickVal(KEY_NOTIFICATION_SUBTEXT, DEFAULT_NOTIFICATION_CFG.subTextTemplate));
+      setChannelName(pickVal(KEY_NOTIFICATION_CHANNEL, DEFAULT_NOTIFICATION_CFG.channelName));
 
       const recObj: Record<string, API.RemoteConfigItem> = {};
-      [KEY_TITLE, KEY_BODY, KEY_CHANNEL].forEach((k) => {
+      [
+        KEY_NOTIFICATION_TITLE,
+        KEY_NOTIFICATION_BODY,
+        KEY_NOTIFICATION_SUBTEXT,
+        KEY_NOTIFICATION_CHANNEL,
+      ].forEach((k) => {
         const hit = currentMap.get(k);
         if (hit) recObj[k] = hit;
       });
       setScopeNotifRecords(recObj);
+
+      // 同步加载未解锁界面策略配置
+      setLockedScreenRaw(pickVal(KEY_LOCKED_SCREEN_CONFIG, ''));
+      setHasLockedScreenOverride(
+        Boolean(targetGroupId > 0 && groupMap.has(KEY_LOCKED_SCREEN_CONFIG)),
+      );
 
       // 同步加载客户端安全、息屏保活、流量默认限额与敏感项显隐面板配置
       const pickPolicyVal = (key: string) =>
@@ -401,10 +399,12 @@ const RemoteConfigPage: React.FC = () => {
   }, [scopeGroupId, loadNotificationEditorState]);
 
   const handleInsertVariable = (token: string) => {
-    const isTitle = activeField === 'title';
-    const currentText = isTitle ? titleTemplate : bodyTemplate;
-    const setter = isTitle ? setTitleTemplate : setBodyTemplate;
-    const ref = isTitle ? titleInputRef : bodyInputRef;
+    const fieldMap = {
+      title: { text: titleTemplate, setter: setTitleTemplate, ref: titleInputRef },
+      body: { text: bodyTemplate, setter: setBodyTemplate, ref: bodyInputRef },
+      subText: { text: subTextTemplate, setter: setSubTextTemplate, ref: subTextInputRef },
+    } as const;
+    const { text: currentText, setter, ref } = fieldMap[activeField];
     const inputEl = ref.current?.input;
 
     if (inputEl && typeof inputEl.selectionStart === 'number' && typeof inputEl.selectionEnd === 'number') {
@@ -427,8 +427,9 @@ const RemoteConfigPage: React.FC = () => {
   const applyPreset = (preset: NotificationPreset) => {
     setTitleTemplate(preset.titleTemplate);
     setBodyTemplate(preset.bodyTemplate);
+    setSubTextTemplate(preset.subTextTemplate);
     setChannelName(preset.channelName);
-    message.info(`已填充「${preset.label}」模板，点击「保存并热下发」即可生效`);
+    message.info(`已填充「${preset.label}」模板，点击「保存并热下发」即可实时推送`);
   };
 
   const handleSaveNotificationTemplates = async () => {
@@ -440,41 +441,45 @@ const RemoteConfigPage: React.FC = () => {
     try {
       const items: { key: string; value: string; fallbackDesc: string }[] = [
         {
-          key: KEY_TITLE,
+          key: KEY_NOTIFICATION_TITLE,
           value: titleTemplate.trim(),
           fallbackDesc: '下拉通知栏第一行标题模板（支持动态变量）',
         },
         {
-          key: KEY_BODY,
+          key: KEY_NOTIFICATION_BODY,
           value: bodyTemplate.trim(),
           fallbackDesc: '下拉通知栏第二行正文模板（支持动态变量）',
         },
         {
-          key: KEY_CHANNEL,
+          key: KEY_NOTIFICATION_SUBTEXT,
+          value: subTextTemplate.trim(),
+          fallbackDesc: 'Android 通知卡片顶部可选副标题头标模板（支持动态变量，留空不显示）',
+        },
+        {
+          key: KEY_NOTIFICATION_CHANNEL,
           value: channelName.trim(),
           fallbackDesc: 'Android 系统常驻通知渠道显示名称',
         },
       ];
 
-      await Promise.all(
-        items.map((item) => {
+      const res = await batchSaveRemoteConfigs({
+        groupId: scopeGroupId,
+        items: items.map((item) => {
           const existing = scopeNotifRecords[item.key];
           const meta = catalogMap.get(item.key);
-          return saveRemoteConfig({
-            id: existing?.id,
-            groupId: scopeGroupId,
+          return {
             cfgKey: item.key,
             value: item.value,
             valueType: 'string',
             description: existing?.description || meta?.description || item.fallbackDesc,
-          });
+          };
         }),
-      );
-      message.success(
+      });
+      const prefix =
         scopeGroupId > 0
-          ? `已保存分组「${groupNameMap.get(scopeGroupId) || `#${scopeGroupId}`}」的通知栏覆盖文案，将在下一次心跳热下发`
-          : '已保存全局默认通知栏文案，全网在线手机将在下一次心跳热下发并即时刷新',
-      );
+          ? `已保存分组「${groupNameMap.get(scopeGroupId) || `#${scopeGroupId}`}」的通知栏覆盖文案`
+          : '已保存全局默认通知栏文案';
+      message.success(formatRemotePushToast(prefix, res));
       await loadNotificationEditorState(scopeGroupId);
       actionRef.current?.reload();
     } finally {
@@ -486,45 +491,61 @@ const RemoteConfigPage: React.FC = () => {
     setNotifResetting(true);
     try {
       if (scopeGroupId > 0) {
-        // 分组作用域：删除分组级覆盖，回退继承全局默认
-        const idsToDelete = [KEY_TITLE, KEY_BODY, KEY_CHANNEL]
-          .map((k) => scopeNotifRecords[k]?.id)
-          .filter((id): id is number => Boolean(id));
-        if (idsToDelete.length > 0) {
-          await Promise.all(idsToDelete.map((id) => deleteRemoteConfig(id)));
-          message.success('已清除当前分组的通知栏覆盖配置，恢复继承全局默认样式');
+        const keysToDelete = [
+          KEY_NOTIFICATION_TITLE,
+          KEY_NOTIFICATION_BODY,
+          KEY_NOTIFICATION_SUBTEXT,
+          KEY_NOTIFICATION_CHANNEL,
+        ].filter((k) => Boolean(scopeNotifRecords[k]));
+        if (keysToDelete.length > 0) {
+          const res = await batchSaveRemoteConfigs({
+            groupId: scopeGroupId,
+            items: [],
+            deleteKeys: keysToDelete,
+          });
+          message.success(
+            formatRemotePushToast('已清除当前分组的通知栏覆盖配置并恢复继承全局默认', res),
+          );
         } else {
           message.info('当前分组未设置独立覆盖，已处于继承全局默认状态');
         }
       } else {
-        // 全局作用域：写回默认经典样式
-        await Promise.all([
-          saveRemoteConfig({
-            id: scopeNotifRecords[KEY_TITLE]?.id,
-            groupId: 0,
-            cfgKey: KEY_TITLE,
-            value: DEFAULT_NOTIFICATION_CFG.titleTemplate,
-            valueType: 'string',
-            description: catalogMap.get(KEY_TITLE)?.description || '下拉通知栏第一行标题模板',
-          }),
-          saveRemoteConfig({
-            id: scopeNotifRecords[KEY_BODY]?.id,
-            groupId: 0,
-            cfgKey: KEY_BODY,
-            value: DEFAULT_NOTIFICATION_CFG.bodyTemplate,
-            valueType: 'string',
-            description: catalogMap.get(KEY_BODY)?.description || '下拉通知栏第二行正文模板',
-          }),
-          saveRemoteConfig({
-            id: scopeNotifRecords[KEY_CHANNEL]?.id,
-            groupId: 0,
-            cfgKey: KEY_CHANNEL,
-            value: DEFAULT_NOTIFICATION_CFG.channelName,
-            valueType: 'string',
-            description: catalogMap.get(KEY_CHANNEL)?.description || 'Android 系统通知渠道名称',
-          }),
-        ]);
-        message.success('全局通知栏文案已恢复为默认经典样式');
+        const res = await batchSaveRemoteConfigs({
+          groupId: 0,
+          items: [
+            {
+              cfgKey: KEY_NOTIFICATION_TITLE,
+              value: DEFAULT_NOTIFICATION_CFG.titleTemplate,
+              valueType: 'string',
+              description:
+                catalogMap.get(KEY_NOTIFICATION_TITLE)?.description || '下拉通知栏第一行标题模板',
+            },
+            {
+              cfgKey: KEY_NOTIFICATION_BODY,
+              value: DEFAULT_NOTIFICATION_CFG.bodyTemplate,
+              valueType: 'string',
+              description:
+                catalogMap.get(KEY_NOTIFICATION_BODY)?.description || '下拉通知栏第二行正文模板',
+            },
+            {
+              cfgKey: KEY_NOTIFICATION_SUBTEXT,
+              value: DEFAULT_NOTIFICATION_CFG.subTextTemplate,
+              valueType: 'string',
+              description:
+                catalogMap.get(KEY_NOTIFICATION_SUBTEXT)?.description ||
+                'Android 通知卡片顶部可选副标题头标模板（留空不显示）',
+            },
+            {
+              cfgKey: KEY_NOTIFICATION_CHANNEL,
+              value: DEFAULT_NOTIFICATION_CFG.channelName,
+              valueType: 'string',
+              description:
+                catalogMap.get(KEY_NOTIFICATION_CHANNEL)?.description ||
+                'Android 系统通知渠道名称',
+            },
+          ],
+        });
+        message.success(formatRemotePushToast('全局通知栏文案已恢复为默认经典样式', res));
       }
       await loadNotificationEditorState(scopeGroupId);
       actionRef.current?.reload();
@@ -644,26 +665,25 @@ const RemoteConfigPage: React.FC = () => {
         });
       }
 
-      await Promise.all(
-        items.map((item) => {
+      const res = await batchSaveRemoteConfigs({
+        groupId: scopeGroupId,
+        items: items.map((item) => {
           const existing = scopePolicyRecords[item.key];
           const meta = catalogMap.get(item.key);
-          return saveRemoteConfig({
-            id: existing?.id,
-            groupId: scopeGroupId,
+          return {
             cfgKey: item.key,
             value: item.value,
             valueType: item.valueType,
             description: existing?.description || meta?.description || item.fallbackDesc,
-          });
+          };
         }),
-      );
+      });
       setOpsPasswordInput('');
-      message.success(
+      const prefix =
         scopeGroupId > 0
-          ? `已保存分组「${groupNameMap.get(scopeGroupId) || `#${scopeGroupId}`}」的安全、保活、流量与多服务器策略，将在下一次心跳热下发`
-          : '已保存全局默认安全、保活、流量、敏感项显隐与多服务器策略，全网在线手机将在下一次心跳即时生效',
-      );
+          ? `已保存分组「${groupNameMap.get(scopeGroupId) || `#${scopeGroupId}`}」的安全、保活、流量与多服务器策略`
+          : '已保存全局默认安全、保活、流量、敏感项显隐与多服务器策略';
+      message.success(formatRemotePushToast(prefix, res));
       await loadNotificationEditorState(scopeGroupId);
       actionRef.current?.reload();
     } finally {
@@ -676,23 +696,26 @@ const RemoteConfigPage: React.FC = () => {
     try {
       const existing = scopePolicyRecords[KEY_OPS_PWD_HASH];
       const meta = catalogMap.get(KEY_OPS_PWD_HASH);
-      await saveRemoteConfig({
-        id: existing?.id,
+      const res = await batchSaveRemoteConfigs({
         groupId: scopeGroupId,
-        cfgKey: KEY_OPS_PWD_HASH,
-        value: '',
-        valueType: 'string',
-        description:
-          existing?.description ||
-          meta?.description ||
-          '客户端管理员密码（详情页与运维诊断解锁）加盐 SHA-256 哈希（服务端自动转换，不存明文）',
+        items: [
+          {
+            cfgKey: KEY_OPS_PWD_HASH,
+            value: '',
+            valueType: 'string',
+            description:
+              existing?.description ||
+              meta?.description ||
+              '客户端管理员密码（详情页与运维诊断解锁）加盐 SHA-256 哈希（服务端自动转换，不存明文）',
+          },
+        ],
       });
       setOpsPasswordInput('');
-      message.success(
+      const prefix =
         scopeGroupId > 0
           ? '已清除当前分组的客户端管理员密码（如需恢复继承全局请点击恢复默认）'
-          : '已清除全局客户端管理员密码',
-      );
+          : '已清除全局客户端管理员密码';
+      message.success(formatRemotePushToast(prefix, res));
       await loadNotificationEditorState(scopeGroupId);
       actionRef.current?.reload();
     } finally {
@@ -704,12 +727,16 @@ const RemoteConfigPage: React.FC = () => {
     setPolicyResetting(true);
     try {
       if (scopeGroupId > 0) {
-        const idsToDelete = POLICY_KEYS.map((k) => scopePolicyRecords[k]?.id).filter(
-          (id): id is number => Boolean(id),
-        );
-        if (idsToDelete.length > 0) {
-          await Promise.all(idsToDelete.map((id) => deleteRemoteConfig(id)));
-          message.success('已清除当前分组的安全/保活/流量/多服务器独立覆盖，恢复继承全局默认');
+        const keysToDelete = POLICY_KEYS.filter((k) => Boolean(scopePolicyRecords[k]));
+        if (keysToDelete.length > 0) {
+          const res = await batchSaveRemoteConfigs({
+            groupId: scopeGroupId,
+            items: [],
+            deleteKeys: keysToDelete,
+          });
+          message.success(
+            formatRemotePushToast('已清除当前分组的安全/保活/流量/多服务器独立覆盖并恢复继承全局默认', res),
+          );
         } else {
           message.info('当前分组未设置独立覆盖，已处于继承全局默认状态');
         }
@@ -790,21 +817,22 @@ const RemoteConfigPage: React.FC = () => {
             fallbackDesc: '多服务器接入地址列表（换行或逗号分隔，支持内外网自动切换与热更新）',
           });
         }
-        await Promise.all(
-          resetItems.map((item) => {
+        const res = await batchSaveRemoteConfigs({
+          groupId: 0,
+          items: resetItems.map((item) => {
             const existing = scopePolicyRecords[item.key];
             const meta = catalogMap.get(item.key);
-            return saveRemoteConfig({
-              id: existing?.id,
-              groupId: 0,
+            return {
               cfgKey: item.key,
               value: item.value,
               valueType: item.valueType,
               description: existing?.description || meta?.description || item.fallbackDesc,
-            });
+            };
           }),
+        });
+        message.success(
+          formatRemotePushToast('全局安全、保活、流量默认限额、敏感项显隐与多服务器策略已恢复默认值', res),
         );
-        message.success('全局安全、保活、流量默认限额、敏感项显隐与多服务器策略已恢复默认值');
       }
       await loadNotificationEditorState(scopeGroupId);
       actionRef.current?.reload();
@@ -829,6 +857,9 @@ const RemoteConfigPage: React.FC = () => {
     }
     if (latest.cfgKey === KEY_OPS_PWD_HASH || latest.cfgKey === 'security.opsPassword') {
       setEditing({ ...latest, value: '' });
+    } else if (latest.cfgKey === KEY_LOCKED_SCREEN_CONFIG && latest.value?.trim()) {
+      const summary = formatLockedScreenSummary(latest.value);
+      setEditing({ ...latest, value: summary.isValidJson ? summary.prettyJson : latest.value });
     } else {
       setEditing(latest);
     }
@@ -839,28 +870,23 @@ const RemoteConfigPage: React.FC = () => {
   const previewVars = useMemo(() => {
     const selectedGroupName =
       scopeGroupId > 0 ? groupNameMap.get(scopeGroupId) || `分组 #${scopeGroupId}` : '华东直播组';
-    return {
-      '{deviceName}': '华东直播专机-01',
-      '{groupName}': selectedGroupName,
-      '{assetCode}': simulateEmptyAsset ? '' : 'PM-2026-088',
-      '{ownerName}': '张敏',
-      '{wechatAccount}': 'wx_sales_01',
-      '{todayTraffic}': '128.5 MB',
-      '{mode}': '企业专机',
-      '{status}': '在线已连接',
-      '{network}': '5G 蜂窝就绪',
-      '{publicIp}': '112.64.18.92',
-      '{version}': 'v2.3.0',
-    };
+    return buildPreviewTemplateVars({
+      groupName: selectedGroupName,
+      emptyAssetCode: simulateEmptyAsset,
+    });
   }, [scopeGroupId, groupNameMap, simulateEmptyAsset]);
 
   const renderedTitle = useMemo(
-    () => renderNotificationTemplate(titleTemplate, previewVars, 'PhoneManager · 企业专机'),
+    () => renderTemplate(titleTemplate, previewVars, 'PhoneManager · 企业专机'),
     [titleTemplate, previewVars],
   );
   const renderedBody = useMemo(
-    () => renderNotificationTemplate(bodyTemplate, previewVars, '在线已连接 · 5G 蜂窝就绪'),
+    () => renderTemplate(bodyTemplate, previewVars, '在线已连接 · 5G 蜂窝就绪'),
     [bodyTemplate, previewVars],
+  );
+  const renderedSubText = useMemo(
+    () => renderTemplate(subTextTemplate, previewVars, ''),
+    [subTextTemplate, previewVars],
   );
   const renderedChannel = useMemo(
     () => channelName.trim() || DEFAULT_NOTIFICATION_CFG.channelName,
@@ -920,7 +946,7 @@ const RemoteConfigPage: React.FC = () => {
     {
       title: '配置值',
       dataIndex: 'value',
-      width: 168,
+      width: 210,
       render: (_, r) => {
         const text = String(r.value ?? '');
         if (r.cfgKey === KEY_OPS_PWD_HASH || r.cfgKey === 'security.opsPassword') {
@@ -934,10 +960,57 @@ const RemoteConfigPage: React.FC = () => {
             </Tag>
           );
         }
+        if (r.cfgKey === KEY_LOCKED_SCREEN_CONFIG) {
+          const summary = formatLockedScreenSummary(text);
+          if (summary.isEmpty) {
+            return (
+              <Tag color="default" style={{ marginInlineEnd: 0 }}>
+                默认（标准业务档案）
+              </Tag>
+            );
+          }
+          return (
+            <Tooltip
+              overlayStyle={{ maxWidth: 480 }}
+              title={
+                <pre
+                  style={{
+                    margin: 0,
+                    fontSize: 11,
+                    whiteSpace: 'pre-wrap',
+                    maxHeight: 360,
+                    overflow: 'auto',
+                  }}
+                >
+                  {summary.prettyJson}
+                </pre>
+              }
+            >
+              <Space size={[4, 4]} wrap>
+                <Tag
+                  color={summary.isValidJson ? 'blue' : 'error'}
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  {summary.isValidJson ? summary.presetLabel : 'JSON 格式异常'}
+                </Tag>
+                {summary.noticeEnabled && (
+                  <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                    含公告
+                  </Tag>
+                )}
+                {summary.unlockHidden && (
+                  <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                    隐藏解锁键
+                  </Tag>
+                )}
+              </Space>
+            </Tooltip>
+          );
+        }
         return (
           <Tooltip title={text}>
-            <span style={{ display: 'inline-block', maxWidth: 148, verticalAlign: 'middle' }}>
-              <Tag className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 148, marginInlineEnd: 0 }}>
+            <span style={{ display: 'inline-block', maxWidth: 186, verticalAlign: 'middle' }}>
+              <Tag className="pm-mono pm-tag-ellipsis" style={{ maxWidth: 186, marginInlineEnd: 0 }}>
                 {text}
               </Tag>
             </span>
@@ -1002,7 +1075,7 @@ const RemoteConfigPage: React.FC = () => {
   return (
     <PageContainer
       title="Agent 远程配置与通知栏热下发"
-      subTitle="可视化定制 Android 下拉通知栏企业品牌与两行动态文案，并管理蜂窝出网策略、心跳节拍、日志级别等全局/分组覆盖配置，下一次心跳即时生效"
+      subTitle="可视化定制 Android 下拉通知栏文案与未解锁界面展示策略，并管理安全、保活、流量限额与敏感项显隐；保存后经 Smux 反向隧道实时热推至在线手机"
     >
       {/* 顶部核心卡片：Agent 下拉通知栏文案与企业品牌可视化编辑器 */}
       <ProCard
@@ -1094,7 +1167,7 @@ const RemoteConfigPage: React.FC = () => {
                 </Space>
               </div>
 
-              {/* 三项模板输入框 */}
+              {/* 四项模板输入框 */}
               <div>
                 <div
                   style={{
@@ -1107,7 +1180,7 @@ const RemoteConfigPage: React.FC = () => {
                   <span>
                     <b>第一行标题模板</b>{' '}
                     <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
-                      {KEY_TITLE}
+                      {KEY_NOTIFICATION_TITLE}
                     </Typography.Text>
                   </span>
                   {activeField === 'title' && (
@@ -1138,7 +1211,7 @@ const RemoteConfigPage: React.FC = () => {
                   <span>
                     <b>第二行正文模板</b>{' '}
                     <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
-                      {KEY_BODY}
+                      {KEY_NOTIFICATION_BODY}
                     </Typography.Text>
                   </span>
                   {activeField === 'body' && (
@@ -1158,13 +1231,47 @@ const RemoteConfigPage: React.FC = () => {
               </div>
 
               <div>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    marginBottom: 4,
+                    fontSize: 13,
+                  }}
+                >
+                  <span>
+                    <b>顶部头标副文本模板（可选）</b>{' '}
+                    <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
+                      {KEY_NOTIFICATION_SUBTEXT}
+                    </Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
+                      （显示于通知卡片顶部应用名右侧，留空不显示）
+                    </Typography.Text>
+                  </span>
+                  {activeField === 'subText' && (
+                    <Tag color="processing" style={{ marginInlineEnd: 0, fontSize: 11 }}>
+                      当前插入目标
+                    </Tag>
+                  )}
+                </div>
+                <Input
+                  ref={subTextInputRef}
+                  value={subTextTemplate}
+                  onFocus={() => setActiveField('subText')}
+                  onChange={(e) => setSubTextTemplate(e.target.value)}
+                  placeholder="可选，留空不显示；例如：{groupName} 或 企业托管"
+                  maxLength={80}
+                />
+              </div>
+
+              <div>
                 <div style={{ marginBottom: 4, fontSize: 13 }}>
                   <b>系统通知渠道名称</b>{' '}
                   <Typography.Text code className="pm-mono" style={{ fontSize: 11 }}>
-                    {KEY_CHANNEL}
+                    {KEY_NOTIFICATION_CHANNEL}
                   </Typography.Text>
                   <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
-                    （显示于 Android 系统通知设置与渠道头标）
+                    （控制 Android 系统「应用通知设置」中的渠道分类名称）
                   </Typography.Text>
                 </div>
                 <Input
@@ -1186,7 +1293,13 @@ const RemoteConfigPage: React.FC = () => {
               >
                 <div style={{ fontSize: 12, color: '#475569', marginBottom: 8 }}>
                   点击下方动态变量标签，立即插入到当前焦点框（
-                  <b>{activeField === 'title' ? '第一行标题' : '第二行正文'}</b>
+                  <b>
+                    {activeField === 'title'
+                      ? '第一行标题'
+                      : activeField === 'body'
+                      ? '第二行正文'
+                      : '顶部头标副文本'}
+                  </b>
                   ）光标处；当设备资产号或分组为空时客户端将自动折叠多余分隔符：
                 </div>
                 <Space wrap size={[6, 8]}>
@@ -1321,12 +1434,23 @@ const RemoteConfigPage: React.FC = () => {
                     <span
                       style={{
                         fontSize: 12,
-                        color: isDarkPreview ? '#cbd5e1' : '#475569',
-                        fontWeight: 500,
+                        color: isDarkPreview ? '#e2e8f0' : '#334155',
+                        fontWeight: 600,
                       }}
                     >
-                      {renderedChannel}
+                      PhoneManager
                     </span>
+                    {renderedSubText && (
+                      <span
+                        style={{
+                          fontSize: 12,
+                          color: isDarkPreview ? '#cbd5e1' : '#475569',
+                          fontWeight: 500,
+                        }}
+                      >
+                        · {renderedSubText}
+                      </span>
+                    )}
                     <span style={{ fontSize: 11, color: isDarkPreview ? '#64748b' : '#94a3b8' }}>
                       · 现在
                     </span>
@@ -1375,6 +1499,21 @@ const RemoteConfigPage: React.FC = () => {
                 </div>
               </div>
 
+              <div
+                style={{
+                  marginTop: 10,
+                  fontSize: 11.5,
+                  color: isDarkPreview ? '#cbd5e1' : '#475569',
+                  background: isDarkPreview ? 'rgba(15,23,42,0.45)' : 'rgba(255,255,255,0.65)',
+                  borderRadius: 8,
+                  padding: '6px 10px',
+                }}
+              >
+                系统通知渠道设置名：<b>{renderedChannel}</b>（仅用于 Android
+                系统「应用通知设置」中的渠道分类；卡片顶部应用名旁的短标由{' '}
+                <code className="pm-mono">subTextTemplate</code> 控制）
+              </div>
+
               <Divider
                 style={{
                   margin: '12px 0 10px',
@@ -1407,14 +1546,33 @@ const RemoteConfigPage: React.FC = () => {
                   color: isDarkPreview ? '#94a3b8' : '#64748b',
                 }}
               >
-                注：后台修改设备名称、资产号或分组后，手机将在下一次心跳同步新元信息并即时刷新上方两行文案。
+                注：保存文案或修改设备名称、资产号、归属人、分组后，服务端将通过 Smux 反向隧道实时热推，在线手机 1 秒内刷新通知栏。
               </div>
             </div>
           </Col>
         </Row>
       </ProCard>
 
-      {/* 第二核心卡片：客户端安全、息屏保活、流量默认限额与敏感项显隐 */}
+      {/* 第二核心卡片：Agent 未解锁界面（极简锁定模式）展示策略配置与手机预览 */}
+      <LockedScreenConfigCard
+        scopeGroupId={scopeGroupId}
+        groups={groups}
+        groupNameMap={groupNameMap}
+        currentRawJson={lockedScreenRaw}
+        hasScopeOverride={hasLockedScreenOverride}
+        globalShowPublicIp={showPublicIp}
+        globalShowProxyPort={showProxyPort}
+        globalShowHardwareIds={showHardwareIds}
+        loading={notifLoading}
+        description={catalogMap.get(KEY_LOCKED_SCREEN_CONFIG)?.description}
+        onScopeChange={setScopeGroupId}
+        onSaved={async () => {
+          await loadNotificationEditorState(scopeGroupId);
+          actionRef.current?.reload();
+        }}
+      />
+
+      {/* 第三核心卡片：客户端安全、息屏保活、流量默认限额与敏感项显隐 */}
       <ProCard
         bordered
         loading={notifLoading && Object.keys(scopePolicyRecords).length === 0 && !titleTemplate}
@@ -1926,7 +2084,7 @@ const RemoteConfigPage: React.FC = () => {
         type="info"
         showIcon
         style={{ marginBottom: 16 }}
-        message="目录校验：带有「已接通」绿色徽章的配置键已被 Android Agent v2 原生解析并随心跳实时热下发（包含通知栏模板、客户端管理员密码锁、多服务器地址热更新、息屏保活、流量默认限额与敏感项显隐策略）。"
+        message="目录校验：带有「已接通」绿色徽章的配置键已被 Android Agent v2 原生解析，保存后立即经 Smux 反向隧道热推送至在线手机（包含通知栏模板与头标副文本、未解锁界面展示策略、管理员密码锁、多服务器地址、息屏保活、流量限额与敏感项显隐）。"
       />
 
       <ProTable<API.RemoteConfigItem>
@@ -1935,7 +2093,7 @@ const RemoteConfigPage: React.FC = () => {
         rowKey="id"
         search={false}
         tableLayout="fixed"
-        scroll={{ x: 920 }}
+        scroll={{ x: 960 }}
         params={{ groupId: scopeGroupId }}
         toolBarRender={() => [
           <Select
@@ -1953,7 +2111,7 @@ const RemoteConfigPage: React.FC = () => {
             type="primary"
             icon={<PlusOutlined />}
             onClick={() => {
-              setEditing({ groupId: scopeGroupId, valueType: 'string' });
+              setEditing({ groupId: scopeGroupId });
               setModalOpen(true);
             }}
           >
@@ -1987,15 +2145,25 @@ const RemoteConfigPage: React.FC = () => {
           const meta = catalogMap.get(values.cfgKey);
           const isPasswordKey =
             values.cfgKey === KEY_OPS_PWD_HASH || values.cfgKey === 'security.opsPassword';
+          let finalValue = isPasswordKey
+            ? String(values.value ?? '').trim()
+            : String(values.value ?? '');
+          if (values.cfgKey === KEY_LOCKED_SCREEN_CONFIG && finalValue.trim()) {
+            try {
+              finalValue = JSON.stringify(JSON.parse(finalValue));
+            } catch {
+              // validated by form rule
+            }
+          }
           await saveRemoteConfig({
             id: editing?.id,
             groupId: values.groupId || 0,
             cfgKey: values.cfgKey,
-            value: isPasswordKey ? String(values.value ?? '').trim() : values.value,
+            value: finalValue,
             valueType: values.valueType || meta?.valueType || 'string',
             description: values.description || meta?.description,
           });
-          message.success('远程配置已保存，将随下一次心跳热下发至设备');
+          message.success('远程配置已保存，已触发在线设备实时热推送');
           setModalOpen(false);
           setEditing(null);
           actionRef.current?.reload();
@@ -2059,12 +2227,52 @@ const RemoteConfigPage: React.FC = () => {
                 />
               );
             }
+            if (activeKey === KEY_LOCKED_SCREEN_CONFIG) {
+              return (
+                <ProFormTextArea
+                  name="value"
+                  label="未解锁界面展示策略 JSON（留空沿用默认标准业务档案）"
+                  fieldProps={{
+                    rows: 8,
+                    className: 'pm-mono',
+                    placeholder: JSON.stringify(DEFAULT_LOCKED_SCREEN_CONFIG, null, 2),
+                  }}
+                  extra="建议使用上方「Agent 未解锁界面展示策略配置」可视化编辑器修改；直接编辑 JSON 时必须为合法 JSON 对象（或留空）。"
+                  rules={[
+                    {
+                      validator: async (_: unknown, val: unknown) => {
+                        const s = String(val ?? '').trim();
+                        if (!s) return;
+                        try {
+                          const parsed = JSON.parse(s);
+                          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                            throw new Error('not object');
+                          }
+                        } catch {
+                          throw new Error('请输入合法的 JSON 对象（或留空使用默认策略）');
+                        }
+                      },
+                    },
+                  ]}
+                />
+              );
+            }
+            if (activeKey === KEY_NOTIFICATION_SUBTEXT) {
+              return (
+                <ProFormText
+                  name="value"
+                  label="顶部头标副文本模板（可选，留空不显示）"
+                  placeholder="例如：{groupName} 或 企业托管"
+                />
+              );
+            }
             return <ProFormText name="value" label="配置值" rules={[{ required: true }]} />;
           }}
         </ProFormDependency>
         <ProFormSelect
           name="valueType"
           label="值类型"
+          placeholder="留空按内置目录自动识别"
           options={[
             { label: 'string', value: 'string' },
             { label: 'int', value: 'int' },

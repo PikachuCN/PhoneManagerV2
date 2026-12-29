@@ -4,12 +4,16 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -17,6 +21,8 @@ import (
 	"github.com/phonemanager/phonemanager-server/internal/model"
 	"github.com/phonemanager/phonemanager-server/internal/netiputil"
 	"github.com/phonemanager/phonemanager-server/internal/ota"
+	"github.com/phonemanager/phonemanager-server/internal/tunnel"
+	"gorm.io/gorm"
 )
 
 // ======================== OTA Releases ========================
@@ -533,11 +539,13 @@ func wiredRemoteConfigCatalog() []remoteConfigCatalogItem {
 		{Key: "ui.showPublicIp", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "客户端首页是否展示 4G 公网出口 IP 及归属地"},
 		{Key: "ui.showProxyPort", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "客户端首页是否展示专属代理端口"},
 		{Key: "ui.showHardwareIds", ValueType: "bool", DefaultValue: "true", WiredSince: "2.3.0", Description: "客户端首页是否展示 IMEI / SN / UUID 硬件标识"},
+		{Key: "ui.lockedScreenConfig", ValueType: "json", DefaultValue: "", WiredSince: "2.5.0", Description: "Android 客户端未解锁界面展示策略 JSON（支持预设模式、自定义标题与多行动态公告、业务档案分字段开关、可选开放板块与底部解锁按钮显隐；留空沿用默认标准业务档案模式）"},
 		{Key: "accessibility.maxFps", ValueType: "int", DefaultValue: "5", WiredSince: "2.0.0", Description: "无障碍远控截屏默认最高帧率（1~15）"},
 		{Key: "accessibility.webpQuality", ValueType: "int", DefaultValue: "65", WiredSince: "2.0.0", Description: "无障碍远控 WebP 截屏压缩质量（20~95）"},
 		{Key: "projection.autoConfirm", ValueType: "bool", DefaultValue: "true", WiredSince: "2.4.0", Description: "发起原生投屏或后台录屏 15 秒受控窗口期内，是否允许无障碍自动确认系统投屏弹窗"},
-		{Key: "notification.titleTemplate", ValueType: "string", DefaultValue: "PhoneManager · {mode}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{ownerName}/{wechatAccount}/{todayTraffic}/{mode}/{status}/{network}/{publicIp}/{version}）"},
-		{Key: "notification.bodyTemplate", ValueType: "string", DefaultValue: "{status} · {network}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第二行状态文案模板（支持 {ownerName}/{wechatAccount}/{todayTraffic} 等变量，空字段自动折叠分隔符）"},
+		{Key: "notification.titleTemplate", ValueType: "string", DefaultValue: "PhoneManager · {mode}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{ownerName}/{wechatAccount}/{phoneNumber}/{remark}/{todayTraffic}/{mode}/{status}/{network}/{publicIp}/{version}）"},
+		{Key: "notification.bodyTemplate", ValueType: "string", DefaultValue: "{status} · {network}", WiredSince: "2.2.0", Description: "Agent 下拉通知栏第二行状态文案模板（支持 {ownerName}/{wechatAccount}/{phoneNumber}/{remark}/{todayTraffic} 等变量，空字段自动折叠分隔符）"},
+		{Key: "notification.subTextTemplate", ValueType: "string", DefaultValue: "", WiredSince: "2.5.0", Description: "Android 通知卡片顶部可选副标题头标模板（支持动态变量，留空不显示）"},
 		{Key: "notification.channelName", ValueType: "string", DefaultValue: "PhoneManager 企业托管服务", WiredSince: "2.2.0", Description: "Android 系统通知渠道显示名称（支持热更新）"},
 	}
 }
@@ -583,6 +591,33 @@ func hashOpsPasswordIfPlaintext(raw string) (string, error) {
 	return fmt.Sprintf("sha256$%s$%s", saltHex, hex.EncodeToString(sum[:])), nil
 }
 
+func validateRemoteConfigValue(cfgKey, value string) error {
+	if strings.TrimSpace(cfgKey) != "ui.lockedScreenConfig" {
+		return nil
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+		return fmt.Errorf("ui.lockedScreenConfig 必须是合法的 JSON 对象")
+	}
+	return nil
+}
+
+func defaultRemoteConfigValueType(cfgKey string) string {
+	for _, item := range wiredRemoteConfigCatalog() {
+		if item.Key == cfgKey && item.ValueType != "" {
+			return item.ValueType
+		}
+	}
+	if cfgKey == "ui.lockedScreenConfig" {
+		return "json"
+	}
+	return "string"
+}
+
 func (s *Server) invalidateRemoteConfigCaches() {
 	if s.cfgCache != nil {
 		s.cfgCache.Invalidate()
@@ -590,6 +625,294 @@ func (s *Server) invalidateRemoteConfigCaches() {
 	if s.quotaGuard != nil {
 		s.quotaGuard.InvalidateAll()
 	}
+}
+
+// pushDeviceSync delivers a zero-RTT "sync_bundle" frame to capable online Agents, or falls back
+// to an ephemeral (non-DB-persisted) "heartbeat" trigger command for older APKs so changes take
+// effect immediately without polluting device_commands.
+func (s *Server) pushDeviceSync(dev *model.Device, reason string) bool {
+	if s.hub == nil || dev == nil {
+		return false
+	}
+	var (
+		sess *tunnel.AgentSession
+		ok   bool
+	)
+	if dev.ID > 0 {
+		sess, ok = s.hub.GetByDeviceID(dev.ID)
+	}
+	if !ok && strings.TrimSpace(dev.DeviceUUID) != "" {
+		sess, ok = s.hub.GetByUUID(dev.DeviceUUID)
+	}
+	if !ok || sess == nil || sess.IsClosed() {
+		return false
+	}
+
+	if sess.SupportsSyncBundle() && s.hbProc != nil {
+		bundle := s.hbProc.BuildSyncBundle(dev, reason)
+		if bundle != nil {
+			return sess.SendRPC(tunnel.MsgSyncBundle, "", bundle) == nil
+		}
+	}
+	return sess.SendRPC(tunnel.MsgCommand, "", map[string]any{
+		"commandId":   "",
+		"commandType": "heartbeat",
+		"payload": map[string]any{
+			"reason": reason,
+		},
+	}) == nil
+}
+
+// pushDevicesSyncBatch fans out pushDeviceSync concurrently across online devices in devices
+// using a bounded worker pool (max 16 goroutines).
+func (s *Server) pushDevicesSyncBatch(devices []model.Device, reason string) (pushed int, totalOnline int) {
+	if s.hub == nil || len(devices) == 0 {
+		return 0, 0
+	}
+	onlineTargets := make([]model.Device, 0, len(devices))
+	for i := range devices {
+		if s.isDeviceOnline(&devices[i]) {
+			onlineTargets = append(onlineTargets, devices[i])
+		}
+	}
+	totalOnline = len(onlineTargets)
+	if totalOnline == 0 {
+		return 0, 0
+	}
+
+	const maxWorkers = 16
+	workerCount := totalOnline
+	if workerCount > maxWorkers {
+		workerCount = maxWorkers
+	}
+
+	jobs := make(chan model.Device, totalOnline)
+	for _, d := range onlineTargets {
+		jobs <- d
+	}
+	close(jobs)
+
+	var pushedCount atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for d := range jobs {
+				if s.pushDeviceSync(&d, reason) {
+					pushedCount.Add(1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return int(pushedCount.Load()), totalOnline
+}
+
+// pushRemoteConfigUpdate queries online devices matching scopeGroupID (0 = all online devices;
+// >0 = only online devices in that group) and pushes live tunnel sync updates concurrently.
+func (s *Server) pushRemoteConfigUpdate(scopeGroupID uint, reason string) (pushed int, totalOnline int) {
+	if s.hub == nil || s.db == nil {
+		return 0, 0
+	}
+	onlineIDs := s.hub.OnlineDeviceIDs()
+	if len(onlineIDs) == 0 {
+		return 0, 0
+	}
+
+	const chunkSize = 500
+	devices := make([]model.Device, 0, len(onlineIDs))
+	for start := 0; start < len(onlineIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(onlineIDs) {
+			end = len(onlineIDs)
+		}
+		q := s.db.Where("id IN ? AND status >= 0", onlineIDs[start:end])
+		if scopeGroupID > 0 {
+			q = q.Where("group_id = ?", scopeGroupID)
+		}
+		var chunk []model.Device
+		if err := q.Find(&chunk).Error; err == nil && len(chunk) > 0 {
+			devices = append(devices, chunk...)
+		}
+	}
+	if len(devices) == 0 {
+		return 0, 0
+	}
+	return s.pushDevicesSyncBatch(devices, reason)
+}
+
+func (s *Server) triggerRemoteConfigPushAsync(scopeGroupID uint, reason string) {
+	if s.hub == nil || s.hub.OnlineCount() == 0 {
+		return
+	}
+	go s.pushRemoteConfigUpdate(scopeGroupID, reason)
+}
+
+func (s *Server) handleBatchRemoteConfigs(c *gin.Context) {
+	type batchRemoteConfigItemReq struct {
+		CfgKey      string `json:"cfgKey"`
+		Value       string `json:"value"`
+		ValueType   string `json:"valueType"`
+		Description string `json:"description"`
+	}
+	var req struct {
+		GroupID    uint                       `json:"groupId"`
+		Items      []batchRemoteConfigItemReq `json:"items"`
+		DeleteKeys []string                   `json:"deleteKeys"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		BadRequest(c, "批量远程配置参数格式错误: "+err.Error())
+		return
+	}
+
+	type preparedItem struct {
+		CfgKey      string
+		Value       string
+		ValueType   string
+		Description string
+	}
+	prepared := make([]preparedItem, 0, len(req.Items))
+	indexByKey := make(map[string]int, len(req.Items))
+
+	for _, item := range req.Items {
+		cfgKey := strings.TrimSpace(item.CfgKey)
+		if cfgKey == "" {
+			BadRequest(c, "配置项 cfgKey 不能为空")
+			return
+		}
+		cfgValue := item.Value
+		cfgType := strings.TrimSpace(item.ValueType)
+		cfgDesc := item.Description
+
+		if err := validateRemoteConfigValue(cfgKey, cfgValue); err != nil {
+			BadRequest(c, err.Error())
+			return
+		}
+
+		if isOpsPasswordKey(cfgKey) {
+			hashed, err := hashOpsPasswordIfPlaintext(cfgValue)
+			if err != nil {
+				ServerError(c, err.Error())
+				return
+			}
+			cfgKey = "security.opsPasswordHash"
+			cfgValue = hashed
+			cfgType = "string"
+			if strings.TrimSpace(cfgDesc) == "" {
+				cfgDesc = "客户端管理员密码（详情页与运维诊断解锁）加盐 SHA-256 哈希（sha256$<salt>$<hex>，提交明文时服务端自动加盐哈希）"
+			}
+		}
+
+		prep := preparedItem{
+			CfgKey:      cfgKey,
+			Value:       cfgValue,
+			ValueType:   cfgType,
+			Description: cfgDesc,
+		}
+		if prevIdx, dup := indexByKey[cfgKey]; dup {
+			prepared[prevIdx] = prep
+		} else {
+			indexByKey[cfgKey] = len(prepared)
+			prepared = append(prepared, prep)
+		}
+	}
+
+	cleanDeleteSet := make(map[string]struct{}, len(req.DeleteKeys))
+	cleanDeleteKeys := make([]string, 0, len(req.DeleteKeys))
+	for _, rawKey := range req.DeleteKeys {
+		k := strings.TrimSpace(rawKey)
+		if k == "" {
+			continue
+		}
+		if isOpsPasswordKey(k) {
+			for _, ak := range []string{"security.opsPassword", "security.opsPasswordHash"} {
+				if _, seen := cleanDeleteSet[ak]; !seen {
+					cleanDeleteSet[ak] = struct{}{}
+					cleanDeleteKeys = append(cleanDeleteKeys, ak)
+				}
+			}
+			continue
+		}
+		if _, seen := cleanDeleteSet[k]; !seen {
+			cleanDeleteSet[k] = struct{}{}
+			cleanDeleteKeys = append(cleanDeleteKeys, k)
+		}
+	}
+
+	if len(prepared) == 0 && len(cleanDeleteKeys) == 0 {
+		BadRequest(c, "请至少提供一项待保存或待删除的配置")
+		return
+	}
+
+	now := time.Now().UTC()
+	saved := make([]model.AgentRemoteConfig, 0, len(prepared))
+	var deletedCount int64
+
+	if err := s.db.Transaction(func(tx *gorm.DB) error {
+		if len(cleanDeleteKeys) > 0 {
+			res := tx.Where("group_id = ? AND cfg_key IN ?", req.GroupID, cleanDeleteKeys).Delete(&model.AgentRemoteConfig{})
+			if res.Error != nil {
+				return res.Error
+			}
+			deletedCount = res.RowsAffected
+		}
+
+		for _, it := range prepared {
+			var existing model.AgentRemoteConfig
+			err := tx.Where("group_id = ? AND cfg_key = ?", req.GroupID, it.CfgKey).First(&existing).Error
+			if err == nil {
+				existing.Value = it.Value
+				if it.ValueType != "" {
+					existing.ValueType = it.ValueType
+				} else if existing.ValueType == "" {
+					existing.ValueType = defaultRemoteConfigValueType(it.CfgKey)
+				}
+				if it.Description != "" {
+					existing.Description = it.Description
+				}
+				existing.UpdatedAt = now
+				if err := tx.Save(&existing).Error; err != nil {
+					return err
+				}
+				saved = append(saved, existing)
+				continue
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+
+			valType := it.ValueType
+			if valType == "" {
+				valType = defaultRemoteConfigValueType(it.CfgKey)
+			}
+			row := model.AgentRemoteConfig{
+				GroupID:     req.GroupID,
+				CfgKey:      it.CfgKey,
+				Value:       it.Value,
+				ValueType:   valType,
+				Description: it.Description,
+				UpdatedAt:   now,
+			}
+			if err := tx.Create(&row).Error; err != nil {
+				return err
+			}
+			saved = append(saved, row)
+		}
+		return nil
+	}); err != nil {
+		BadRequest(c, "批量保存远程配置失败: "+err.Error())
+		return
+	}
+
+	s.invalidateRemoteConfigCaches()
+	pushed, total := s.pushRemoteConfigUpdate(req.GroupID, "remote_config_batch")
+	OK(c, gin.H{
+		"items":        saved,
+		"deletedCount": deletedCount,
+		"pushedOnline": pushed,
+		"totalOnline":  total,
+	})
 }
 
 func (s *Server) handleUpsertRemoteConfig(c *gin.Context) {
@@ -606,8 +929,13 @@ func (s *Server) handleUpsertRemoteConfig(c *gin.Context) {
 	}
 	cfgKey := strings.TrimSpace(req.CfgKey)
 	cfgValue := req.Value
-	cfgType := req.ValueType
+	cfgType := strings.TrimSpace(req.ValueType)
 	cfgDesc := req.Description
+
+	if err := validateRemoteConfigValue(cfgKey, cfgValue); err != nil {
+		BadRequest(c, err.Error())
+		return
+	}
 
 	if isOpsPasswordKey(cfgKey) {
 		hashed, err := hashOpsPasswordIfPlaintext(cfgValue)
@@ -623,7 +951,7 @@ func (s *Server) handleUpsertRemoteConfig(c *gin.Context) {
 		}
 	}
 	if cfgType == "" {
-		cfgType = "string"
+		cfgType = defaultRemoteConfigValueType(cfgKey)
 	}
 
 	var existing model.AgentRemoteConfig
@@ -637,6 +965,7 @@ func (s *Server) handleUpsertRemoteConfig(c *gin.Context) {
 		existing.UpdatedAt = time.Now().UTC()
 		_ = s.db.Save(&existing).Error
 		s.invalidateRemoteConfigCaches()
+		s.triggerRemoteConfigPushAsync(req.GroupID, "remote_config_update")
 		OK(c, existing)
 		return
 	}
@@ -654,6 +983,7 @@ func (s *Server) handleUpsertRemoteConfig(c *gin.Context) {
 		return
 	}
 	s.invalidateRemoteConfigCaches()
+	s.triggerRemoteConfigPushAsync(req.GroupID, "remote_config_update")
 	OK(c, row)
 }
 
@@ -676,6 +1006,12 @@ func (s *Server) handleUpdateRemoteConfig(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		BadRequest(c, "参数格式错误")
 		return
+	}
+	if req.Value != nil {
+		if err := validateRemoteConfigValue(row.CfgKey, *req.Value); err != nil {
+			BadRequest(c, err.Error())
+			return
+		}
 	}
 	if isOpsPasswordKey(row.CfgKey) {
 		if req.Value != nil {
@@ -704,6 +1040,7 @@ func (s *Server) handleUpdateRemoteConfig(c *gin.Context) {
 				_ = s.db.Save(&target).Error
 				_ = s.db.Delete(&model.AgentRemoteConfig{}, row.ID).Error
 				s.invalidateRemoteConfigCaches()
+				s.triggerRemoteConfigPushAsync(target.GroupID, "remote_config_update")
 				OK(c, target)
 				return
 			}
@@ -711,6 +1048,7 @@ func (s *Server) handleUpdateRemoteConfig(c *gin.Context) {
 		}
 		_ = s.db.Save(&row).Error
 		s.invalidateRemoteConfigCaches()
+		s.triggerRemoteConfigPushAsync(row.GroupID, "remote_config_update")
 		OK(c, row)
 		return
 	}
@@ -727,6 +1065,7 @@ func (s *Server) handleUpdateRemoteConfig(c *gin.Context) {
 	row.UpdatedAt = time.Now().UTC()
 	_ = s.db.Save(&row).Error
 	s.invalidateRemoteConfigCaches()
+	s.triggerRemoteConfigPushAsync(row.GroupID, "remote_config_update")
 	OK(c, row)
 }
 
@@ -736,8 +1075,13 @@ func (s *Server) handleDeleteRemoteConfig(c *gin.Context) {
 		BadRequest(c, "无效的配置 ID")
 		return
 	}
+	var row model.AgentRemoteConfig
+	found := s.db.First(&row, id).Error == nil
 	s.db.Delete(&model.AgentRemoteConfig{}, id)
 	s.invalidateRemoteConfigCaches()
+	if found {
+		s.triggerRemoteConfigPushAsync(row.GroupID, "remote_config_update")
+	}
 	OKMsg(c, "配置已删除", nil)
 }
 

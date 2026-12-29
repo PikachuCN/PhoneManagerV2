@@ -1,14 +1,15 @@
 package com.mcms.phonemanager.agent.core
 
 /**
- * Pure Kotlin template renderer for the persistent foreground notification's two lines
- * (`notification.titleTemplate`, `notification.bodyTemplate`) and channel name
- * (`notification.channelName`).
+ * Pure Kotlin template renderer for the persistent foreground notification
+ * (`notification.titleTemplate`, `notification.bodyTemplate`, `notification.subTextTemplate`),
+ * channel name (`notification.channelName`), and locked-screen header/notice templates.
  *
  * Supported placeholders:
  * `{deviceName}`, `{assetCode}`, `{groupName}`, `{mode}`,
  * `{status}`, `{network}`, `{publicIp}`, `{version}`,
- * `{ownerName}`, `{wechatAccount}`, `{todayTraffic}`.
+ * `{ownerName}`, `{wechatAccount}`, `{todayTraffic}`,
+ * `{phoneNumber}`, `{remark}`.
  *
  * When any optional placeholder resolves to an empty string, adjacent template separators
  * (such as `" · "`, `" - "`, `" | "`, `" / "`, `","` or empty brackets) are intelligently
@@ -18,6 +19,7 @@ object NotificationTemplateRenderer {
 
     const val KEY_TITLE_TEMPLATE = "notification.titleTemplate"
     const val KEY_BODY_TEMPLATE = "notification.bodyTemplate"
+    const val KEY_SUB_TEXT_TEMPLATE = "notification.subTextTemplate"
     const val KEY_CHANNEL_NAME = "notification.channelName"
 
     const val DEFAULT_TITLE_TEMPLATE = "PhoneManager · {mode}"
@@ -32,6 +34,7 @@ object NotificationTemplateRenderer {
     private val LEADING_OR_AFTER_COLON_SEP_REGEX = Regex("(^|[:：\\s])$EMPTY_SENTINEL(?:\\s*$SEP_CHAR_CLASS\\s*)+")
     private val TRAILING_OR_BEFORE_SPACE_SEP_REGEX = Regex("(?:\\s*$SEP_CHAR_CLASS\\s*)+$EMPTY_SENTINEL($|\\s)")
     private val MULTI_SPACE_REGEX = Regex("[ \\t]{2,}")
+    private val LINE_BREAK_REGEX = Regex("\\r?\\n")
 
     data class ContextData(
         val deviceName: String = "",
@@ -44,13 +47,16 @@ object NotificationTemplateRenderer {
         val version: String = "",
         val ownerName: String = "",
         val wechatAccount: String = "",
-        val todayTraffic: String = ""
+        val todayTraffic: String = "",
+        val phoneNumber: String = "",
+        val remark: String = ""
     )
 
     data class RenderedNotification(
         val channelName: String,
         val title: String,
-        val body: String
+        val body: String,
+        val subText: String = ""
     )
 
     /**
@@ -78,7 +84,9 @@ object NotificationTemplateRenderer {
             "{version}" to data.version.trim(),
             "{ownerName}" to data.ownerName.trim(),
             "{wechatAccount}" to data.wechatAccount.trim(),
-            "{todayTraffic}" to data.todayTraffic.trim()
+            "{todayTraffic}" to data.todayTraffic.trim(),
+            "{phoneNumber}" to data.phoneNumber.trim(),
+            "{remark}" to data.remark.trim()
         )
 
         var rendered = rawTemplate
@@ -100,7 +108,45 @@ object NotificationTemplateRenderer {
     }
 
     /**
-     * Renders channel name, title, and body together, applying unbound defaults when [enrolled] is false.
+     * Renders a multi-line template line by line using [render], preserving intentional blank
+     * separator lines while dropping lines that became empty solely because all placeholders
+     * resolved to blank strings.
+     */
+    fun renderMultiline(
+        template: String?,
+        data: ContextData,
+        fallback: String = ""
+    ): String {
+        val raw = template ?: return fallback
+        if (raw.isBlank()) return fallback
+
+        val rawLines = raw.split(LINE_BREAK_REGEX)
+        val out = ArrayList<String>(rawLines.size)
+        for (line in rawLines) {
+            if (line.isBlank()) {
+                if (out.isNotEmpty() && out.last().isNotEmpty()) {
+                    out.add("")
+                }
+            } else {
+                val rendered = render(
+                    template = line,
+                    data = data,
+                    defaultTemplate = "",
+                    fallback = ""
+                )
+                if (rendered.isNotEmpty()) {
+                    out.add(rendered)
+                }
+            }
+        }
+        while (out.isNotEmpty() && out.last().isEmpty()) {
+            out.removeAt(out.lastIndex)
+        }
+        return out.joinToString("\n").trim().ifEmpty { fallback }
+    }
+
+    /**
+     * Renders channel name, title, body, and optional subText together, applying unbound defaults when [enrolled] is false.
      */
     fun renderNotification(
         titleTemplate: String?,
@@ -108,7 +154,8 @@ object NotificationTemplateRenderer {
         channelName: String?,
         data: ContextData,
         enrolled: Boolean = true,
-        overrideStatus: String? = null
+        overrideStatus: String? = null,
+        subTextTemplate: String? = null
     ): RenderedNotification {
         val effectiveData = if (!enrolled) {
             data.copy(
@@ -137,10 +184,17 @@ object NotificationTemplateRenderer {
             defaultTemplate = DEFAULT_BODY_TEMPLATE,
             fallback = defaultBody
         )
+        val subText = render(
+            template = subTextTemplate,
+            data = effectiveData,
+            defaultTemplate = "",
+            fallback = ""
+        )
         return RenderedNotification(
             channelName = resolvedChannel,
             title = title,
-            body = body
+            body = body,
+            subText = subText
         )
     }
 

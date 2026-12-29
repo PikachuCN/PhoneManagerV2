@@ -164,11 +164,13 @@ func DefaultRemoteConfigs() []model.AgentRemoteConfig {
 		{GroupID: 0, CfgKey: "ui.showPublicIp", Value: "true", ValueType: "bool", Description: "客户端首页是否展示 4G 公网出口 IP 及归属地"},
 		{GroupID: 0, CfgKey: "ui.showProxyPort", Value: "true", ValueType: "bool", Description: "客户端首页是否展示专属代理端口"},
 		{GroupID: 0, CfgKey: "ui.showHardwareIds", Value: "true", ValueType: "bool", Description: "客户端首页是否展示 IMEI / SN / UUID 硬件标识"},
+		{GroupID: 0, CfgKey: "ui.lockedScreenConfig", Value: "", ValueType: "json", Description: "Android 客户端未解锁界面展示策略 JSON（支持预设模式、自定义标题与多行动态公告、业务档案分字段开关、可选开放板块与底部解锁按钮显隐；留空沿用默认标准业务档案模式）"},
 		{GroupID: 0, CfgKey: "accessibility.maxFps", Value: "5", ValueType: "int", Description: "无障碍远控截屏默认最高帧率（1~15）"},
 		{GroupID: 0, CfgKey: "accessibility.webpQuality", Value: "65", ValueType: "int", Description: "无障碍远控 WebP 截屏压缩质量（20~95）"},
 		{GroupID: 0, CfgKey: "projection.autoConfirm", Value: "true", ValueType: "bool", Description: "发起原生投屏或后台录屏 15 秒受控窗口期内，是否允许无障碍自动确认系统投屏弹窗"},
-		{GroupID: 0, CfgKey: "notification.titleTemplate", Value: "PhoneManager · {mode}", ValueType: "string", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{ownerName}/{wechatAccount}/{todayTraffic}/{mode}/{status}/{network}/{publicIp}/{version}）"},
-		{GroupID: 0, CfgKey: "notification.bodyTemplate", Value: "{status} · {network}", ValueType: "string", Description: "Agent 下拉通知栏第二行状态文案模板（支持 {ownerName}/{wechatAccount}/{todayTraffic} 等变量，空字段自动折叠分隔符）"},
+		{GroupID: 0, CfgKey: "notification.titleTemplate", Value: "PhoneManager · {mode}", ValueType: "string", Description: "Agent 下拉通知栏第一行标题模板（支持 {deviceName}/{assetCode}/{groupName}/{ownerName}/{wechatAccount}/{phoneNumber}/{remark}/{todayTraffic}/{mode}/{status}/{network}/{publicIp}/{version}）"},
+		{GroupID: 0, CfgKey: "notification.bodyTemplate", Value: "{status} · {network}", ValueType: "string", Description: "Agent 下拉通知栏第二行状态文案模板（支持 {ownerName}/{wechatAccount}/{phoneNumber}/{remark}/{todayTraffic} 等变量，空字段自动折叠分隔符）"},
+		{GroupID: 0, CfgKey: "notification.subTextTemplate", Value: "", ValueType: "string", Description: "Android 通知卡片顶部可选副标题头标模板（支持动态变量，留空不显示）"},
 		{GroupID: 0, CfgKey: "notification.channelName", Value: "PhoneManager 企业托管服务", ValueType: "string", Description: "Android 系统通知渠道显示名称（支持热更新）"},
 	}
 }

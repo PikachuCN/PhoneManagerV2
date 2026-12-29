@@ -1122,6 +1122,26 @@ declare namespace API {
     updatedAt?: string;
   }
 
+  export interface RemoteConfigBatchItemInput {
+    cfgKey: string;
+    value: string;
+    valueType?: string;
+    description?: string;
+  }
+
+  export interface RemoteConfigBatchPayload {
+    groupId: number;
+    items: RemoteConfigBatchItemInput[];
+    deleteKeys?: string[];
+  }
+
+  export interface RemoteConfigBatchResult {
+    items: RemoteConfigItem[];
+    deletedCount: number;
+    pushedOnline: number;
+    totalOnline: number;
+  }
+
   export interface RemoteConfigCatalogItem {
     key: string;
     valueType: string;

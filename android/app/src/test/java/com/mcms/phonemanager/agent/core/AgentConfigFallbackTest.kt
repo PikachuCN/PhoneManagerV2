@@ -15,14 +15,29 @@ class AgentConfigFallbackTest {
 
     private class InMemoryStore : AgentConfig.KeyValueStore {
         private val map = ConcurrentHashMap<String, Any>()
+        var putStringCalls = 0
+        var clearCalls = 0
+        var replaceAllCalls = 0
+
         override fun getString(key: String, def: String?): String? = (map[key] as? String) ?: def
-        override fun putString(key: String, value: String) { map[key] = value }
+        override fun putString(key: String, value: String) {
+            putStringCalls++
+            map[key] = value
+        }
         override fun getLong(key: String, def: Long): Long = (map[key] as? Long) ?: def
         override fun putLong(key: String, value: Long) { map[key] = value }
         override fun getBoolean(key: String, def: Boolean): Boolean = (map[key] as? Boolean) ?: def
         override fun putBoolean(key: String, value: Boolean) { map[key] = value }
         override fun remove(key: String) { map.remove(key) }
-        override fun clear() { map.clear() }
+        override fun clear() {
+            clearCalls++
+            map.clear()
+        }
+        override fun replaceAll(entries: Map<String, String>) {
+            replaceAllCalls++
+            map.clear()
+            map.putAll(entries)
+        }
     }
 
     private lateinit var coreStore: InMemoryStore
@@ -277,5 +292,56 @@ class AgentConfigFallbackTest {
         } finally {
             TrafficStatsTracker.resetForTest()
         }
+    }
+
+    @Test
+    fun `saveRemoteConfig atomically calls replaceAll once and getLockedScreenPolicy parses policy`() {
+        // Seed stale key to confirm replaceAll removes obsolete keys cleanly
+        remoteStore.putString("obsolete.key", "stale")
+        remoteStore.putStringCalls = 0
+        remoteStore.clearCalls = 0
+        remoteStore.replaceAllCalls = 0
+
+        val policyJson = JSONObject().apply {
+            put("preset", "minimal_stealth")
+            put("header", JSONObject().put("titleTemplate", "企业终端").put("showOnlineStatus", false))
+            put("notice", JSONObject().put("enabled", true).put("title", "公告").put("tone", "danger"))
+            put("footer", JSONObject().put("showVersion", false).put("showUnlockButton", false))
+        }.toString()
+
+        val values = JSONObject().apply {
+            put(NotificationTemplateRenderer.KEY_TITLE_TEMPLATE, "星河 · {deviceName}")
+            put(NotificationTemplateRenderer.KEY_SUB_TEXT_TEMPLATE, "{groupName}")
+            put(LockedScreenPolicy.KEY_LOCKED_SCREEN_CONFIG, policyJson)
+            put("null.ignored", JSONObject.NULL)
+        }
+
+        AgentConfig.saveRemoteConfig(null, "hash_v250", values)
+
+        assertEquals(1, remoteStore.replaceAllCalls)
+        assertEquals(0, remoteStore.putStringCalls)
+        assertEquals(0, remoteStore.clearCalls)
+        assertEquals("hash_v250", AgentConfig.getRemoteConfigHash(null))
+        assertEquals("default", AgentConfig.getRemoteString(null, "obsolete.key", "default"))
+        assertEquals("default", AgentConfig.getRemoteString(null, "null.ignored", "default"))
+        assertEquals("星河 · {deviceName}", AgentConfig.getRemoteString(null, NotificationTemplateRenderer.KEY_TITLE_TEMPLATE, ""))
+        assertEquals("{groupName}", AgentConfig.getRemoteString(null, NotificationTemplateRenderer.KEY_SUB_TEXT_TEMPLATE, ""))
+
+        val policy = AgentConfig.getLockedScreenPolicy(null)
+        assertEquals("minimal_stealth", policy.preset)
+        assertEquals("企业终端", policy.headerTitleTemplate)
+        assertFalse(policy.showOnlineStatus)
+        assertTrue(policy.noticeEnabled)
+        assertEquals("danger", policy.noticeTone)
+        assertFalse(policy.showFooterVersion)
+        assertFalse(policy.showFooterUnlockButton)
+
+        // Malformed lockedScreenConfig safely falls back to default
+        AgentConfig.saveRemoteConfig(
+            null,
+            "hash_bad",
+            JSONObject().put(LockedScreenPolicy.KEY_LOCKED_SCREEN_CONFIG, "{not-valid")
+        )
+        assertEquals(LockedScreenPolicy.DEFAULT, AgentConfig.getLockedScreenPolicy(null))
     }
 }
