@@ -251,6 +251,34 @@ func (m *AdbKeyManager) TLSCertificate() (tls.Certificate, error) {
 	return m.tlsCert, nil
 }
 
+// ClientTLSConfig returns a TLS 1.3 client configuration that unconditionally presents the
+// persisted server ADB X.509 certificate via GetClientCertificate.
+//
+// Real Android adbd (packages/modules/adb/tls/adb_ca_list.cpp) sends a non-empty
+// CertificateRequest.certificate_authorities (AcceptableCAs = synthetic "O=AOSP, CN=<pubkey_sha256>").
+// When tls.Config only populates Certificates without GetClientCertificate, Go's crypto/tls checks
+// cert.Leaf.RawIssuer against cri.AcceptableCAs, finds no match ("O=PhoneManager" != "O=AOSP"), and
+// silently sends an empty Certificate{}, causing adbd to abort with "remote error: tls: unknown certificate".
+func (m *AdbKeyManager) ClientTLSConfig() (*tls.Config, error) {
+	cert, err := m.TLSCertificate()
+	if err != nil {
+		return nil, err
+	}
+	certCopy := tls.Certificate{
+		Certificate: cert.Certificate,
+		PrivateKey:  cert.PrivateKey,
+		Leaf:        cert.Leaf,
+	}
+	return &tls.Config{
+		GetClientCertificate: func(_ *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			c := certCopy
+			return &c, nil
+		},
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true,
+	}, nil
+}
+
 // AndroidPublicKeyBytes returns the null-terminated Android ADB RSA public key string:
 // "<base64(524-byte RSAPublicKey)> phonemanager@server\x00".
 func (m *AdbKeyManager) AndroidPublicKeyBytes() ([]byte, error) {

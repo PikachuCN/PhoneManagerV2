@@ -179,15 +179,11 @@ func ConnectAdb(ctx context.Context, rawConn net.Conn, keyMgr *AdbKeyManager) (*
 			}); err != nil {
 				return nil, fmt.Errorf("reply adb STLS: %w", err)
 			}
-			cert, err := keyMgr.TLSCertificate()
+			tlsCfg, err := keyMgr.ClientTLSConfig()
 			if err != nil {
-				return nil, fmt.Errorf("load adb client tls cert: %w", err)
+				return nil, fmt.Errorf("load adb client tls config: %w", err)
 			}
-			tlsConn := tls.Client(conn, &tls.Config{
-				Certificates:       []tls.Certificate{cert},
-				MinVersion:         tls.VersionTLS13,
-				InsecureSkipVerify: true,
-			})
+			tlsConn := tls.Client(conn, tlsCfg)
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				return nil, fmt.Errorf("adb STLS TLS 1.3 handshake failed (device may not trust server key yet): %w", err)
 			}

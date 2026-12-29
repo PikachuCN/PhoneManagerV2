@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -20,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -295,9 +298,69 @@ func TestFullPairingConnectionOverTLS13Pipe(t *testing.T) {
 	}
 }
 
-// mockAdbdSTLS simulates an Android 11+ adbd daemon speaking CNXN -> STLS -> TLS 1.3 (verifying client cert) -> CNXN,
+var (
+	syntheticAospCAOnce sync.Once
+	syntheticAospCAPool *x509.CertPool
+)
+
+// buildSyntheticAospClientCAs constructs a non-empty x509.CertPool with "O=AOSP, CN=synthetic-adb-ca",
+// reproducing Android adbd's packages/modules/adb/tls/adb_ca_list.cpp CertificateRequest.certificate_authorities
+// that previously caused Go's default tls.Config.Certificates selector to send zero client certs.
+func buildSyntheticAospClientCAs(t *testing.T) *x509.CertPool {
+	t.Helper()
+	syntheticAospCAOnce.Do(func() {
+		caPriv, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatalf("generate synthetic AOSP CA key: %v", err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(1),
+			Subject: pkix.Name{
+				Organization: []string{"AOSP"},
+				CommonName:   "synthetic-adb-ca-0123456789abcdef",
+			},
+			NotBefore:             time.Now().Add(-time.Hour),
+			NotAfter:              time.Now().Add(24 * time.Hour),
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &caPriv.PublicKey, caPriv)
+		if err != nil {
+			t.Fatalf("create synthetic AOSP CA cert: %v", err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatalf("parse synthetic AOSP CA cert: %v", err)
+		}
+		pool := x509.NewCertPool()
+		pool.AddCert(cert)
+		syntheticAospCAPool = pool
+	})
+	return syntheticAospCAPool
+}
+
+// mockAdbdSTLS simulates an Android 11+ adbd daemon speaking CNXN -> STLS -> TLS 1.3 (verifying client cert
+// while advertising non-matching synthetic O=AOSP AcceptableCAs like real Android adbd!) -> CNXN,
 // plus shell:<cmd> and tcpip:5555 streams.
 func runMockAdbdSTLS(t *testing.T, conn net.Conn, serverCert tls.Certificate, expectedClientPub *rsa.PublicKey, shellHandler func(cmd string) string) {
+	t.Helper()
+	runMockAdbdSTLSWithVerify(t, conn, serverCert, func(cs tls.ConnectionState) error {
+		if expectedClientPub == nil {
+			return nil
+		}
+		if len(cs.PeerCertificates) == 0 {
+			return errors.New("client sent empty certificate chain")
+		}
+		gotPub, ok := cs.PeerCertificates[0].PublicKey.(*rsa.PublicKey)
+		if !ok || gotPub.N.Cmp(expectedClientPub.N) != 0 {
+			return errors.New("unknown client certificate public key")
+		}
+		return nil
+	}, shellHandler)
+}
+
+func runMockAdbdSTLSWithVerify(t *testing.T, conn net.Conn, serverCert tls.Certificate, verifyFn func(tls.ConnectionState) error, shellHandler func(cmd string) string) {
 	t.Helper()
 	defer conn.Close()
 
@@ -325,24 +388,16 @@ func runMockAdbdSTLS(t *testing.T, conn net.Conn, serverCert tls.Certificate, ex
 		return
 	}
 
-	// 4. TLS 1.3 server handshake requiring client certificate
+	// 4. TLS 1.3 server handshake requiring client certificate AND advertising non-matching O=AOSP ClientCAs
 	tlsConn := tls.Server(conn, &tls.Config{
-		Certificates: []tls.Certificate{serverCert},
-		MinVersion:   tls.VersionTLS13,
-		ClientAuth:   tls.RequireAnyClientCert,
+		Certificates:     []tls.Certificate{serverCert},
+		MinVersion:       tls.VersionTLS13,
+		ClientAuth:       tls.RequireAnyClientCert,
+		ClientCAs:        buildSyntheticAospClientCAs(t),
+		VerifyConnection: verifyFn,
 	})
 	if err := tlsConn.Handshake(); err != nil {
 		return
-	}
-	if expectedClientPub != nil {
-		peers := tlsConn.ConnectionState().PeerCertificates
-		if len(peers) == 0 {
-			return
-		}
-		gotPub, ok := peers[0].PublicKey.(*rsa.PublicKey)
-		if !ok || gotPub.N.Cmp(expectedClientPub.N) != 0 {
-			return
-		}
 	}
 
 	// 5. Immediately send device CNXN over encrypted TLS 1.3 stream (AOSP adbd behavior)
@@ -1182,5 +1237,381 @@ func TestPairByCodeDiscoversFreshConnectPortEvenWithStaleCachedTlsPort(t *testin
 	}
 	if sess.Status != PairStatusReady || sess.ConnectPort != 42889 || sess.FinalAdbPort != 5555 {
 		t.Fatalf("expected ready with fresh connectPort=42889 and finalAdbPort=5555, got %+v", sess)
+	}
+}
+
+func TestSTLSWithNonMatchingAcceptableCAs(t *testing.T) {
+	clientKM := NewAdbKeyManager(t.TempDir())
+	serverKM := NewAdbKeyManager(t.TempDir())
+	serverCert, _ := serverKM.TLSCertificate()
+	clientPriv, _ := clientKM.PrivateKey()
+
+	// 1. Prove the bug exists with plain Certificates (Go filters out O=PhoneManager against O=AOSP AcceptableCAs)
+	rawCert, _ := clientKM.TLSCertificate()
+	p1, p2 := net.Pipe()
+	serverPeerCount := make(chan int, 1)
+	go func() {
+		defer p2.Close()
+		srv := tls.Server(p2, &tls.Config{
+			Certificates: []tls.Certificate{serverCert},
+			MinVersion:   tls.VersionTLS13,
+			ClientAuth:   tls.RequestClientCert,
+			ClientCAs:    buildSyntheticAospClientCAs(t),
+		})
+		if err := srv.Handshake(); err == nil {
+			serverPeerCount <- len(srv.ConnectionState().PeerCertificates)
+		} else {
+			serverPeerCount <- -1
+		}
+	}()
+	legacyCli := tls.Client(p1, &tls.Config{
+		Certificates:       []tls.Certificate{rawCert},
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true,
+	})
+	_ = legacyCli.Handshake()
+	_ = p1.Close()
+	if got := <-serverPeerCount; got != 0 {
+		t.Fatalf("expected Go default Certificates selector to send 0 certs against non-matching AcceptableCAs, got %d", got)
+	}
+
+	// 2. Prove ClientTLSConfig() (GetClientCertificate) unconditionally presents our cert and ConnectAdb succeeds 100%!
+	c1, c2 := net.Pipe()
+	go runMockAdbdSTLS(t, c2, serverCert, &clientPriv.PublicKey, func(cmd string) string {
+		return "uid=2000(shell)"
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	adbCli, err := ConnectAdb(ctx, c1, clientKM)
+	if err != nil {
+		t.Fatalf("ConnectAdb with ClientTLSConfig failed against non-matching O=AOSP AcceptableCAs: %v", err)
+	}
+	defer adbCli.Close()
+
+	out, err := adbCli.Shell(ctx, "id")
+	if err != nil || !strings.Contains(out, "uid=2000") {
+		t.Fatalf("expected shell output over STLS, got out=%q err=%v", out, err)
+	}
+}
+
+func TestPostPairingTransientUnknownCertificateRetrySucceedsOnAttempt3(t *testing.T) {
+	prevWait := tcpipSwitchWaitDuration
+	tcpipSwitchWaitDuration = 5 * time.Millisecond
+	defer func() { tcpipSwitchWaitDuration = prevWait }()
+
+	prevDelays := postPairingConnectRetryDelays
+	postPairingConnectRetryDelays = []time.Duration{
+		15 * time.Millisecond,
+		20 * time.Millisecond,
+		25 * time.Millisecond,
+		30 * time.Millisecond,
+	}
+	defer func() { postPairingConnectRetryDelays = prevDelays }()
+
+	gin.SetMode(gin.TestMode)
+	st, err := store.Open(config.DatabaseConfig{
+		Driver: "sqlite",
+		DSN:    filepath.Join(t.TempDir(), "post_pair_retry.db"),
+	})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer st.Close()
+
+	dev := model.Device{
+		DeviceUUID: "hyperos-reload-race-001",
+		Name:       "Xiaomi-HyperOS3-Race",
+		Status:     1,
+		AdbdPort:   38179,
+	}
+	st.DB.Create(&dev)
+
+	hub := tunnel.NewHub()
+	defer hub.CloseAll()
+
+	keyMgr := NewAdbKeyManager(t.TempDir())
+	clientPriv, _ := keyMgr.PrivateKey()
+	wirelessMgr := NewWirelessAdbManager(st.DB, hub, keyMgr)
+
+	phoneKM := NewAdbKeyManager(t.TempDir())
+	phoneCert, _ := phoneKM.TLSCertificate()
+
+	r := gin.New()
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	r.GET("/agent/tunnel", func(c *gin.Context) {
+		ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+		if err != nil {
+			return
+		}
+		_ = hub.ServeWebSocket(ws, dev.ID, dev.DeviceUUID)
+	})
+	httpSrv := httptest.NewServer(r)
+	defer httpSrv.Close()
+	wsBase := "ws" + strings.TrimPrefix(httpSrv.URL, "http")
+
+	agentWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/agent/tunnel", nil)
+	if err != nil {
+		t.Fatalf("dial agent tunnel: %v", err)
+	}
+	defer agentWS.Close()
+	smuxClient, err := smux.Client(tunnel.NewWSNetConn(agentWS), tunnel.SmuxConfig())
+	if err != nil {
+		t.Fatalf("smux client: %v", err)
+	}
+	defer smuxClient.Close()
+
+	var connectAttempts atomic.Int32
+
+	go func() {
+		for {
+			stream, err := smuxClient.AcceptStream()
+			if err != nil {
+				return
+			}
+			go func(s *smux.Stream) {
+				var hdr [3]byte
+				if _, err := io.ReadFull(s, hdr[:]); err != nil {
+					_ = s.Close()
+					return
+				}
+				port := binary.BigEndian.Uint16(hdr[1:3])
+				switch port {
+				case 37141:
+					_, _ = s.Write([]byte{tunnel.ReplyOK})
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					_, _ = HandlePairingServerOverConn(ctx, s, "889900", phoneCert, "hyperos-guid")
+					cancel()
+					_ = s.Close()
+				case 38179:
+					_, _ = s.Write([]byte{tunnel.ReplyOK})
+					attempt := connectAttempts.Add(1)
+					runMockAdbdSTLSWithVerify(t, s, phoneCert, func(cs tls.ConnectionState) error {
+						// Simulate system_server AdbDebuggingManager key-reload lag on attempts #1 and #2!
+						if attempt < 3 {
+							return errors.New("tls: unknown certificate (adb_temp_keys.xml reload pending)")
+						}
+						if len(cs.PeerCertificates) == 0 {
+							return errors.New("empty client certificate")
+						}
+						pub, ok := cs.PeerCertificates[0].PublicKey.(*rsa.PublicKey)
+						if !ok || pub.N.Cmp(clientPriv.PublicKey.N) != 0 {
+							return errors.New("client pubkey mismatch")
+						}
+						return nil
+					}, func(cmd string) string { return "" })
+				default:
+					_, _ = s.Write([]byte{tunnel.ReplyErrConnect})
+					_ = s.Close()
+				}
+			}(stream)
+		}
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sess, err := wirelessMgr.PairByCode(ctx, &dev, PairByCodeOptions{
+		PairingPort:          37141,
+		PairingCode:          "889900",
+		ConnectPort:          38179,
+		AutoGrantPermissions: true,
+		AutoSwitchTcpip5555:  true,
+	})
+	if err != nil {
+		t.Fatalf("PairByCode failed: %v", err)
+	}
+	if gotAttempts := connectAttempts.Load(); gotAttempts != 3 {
+		t.Fatalf("expected post-pairing STLS connect to succeed on attempt #3, got %d attempts", gotAttempts)
+	}
+	if sess.Status != PairStatusReady || sess.FinalAdbPort != 5555 || len(sess.PermissionSteps) < 6 {
+		t.Fatalf("expected ready session with completed auto-setup after transient retry, got %+v", sess)
+	}
+}
+
+func TestOnDemandDiscoverLiveConnectPortForGatewayAndAutoSetup(t *testing.T) {
+	prevWait := tcpipSwitchWaitDuration
+	tcpipSwitchWaitDuration = 5 * time.Millisecond
+	defer func() { tcpipSwitchWaitDuration = prevWait }()
+
+	prevLiveWait := liveConnectDiscoverTimeout
+	liveConnectDiscoverTimeout = 2 * time.Second
+	defer func() { liveConnectDiscoverTimeout = prevLiveWait }()
+
+	gin.SetMode(gin.TestMode)
+	st, err := store.Open(config.DatabaseConfig{
+		Driver: "sqlite",
+		DSN:    filepath.Join(t.TempDir(), "ondemand_discover.db"),
+	})
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer st.Close()
+
+	// Device currently has stale DB & cached random port 38179, while phone actually rotated to 44921!
+	dev := model.Device{
+		DeviceUUID:    "xiaomi-random-port-001",
+		Name:          "Xiaomi-RotatedPort",
+		Status:        1,
+		AdbdPort:      38179,
+		AdbdListening: true,
+	}
+	st.DB.Create(&dev)
+
+	hub := tunnel.NewHub()
+	defer hub.CloseAll()
+
+	keyMgr := NewAdbKeyManager(t.TempDir())
+	clientPriv, _ := keyMgr.PrivateKey()
+	wirelessMgr := NewWirelessAdbManager(st.DB, hub, keyMgr)
+	hub.OnWirelessAdbDiscovered = wirelessMgr.HandleWirelessDiscovered
+	gw := NewWebAdbGateway(st.DB, hub)
+	gw.SetWirelessManager(wirelessMgr)
+
+	phoneKM := NewAdbKeyManager(t.TempDir())
+	phoneCert, _ := phoneKM.TLSCertificate()
+
+	r := gin.New()
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	r.GET("/agent/tunnel", func(c *gin.Context) {
+		ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
+		if err != nil {
+			return
+		}
+		_ = hub.ServeWebSocket(ws, dev.ID, dev.DeviceUUID)
+	})
+	r.GET("/webadb/ws", func(c *gin.Context) {
+		var freshDev model.Device
+		_ = st.DB.First(&freshDev, dev.ID)
+		gw.ServeWS(c, &freshDev, 1, "admin")
+	})
+	httpSrv := httptest.NewServer(r)
+	defer httpSrv.Close()
+	wsBase := "ws" + strings.TrimPrefix(httpSrv.URL, "http")
+
+	agentWS, _, err := websocket.DefaultDialer.Dial(wsBase+"/agent/tunnel", nil)
+	if err != nil {
+		t.Fatalf("dial agent tunnel: %v", err)
+	}
+	defer agentWS.Close()
+	smuxClient, err := smux.Client(tunnel.NewWSNetConn(agentWS), tunnel.SmuxConfig())
+	if err != nil {
+		t.Fatalf("smux client: %v", err)
+	}
+	defer smuxClient.Close()
+
+	ctrlStream, err := smuxClient.OpenStream()
+	if err != nil {
+		t.Fatalf("open ctrl stream: %v", err)
+	}
+	_, _ = ctrlStream.Write([]byte{tunnel.StreamControlRPC})
+
+	var currentLivePort atomic.Int32
+	currentLivePort.Store(44921)
+
+	// Mock Agent responds to on-demand start_wireless_adb_pair_watch with Xiaomi's current live random port!
+	go func() {
+		for {
+			msg, err := tunnel.ReadControlFrame(ctrlStream)
+			if err != nil {
+				return
+			}
+			if msg.Type == tunnel.MsgCommand {
+				var body struct {
+					CommandType string         `json:"commandType"`
+					Payload     map[string]any `json:"payload"`
+				}
+				_ = json.Unmarshal(msg.Payload, &body)
+				if body.CommandType == "start_wireless_adb_pair_watch" {
+					sid, _ := body.Payload["sessionId"].(string)
+					p := int(currentLivePort.Load())
+					discPayload, _ := json.Marshal(map[string]any{
+						"sessionId":   sid,
+						"serviceType": "connect",
+						"serviceName": "adb-xiaomi-live",
+						"host":        "192.168.1.58",
+						"port":        p,
+						"connectPort": p,
+					})
+					_ = tunnel.WriteControlFrame(ctrlStream, &tunnel.ControlMessage{
+						Type:    tunnel.MsgAdbWirelessDiscovered,
+						Ts:      time.Now().UnixMilli(),
+						Payload: discPayload,
+					})
+				}
+			}
+		}
+	}()
+
+	go func() {
+		for {
+			stream, err := smuxClient.AcceptStream()
+			if err != nil {
+				return
+			}
+			go func(s *smux.Stream) {
+				var hdr [3]byte
+				if _, err := io.ReadFull(s, hdr[:]); err != nil {
+					_ = s.Close()
+					return
+				}
+				port := int32(binary.BigEndian.Uint16(hdr[1:3]))
+				if port == currentLivePort.Load() {
+					_, _ = s.Write([]byte{tunnel.ReplyOK})
+					runMockAdbdSTLS(t, s, phoneCert, &clientPriv.PublicKey, func(cmd string) string { return "" })
+					return
+				}
+				_, _ = s.Write([]byte{tunnel.ReplyErrConnect})
+				_ = s.Close()
+			}(stream)
+		}
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+
+	// Case A: WebAdbGateway.ServeWS requested with stale ?port=5555 while cached port is stale 38179 ->
+	// automatically probes NsdManager, discovers 44921, updates DB adbd_port, and completes STLS!
+	wirelessMgr.UpdateHeartbeatEndpoint(dev.ID, 38179, 38179, "tls", true)
+	ws, _, err := websocket.DefaultDialer.Dial(wsBase+"/webadb/ws?port=5555", nil)
+	if err != nil {
+		t.Fatalf("WebAdbGateway failed to auto-discover rotated random port 44921: %v", err)
+	}
+	cnxn := encodeAdbPacket(AdbPacket{
+		Command: AdbCmdCNXN,
+		Arg0:    AdbProtocolVersion,
+		Arg1:    AdbMaxPayload,
+		Payload: []byte("host::\x00"),
+	})
+	if err := ws.WriteMessage(websocket.BinaryMessage, cnxn); err != nil {
+		t.Fatalf("write cnxn: %v", err)
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, reply, err := ws.ReadMessage()
+	_ = ws.Close()
+	if err != nil || !strings.Contains(string(reply), "HyperOS3") {
+		t.Fatalf("expected decrypted HyperOS3 CNXN over discovered port 44921, got err=%v reply=%q", err, string(reply))
+	}
+
+	var updatedDev model.Device
+	_ = st.DB.First(&updatedDev, dev.ID)
+	if updatedDev.AdbdPort != 44921 {
+		t.Fatalf("expected DB adbd_port updated to 44921 after live discovery, got %d", updatedDev.AdbdPort)
+	}
+
+	// Case B: Phone rotates AGAIN to 45678 -> RunAutoSetupOnDevice with stale port 5555 discovers 45678 & runs setup!
+	currentLivePort.Store(45678)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	setupRes, err := wirelessMgr.RunAutoSetupOnDevice(ctx, &updatedDev, AutoSetupOptions{
+		Port:             5555,
+		GrantPermissions: true,
+		SwitchTcpip5555:  false,
+	})
+	if err != nil {
+		t.Fatalf("RunAutoSetupOnDevice failed to auto-discover rotated random port 45678: %v", err)
+	}
+	if !setupRes.OK || setupRes.FinalAdbPort != 45678 || setupRes.AdbdMode != "tls" {
+		t.Fatalf("unexpected RunAutoSetupOnDevice result on discovered port 45678: %+v", setupRes)
 	}
 }

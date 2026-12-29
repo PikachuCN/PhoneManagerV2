@@ -44,6 +44,20 @@ const (
 // _adb-tls-connect._tcp report before falling back to cached endpoint/DB ports.
 var connectPortDiscoverWait = 4 * time.Second
 
+// liveConnectDiscoverTimeout controls how long on-demand DiscoverLiveConnectPort waits for an Agent
+// NsdManager _adb-tls-connect._tcp response when cached random wireless ports are stale.
+var liveConnectDiscoverTimeout = 3500 * time.Millisecond
+
+// postPairingConnectRetryDelays defines the backoff schedule (up to 5 total attempts = 1 initial + 4 retries)
+// right after SPAKE2+ pairing completes, giving Android system_server (AdbDebuggingManager) time to
+// persist adb_temp_keys.xml and push the newly authorized RSA key into adbd.
+var postPairingConnectRetryDelays = []time.Duration{
+	350 * time.Millisecond,
+	550 * time.Millisecond,
+	800 * time.Millisecond,
+	1000 * time.Millisecond,
+}
+
 // Pairing session status enum shared with Web frontend (WirelessAdbPairModal.tsx).
 const (
 	PairStatusWaitingScan         = "waiting_scan"
@@ -139,6 +153,11 @@ func (e *pairSessionEntry) snapshot() WirelessAdbPairSession {
 	return cp
 }
 
+type discoverWaiter struct {
+	deviceID uint
+	ch       chan int
+}
+
 // WirelessAdbManager coordinates Android 11+ wireless ADB pairing sessions (QR & pairing code),
 // live NSD/heartbeat endpoint caching, and post-pairing automatic permission grants + tcpip:5555 switch.
 type WirelessAdbManager struct {
@@ -146,9 +165,10 @@ type WirelessAdbManager struct {
 	hub    *tunnel.Hub
 	keyMgr *AdbKeyManager
 
-	mu        sync.RWMutex
-	sessions  map[string]*pairSessionEntry
-	endpoints map[uint]*WirelessAdbEndpoint
+	mu              sync.RWMutex
+	sessions        map[string]*pairSessionEntry
+	endpoints       map[uint]*WirelessAdbEndpoint
+	discoverWaiters map[string]*discoverWaiter
 }
 
 func NewWirelessAdbManager(db *gorm.DB, hub *tunnel.Hub, keyMgr *AdbKeyManager) *WirelessAdbManager {
@@ -156,11 +176,12 @@ func NewWirelessAdbManager(db *gorm.DB, hub *tunnel.Hub, keyMgr *AdbKeyManager) 
 		keyMgr = NewAdbKeyManager("./data")
 	}
 	return &WirelessAdbManager{
-		db:        db,
-		hub:       hub,
-		keyMgr:    keyMgr,
-		sessions:  make(map[string]*pairSessionEntry),
-		endpoints: make(map[uint]*WirelessAdbEndpoint),
+		db:              db,
+		hub:             hub,
+		keyMgr:          keyMgr,
+		sessions:        make(map[string]*pairSessionEntry),
+		endpoints:       make(map[uint]*WirelessAdbEndpoint),
+		discoverWaiters: make(map[string]*discoverWaiter),
 	}
 }
 
@@ -388,6 +409,7 @@ func (m *WirelessAdbManager) HandleWirelessDiscovered(sess *tunnel.AgentSession,
 
 	if connectPort > 0 && connectPort <= 65535 {
 		m.UpdateHeartbeatEndpoint(sess.DeviceID, 0, connectPort, "tls", true)
+		m.notifyDiscoverWaiters(sess.DeviceID, ev.SessionID, connectPort)
 	}
 
 	entry := m.matchSessionForDiscovered(sess.DeviceID, ev.SessionID, ev.ServiceName)
@@ -417,6 +439,76 @@ func (m *WirelessAdbManager) HandleWirelessDiscovered(sess *tunnel.AgentSession,
 
 	if shouldStart {
 		go m.executePairAndSetup(entry)
+	}
+}
+
+func (m *WirelessAdbManager) notifyDiscoverWaiters(deviceID uint, sessionID string, connectPort int) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for id, w := range m.discoverWaiters {
+		if w.deviceID != deviceID {
+			continue
+		}
+		if sessionID == "" || id == sessionID {
+			select {
+			case w.ch <- connectPort:
+			default:
+			}
+		}
+	}
+}
+
+// DiscoverLiveConnectPort triggers a short on-demand Agent NsdManager scan (openSettings=false) to
+// resolve the phone's current random _adb-tls-connect._tcp port when Xiaomi/Android rotated ports.
+func (m *WirelessAdbManager) DiscoverLiveConnectPort(ctx context.Context, dev *model.Device, wait time.Duration) (int, error) {
+	if dev == nil {
+		return 0, errors.New("device is nil")
+	}
+	if m.hub == nil || !m.hub.IsOnline(dev.DeviceUUID) {
+		return 0, errors.New("device tunnel offline")
+	}
+	if wait <= 0 {
+		wait = liveConnectDiscoverTimeout
+		if wait <= 0 {
+			wait = 3500 * time.Millisecond
+		}
+	}
+
+	watchID := "wadb-probe-" + randomAlphaNum(10)
+	waiter := &discoverWaiter{
+		deviceID: dev.ID,
+		ch:       make(chan int, 2),
+	}
+
+	m.mu.Lock()
+	m.discoverWaiters[watchID] = waiter
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.discoverWaiters, watchID)
+		m.mu.Unlock()
+	}()
+
+	if err := m.sendStartPairWatch(dev.DeviceUUID, watchID, "", 15, false); err != nil {
+		return 0, err
+	}
+	defer m.sendStopPairWatch(dev.DeviceUUID, watchID)
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+
+	select {
+	case port := <-waiter.ch:
+		if port > 0 && port <= 65535 {
+			m.persistDeviceAdbPort(dev.ID, port, "tls")
+			return port, nil
+		}
+		return 0, errors.New("invalid discovered connect port")
+	case <-timer.C:
+		return 0, errors.New("timed out waiting for NsdManager wireless ADB port discovery")
+	case <-ctx.Done():
+		return 0, ctx.Err()
 	}
 }
 
@@ -761,85 +853,110 @@ func (m *WirelessAdbManager) resolveConnectPortsForSession(ctx context.Context, 
 
 func (m *WirelessAdbManager) dialFirstConnectCandidate(ctx context.Context, entry *pairSessionEntry, devUUID string, candidates []int) (*AdbClient, int, error) {
 	var lastErr error
-	tried := make(map[int]struct{}, len(candidates))
-
-	for _, p := range candidates {
-		tried[p] = struct{}{}
-		client, err := m.dialAndConnectAdbWithRetry(ctx, devUUID, p, 1)
-		if err == nil {
-			return client, p, nil
-		}
-		lastErr = err
-	}
-
-	// Check if a fresh port arrived on connectPortCh while earlier stale/unready port(s) failed.
-	for {
-		select {
-		case freshPort := <-entry.connectPortCh:
-			if freshPort > 0 && freshPort <= 65535 {
-				if _, ok := tried[freshPort]; !ok {
-					tried[freshPort] = struct{}{}
-					client, err := m.dialAndConnectAdbWithRetry(ctx, devUUID, freshPort, 1)
-					if err == nil {
-						return client, freshPort, nil
-					}
-					lastErr = err
-				}
+	ordered := append([]int(nil), candidates...)
+	hasCandidate := func(port int) bool {
+		for _, existing := range ordered {
+			if existing == port {
+				return true
 			}
-		default:
-			goto retryPrimary
+		}
+		return false
+	}
+	drainFreshPorts := func() {
+		for {
+			select {
+			case freshPort := <-entry.connectPortCh:
+				if freshPort > 0 && freshPort <= 65535 && !hasCandidate(freshPort) {
+					// Prepend freshly discovered NSD port so rotated ports take top priority.
+					ordered = append([]int{freshPort}, ordered...)
+				}
+			default:
+				return
+			}
 		}
 	}
 
-retryPrimary:
-	// One short delayed retry on the primary candidate in case adbd was still reloading trusted keys.
-	if len(candidates) > 0 {
-		select {
-		case <-time.After(450 * time.Millisecond):
-		case <-ctx.Done():
-			return nil, 0, ctx.Err()
+	delays := postPairingConnectRetryDelays
+	maxRounds := 1 + len(delays)
+	for round := 0; round < maxRounds; round++ {
+		if round > 0 {
+			select {
+			case <-time.After(delays[round-1]):
+			case <-ctx.Done():
+				return nil, 0, ctx.Err()
+			}
 		}
-		client, err := m.dialAndConnectAdbWithRetry(ctx, devUUID, candidates[0], 1)
-		if err == nil {
-			return client, candidates[0], nil
+		drainFreshPorts()
+		for _, p := range ordered {
+			client, err := m.dialAndConnectAdbOnce(ctx, devUUID, p)
+			if err == nil {
+				return client, p, nil
+			}
+			lastErr = err
 		}
-		lastErr = err
+		if !isRetryablePostPairConnectError(lastErr) {
+			break
+		}
 	}
 	return nil, 0, lastErr
 }
 
+func isRetryablePostPairConnectError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	return true
+}
+
+func (m *WirelessAdbManager) dialAndConnectAdbOnce(ctx context.Context, devUUID string, port int) (*AdbClient, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	rawConn, err := m.hub.DialDeviceLocalADB(dialCtx, devUUID, uint16(port))
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	connCtx, connCancel := context.WithTimeout(ctx, 12*time.Second)
+	client, err := ConnectAdb(connCtx, rawConn, m.keyMgr)
+	connCancel()
+	if err != nil {
+		_ = rawConn.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
 func (m *WirelessAdbManager) dialAndConnectAdbWithRetry(ctx context.Context, devUUID string, port int, maxAttempts int) (*AdbClient, error) {
+	if maxAttempts <= 1 {
+		return m.dialAndConnectAdbOnce(ctx, devUUID, port)
+	}
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
+			delay := 450 * time.Millisecond
+			if attempt-1 < len(postPairingConnectRetryDelays) {
+				delay = postPairingConnectRetryDelays[attempt-1]
+			}
 			select {
-			case <-time.After(450 * time.Millisecond):
+			case <-time.After(delay):
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
 		}
-		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		rawConn, err := m.hub.DialDeviceLocalADB(dialCtx, devUUID, uint16(port))
-		cancel()
-		if err != nil {
-			lastErr = err
-			continue
+		client, err := m.dialAndConnectAdbOnce(ctx, devUUID, port)
+		if err == nil {
+			return client, nil
 		}
-		connCtx, connCancel := context.WithTimeout(ctx, 12*time.Second)
-		client, err := ConnectAdb(connCtx, rawConn, m.keyMgr)
-		connCancel()
-		if err != nil {
-			_ = rawConn.Close()
-			lastErr = err
-			continue
-		}
-		return client, nil
+		lastErr = err
 	}
 	return nil, lastErr
 }
 
 // RunAutoSetupOnDevice connects to an already-paired (TLS) or tcpip:5555 device and runs permission
-// grants and/or tcpip:5555 switching.
+// grants and/or tcpip:5555 switching. If all cached/known ports fail, it triggers an on-demand
+// NsdManager scan to discover Xiaomi/Android's rotated random wireless TLS port.
 func (m *WirelessAdbManager) RunAutoSetupOnDevice(ctx context.Context, dev *model.Device, opts AutoSetupOptions) (*WirelessAdbAutoSetupResult, error) {
 	if dev == nil {
 		return nil, errors.New("device is nil")
@@ -852,17 +969,15 @@ func (m *WirelessAdbManager) RunAutoSetupOnDevice(ctx context.Context, dev *mode
 	}
 
 	ports := m.candidateConnectPorts(dev, opts.Port)
-	if len(ports) == 0 {
-		return nil, errors.New("未找到可用的设备 ADB 端口，请先完成无线调试配对或手动指定端口")
-	}
-
+	tried := make(map[int]struct{}, len(ports)+1)
 	var (
 		adbClient *AdbClient
 		usedPort  int
 		lastErr   error
 	)
 	for _, p := range ports {
-		client, err := m.dialAndConnectAdbWithRetry(ctx, dev.DeviceUUID, p, 1)
+		tried[p] = struct{}{}
+		client, err := m.dialAndConnectAdbOnce(ctx, dev.DeviceUUID, p)
 		if err == nil {
 			adbClient = client
 			usedPort = p
@@ -871,6 +986,23 @@ func (m *WirelessAdbManager) RunAutoSetupOnDevice(ctx context.Context, dev *mode
 		lastErr = err
 	}
 	if adbClient == nil {
+		if freshPort, discErr := m.DiscoverLiveConnectPort(ctx, dev, 0); discErr == nil && freshPort > 0 {
+			if _, already := tried[freshPort]; !already {
+				ports = append(ports, freshPort)
+				client, err := m.dialAndConnectAdbWithRetry(ctx, dev.DeviceUUID, freshPort, 2)
+				if err == nil {
+					adbClient = client
+					usedPort = freshPort
+				} else {
+					lastErr = err
+				}
+			}
+		}
+	}
+	if adbClient == nil {
+		if len(ports) == 0 {
+			return nil, errors.New("未找到可用的设备 ADB 端口，请先完成无线调试配对或手动指定端口")
+		}
 		return nil, fmt.Errorf("连接设备 ADB 端口 %v 失败：%v（若尚未配对请先使用无线调试二维码/配对码配对）", ports, lastErr)
 	}
 	defer adbClient.Close()
@@ -988,9 +1120,9 @@ func PairOverConn(ctx context.Context, rawConn net.Conn, password string, keyMgr
 	if keyMgr == nil {
 		return "", errors.New("nil adb key manager")
 	}
-	cert, err := keyMgr.TLSCertificate()
+	tlsCfg, err := keyMgr.ClientTLSConfig()
 	if err != nil {
-		return "", fmt.Errorf("load adb tls cert: %w", err)
+		return "", fmt.Errorf("load adb tls config: %w", err)
 	}
 	pubKeyBytes, err := keyMgr.AndroidPublicKeyBytes()
 	if err != nil {
@@ -1003,11 +1135,7 @@ func PairOverConn(ctx context.Context, rawConn net.Conn, password string, keyMgr
 	applyConnDeadline(ctx, rawConn, 15*time.Second)
 	defer clearConnDeadline(rawConn)
 
-	tlsConn := tls.Client(rawConn, &tls.Config{
-		Certificates:       []tls.Certificate{cert},
-		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true,
-	})
+	tlsConn := tls.Client(rawConn, tlsCfg)
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		return "", fmt.Errorf("pairing TLS 1.3 handshake: %w", err)
 	}

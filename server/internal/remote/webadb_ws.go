@@ -73,12 +73,14 @@ func (g *WebAdbGateway) ServeWS(c *gin.Context, dev *model.Device, userID uint, 
 	}
 
 	portsToTry := g.resolveDialPorts(dev, requestedPort, explicitQueryPort)
+	tried := make(map[int]struct{}, len(portsToTry)+1)
 	var (
 		adbStream net.Conn
 		usedPort  int
 		dialErr   error
 	)
 	for _, p := range portsToTry {
+		tried[p] = struct{}{}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 		conn, err := g.hub.DialDeviceLocalADB(ctx, dev.DeviceUUID, uint16(p))
 		cancel()
@@ -88,6 +90,24 @@ func (g *WebAdbGateway) ServeWS(c *gin.Context, dev *model.Device, userID uint, 
 			break
 		}
 		dialErr = err
+	}
+	// On-demand live NsdManager probe when Xiaomi/Android 11+ rotated its random wireless TLS port
+	// before the next heartbeat arrived.
+	if adbStream == nil && g.wirelessMgr != nil {
+		if freshPort, discErr := g.wirelessMgr.DiscoverLiveConnectPort(c.Request.Context(), dev, 0); discErr == nil && freshPort > 0 {
+			if _, already := tried[freshPort]; !already {
+				portsToTry = append(portsToTry, freshPort)
+				ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+				conn, err := g.hub.DialDeviceLocalADB(ctx, dev.DeviceUUID, uint16(freshPort))
+				cancel()
+				if err == nil {
+					adbStream = conn
+					usedPort = freshPort
+				} else {
+					dialErr = err
+				}
+			}
+		}
 	}
 	if adbStream == nil {
 		c.JSON(http.StatusBadGateway, gin.H{
@@ -209,7 +229,7 @@ func (g *WebAdbGateway) resolveDialPorts(dev *model.Device, requestedPort int, e
 			add(tlsPort)
 		}
 	}
-	if !explicitQueryPort && dev.AdbdPort > 0 {
+	if dev.AdbdPort > 0 {
 		add(dev.AdbdPort)
 	}
 	return out
@@ -270,17 +290,13 @@ func (g *WebAdbGateway) negotiateAdaptiveSTLS(ctx context.Context, ws *websocket
 		return nil, nil, false, fmt.Errorf("write STLS reply to device: %w", err)
 	}
 
-	cert, err := keyMgr.TLSCertificate()
+	tlsCfg, err := keyMgr.ClientTLSConfig()
 	if err != nil {
 		clearConnDeadline(adbStream)
-		return nil, nil, false, fmt.Errorf("load server ADB client cert: %w", err)
+		return nil, nil, false, fmt.Errorf("load server ADB client TLS config: %w", err)
 	}
 
-	tlsConn := tls.Client(adbStream, &tls.Config{
-		Certificates:       []tls.Certificate{cert},
-		MinVersion:         tls.VersionTLS13,
-		InsecureSkipVerify: true,
-	})
+	tlsConn := tls.Client(adbStream, tlsCfg)
 	hsCtx, hsCancel := context.WithTimeout(ctx, 12*time.Second)
 	hsErr := tlsConn.HandshakeContext(hsCtx)
 	hsCancel()
