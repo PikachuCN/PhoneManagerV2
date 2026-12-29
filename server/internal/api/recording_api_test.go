@@ -580,18 +580,34 @@ func TestRecordingEndToEndLifecycleRangeRBACAndCloudSync(t *testing.T) {
 	if reaped.Status != "failed" {
 		t.Fatalf("expected zombie status=failed, got %q", reaped.Status)
 	}
-	select {
-	case m := <-agentMsgs:
-		var cmd struct {
-			CommandType string         `json:"commandType"`
-			Payload     map[string]any `json:"payload"`
+	// Note: POST /api/v1/remote-configs above legitimately triggers a live config hot-push
+	// (MsgSyncBundle or ephemeral commandType="heartbeat") on the connected mock Agent tunnel.
+	// Drain any background sync notifications while waiting for the policy-gated start_screen_record command.
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case m := <-agentMsgs:
+			if m.Type == tunnel.MsgSyncBundle {
+				continue
+			}
+			if m.Type != tunnel.MsgCommand {
+				continue
+			}
+			var cmd struct {
+				CommandType string         `json:"commandType"`
+				Payload     map[string]any `json:"payload"`
+			}
+			_ = json.Unmarshal(m.Payload, &cmd)
+			if cmd.CommandType == "heartbeat" {
+				continue
+			}
+			if cmd.CommandType != "start_screen_record" || cmd.Payload["autoConfirm"] != false {
+				t.Fatalf("expected start_screen_record with autoConfirm=false when policy disabled, got %+v", cmd)
+			}
+			return
+		case <-deadline:
+			t.Fatalf("timed out waiting for policy-gated start_screen_record command")
 		}
-		_ = json.Unmarshal(m.Payload, &cmd)
-		if cmd.CommandType != "start_screen_record" || cmd.Payload["autoConfirm"] != false {
-			t.Fatalf("expected start_screen_record with autoConfirm=false when policy disabled, got %+v", cmd)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for policy-gated start_screen_record command")
 	}
 }
 
